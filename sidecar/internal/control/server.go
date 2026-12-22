@@ -222,6 +222,8 @@ func statusText(s int) string {
 	switch s {
 	case 200:
 		return "OK"
+	case 202:
+		return "Accepted"
 	case 400:
 		return "Bad Request"
 	case 404:

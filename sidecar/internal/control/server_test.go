@@ -95,3 +95,14 @@ func TestHijackKeepsBufferedBytes(t *testing.T) {
 		t.Fatal("timeout")
 	}
 }
+
+func TestPendingSendIs202(t *testing.T) {
+	for want, out := range map[int]map[string]any{
+		202: {"ok": false, "delivery": "pending", "op": "X"},
+		200: {"ok": true, "delivery": "pending", "op": "X"}, // a resume
+	} {
+		if got := commandStatus(out); got != want {
+			t.Errorf("%v: %d", out, got)
+		}
+	}
+}

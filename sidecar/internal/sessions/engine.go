@@ -114,6 +114,26 @@ type Engine struct {
 	// connections concurrently, and two reports that both read the old
 	// status counted one move twice. Not mu: withPanes takes it.
 	hookMu sync.Mutex
+
+	// Typing (typing.go): each window's turn, and the `/type` sends seen.
+	// hurry divides its pauses and limits (tests).
+	laneMu sync.Mutex
+	lanes  map[string]chan struct{}
+	sends  typeLedger
+	hurry  time.Duration
+	// Deliveries under way and the last ones done (delivery.go).
+	opsMu     sync.Mutex
+	ops       map[string]*sendOp
+	opOrder   []string
+	reviewMu  sync.Mutex
+	reviewOps map[string]*sendOp
+	// launchMu opens one session's tab at a time.
+	launchMu sync.Mutex
+	// touched is when a session's tab was last opened or closed here, and
+	// listedAt when the windows being reconciled were listed: a listing
+	// from before that knows nothing of it.
+	touched  map[string]time.Time
+	listedAt time.Time
 }
 
 // New loads sessions.json and the host id.
@@ -281,6 +301,7 @@ func (e *Engine) ListWindows() ([]Window, error) {
 }
 
 func (e *Engine) refresh() {
+	listedAt := time.Now()
 	windows, err := e.ListWindows()
 	e.mu.Lock()
 	e.lastRefresh = time.Now()
@@ -305,6 +326,7 @@ func (e *Engine) refresh() {
 	e.lastWindows = windows
 	e.lastAgents = agentsIn
 	e.lastPrompt = prompting
+	e.listedAt = listedAt
 	changed := e.reconcileLocked(windows, agentsIn)
 	e.mu.Unlock()
 	if changed {
@@ -369,6 +391,16 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 	baseline := map[string]string{}
 	for i := range e.sessions {
 		s := &e.sessions[i]
+		if t, ok := e.touched[s.ID]; ok {
+			if t.After(e.listedAt) {
+				// Its new tab isn't in this list, or its closed one still is.
+				if previous, seen := e.replyBaseline[s.ID]; seen {
+					baseline[s.ID] = previous
+				}
+				continue
+			}
+			delete(e.touched, s.ID)
+		}
 		status := ""
 		if w, ok := byID[s.ID]; ok {
 			_, hasAgent := agentsIn[w.Index]
@@ -632,9 +664,11 @@ func (e *Engine) update(id string, change func(*Session)) {
 	changed := false
 	for i := range e.sessions {
 		if e.sessions[i].ID == id {
-			before := clone(e.sessions[i])
-			change(&e.sessions[i])
-			if !equal(before, e.sessions[i]) {
+			// On a copy: snapshots share what a record points to.
+			next := clone(e.sessions[i])
+			change(&next)
+			if !equal(next, e.sessions[i]) {
+				e.sessions[i] = next
 				e.saveLocked()
 				changed = true
 			}
@@ -645,6 +679,19 @@ func (e *Engine) update(id string, change func(*Session)) {
 	if changed {
 		e.notify()
 	}
+}
+
+// change is update for a session's tab: a refresh that listed the windows
+// before it leaves the session alone, and the next one is due now.
+func (e *Engine) change(id string, f func(*Session)) {
+	e.update(id, func(s *Session) {
+		if e.touched == nil {
+			e.touched = map[string]time.Time{}
+		}
+		e.touched[id] = time.Now()
+		e.lastRefresh = time.Time{}
+		f(s)
+	})
 }
 
 // MarkRead is a client having read session id up to seen replies
@@ -691,6 +738,10 @@ func (e *Engine) put(s Session) {
 	if !found {
 		e.sessions = append(e.sessions, s)
 	}
+	if e.touched == nil {
+		e.touched = map[string]time.Time{}
+	}
+	e.touched[s.ID] = time.Now()
 	e.saveLocked()
 	e.lastRefresh = time.Time{}
 	e.mu.Unlock()
@@ -816,7 +867,12 @@ func Launch(tool string, message *string, resume *string, cloneURL string, extra
 	argv = append(argv, ApprovalFlags(tool)...)
 	argv = append(argv, extraArgs...)
 	if message != nil {
-		argv = append(argv, vpath.Default().MapTextToReal(*message))
+		msg, err := launchMessage(vpath.Default().MapTextToReal(*message), runtime.GOOS == "windows",
+			strings.EqualFold(baseName(argv[0]), "cmd"), saveMessage)
+		if err != nil {
+			return LaunchSpec{}, err
+		}
+		argv = append(argv, msg)
 	}
 	if cloneURL == "" {
 		if runtime.GOOS != "windows" {
@@ -836,7 +892,7 @@ func Launch(tool string, message *string, resume *string, cloneURL string, extra
 	for i, a := range argv {
 		quoted[i] = shQuote(a)
 	}
-	inner := "git clone " + shQuote(cloneURL) + " && cd " + shQuote(folder) + " && exec " + strings.Join(quoted, " ")
+	inner := "git clone -- " + shQuote(cloneURL) + " && cd " + shQuote(folder) + " && exec " + strings.Join(quoted, " ")
 	return LaunchSpec{Argv: []string{sh.Bash, "--noprofile", "--norc", "-c", inner}}, nil
 }
 

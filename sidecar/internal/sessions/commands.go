@@ -1,16 +1,13 @@
 package sessions
 
 import (
-	"encoding/base64"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/agents"
-	"github.com/rderaison/bromure/sidecar/internal/hostexec"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/settings"
@@ -67,13 +64,11 @@ func (e *Engine) Start(req StartRequest) (string, int, error) {
 	} else {
 		_ = os.MkdirAll(real, 0o755)
 	}
-	message := req.Message
-	if staged := Stage(req.Attachments); len(staged) > 0 {
-		if message != "" {
-			message += "\n\n"
-		}
-		message += strings.Join(staged, "\n")
+	staged, err := Stage(req.Attachments)
+	if err != nil {
+		return "", 0, err
 	}
+	message := withFiles(req.Message, staged)
 	id := NewUUID()
 	title := Title(message, req.Tool, dir)
 	var msg *string
@@ -104,88 +99,48 @@ func (e *Engine) Start(req StartRequest) (string, int, error) {
 }
 
 // Command runs one verb on a session (`POST /agent-sessions/:id/<verb>`).
+// Each verb changes its own fields of the stored record (update): what a
+// refresh or another verb wrote meanwhile stays.
 func (e *Engine) Command(id, action string, body map[string]any) (map[string]any, error) {
 	s, ok := e.Session(id)
 	if !ok {
 		return nil, notFound("unknown session")
 	}
 	id = s.ID
-	live := s.WindowIndex
 	ok200 := map[string]any{"ok": true}
 	switch action {
 	case "resume":
-		message := strOf(body["message"])
-		if live != nil {
-			if message != "" {
-				go e.Type(*live, message)
-			}
-		} else {
-			var msg *string
-			if message != "" {
-				msg = &message
-			}
-			resume := str(s.AgentTranscriptID)
-			ls, err := Launch(s.Tool, msg, &resume, "", nil)
-			if err != nil {
-				return nil, err
-			}
-			idx, err := e.newWindow(s.Cwd, s.Tool, ls, map[string]string{OptDisplay: s.Title, OptSession: s.ID})
-			if err != nil {
-				return nil, failed("Couldn't open a window: %v", err)
-			}
-			s.WindowIndex = ptr(idx)
-			s.LaunchDisplay = ptr(s.Title)
-			s.LaunchingSince = Now()
-			s.ResumedAt = Now()
-			s.EndedAt = nil
-		}
-		s.ArchivedAt = nil
+		return e.resumeCommand(id, body)
 	case "send":
-		text := strOf(body["text"])
-		if text == "" {
-			return nil, bad("text required")
-		}
-		if live == nil {
-			return e.Command(id, "resume", map[string]any{"message": text})
-		}
-		go e.Type(*live, text)
+		return e.sendCommand(id, strOf(body["text"]))
+	case "send-status":
+		return e.sendStatus(id, strOf(body["op"]))
 	case "keys":
 		keys := strList(body["keys"])
-		if live == nil || len(keys) == 0 || len(keys) > 12 {
+		if s.WindowIndex == nil || len(keys) == 0 || len(keys) > 12 {
 			return nil, bad("keys required on a live session")
 		}
-		go e.SendKeys(*live, keys)
+		w, why := e.sessionWindow(id)
+		if why == "" && e.sendKeys(w.Index, keys) != nil {
+			why = whyHost
+		}
+		if why != "" {
+			return nil, bad("%s", strings.ReplaceAll(why, "the message wasn't typed", "the keys weren't sent"))
+		}
 	case "close":
-		if live != nil {
-			e.killWindow(*live)
-		}
-		s.WindowIndex = nil
-		s.AgentAlive = ptr(false)
-		s.EndedAt = Now()
+		e.closeTab(id)
 	case "archive":
-		if live != nil {
-			e.killWindow(*live)
-		}
-		s.WindowIndex = nil
-		s.AgentAlive = ptr(false)
-		if s.EndedAt == nil {
-			s.EndedAt = Now()
-		}
-		s.ArchivedAt = Now()
+		e.closeTab(id)
+		e.update(id, func(s *Session) { s.ArchivedAt = Now() })
 	case "unarchive":
-		s.ArchivedAt = nil
+		e.update(id, func(s *Session) { s.ArchivedAt = nil })
 	case "delete":
-		if live != nil {
-			e.killWindow(*live)
-		}
-		s.WindowIndex = nil
-		s.DeletedAt = Now()
+		e.closeTab(id)
+		e.update(id, func(s *Session) { s.DeletedAt = Now() })
 	case "forget":
-		if live != nil {
-			e.killWindow(*live)
-		}
+		e.closeTab(id)
 		e.mu.Lock()
-		kept := e.sessions[:0]
+		kept := []Session{}
 		for _, x := range e.sessions {
 			if x.ID != id {
 				kept = append(kept, x)
@@ -195,19 +150,20 @@ func (e *Engine) Command(id, action string, body map[string]any) (map[string]any
 		e.saveLocked()
 		e.mu.Unlock()
 		e.notify()
-		return ok200, nil
 	case "rename":
 		t := strings.TrimSpace(strOf(body["title"]))
 		if t == "" {
 			return nil, bad("title required")
 		}
-		s.Title = t
-		s.UserTitled = ptr(true)
-		// The tab is known by this name from now on: a client checks
-		// launchDisplay against the tab's @display before it types.
-		s.LaunchDisplay = ptr(t)
-		if live != nil {
-			e.setOption(*live, OptDisplay, t)
+		e.update(id, func(s *Session) {
+			s.Title = t
+			s.UserTitled = ptr(true)
+			// The tab is known by this name from now on: a client checks
+			// launchDisplay against the tab's @display before it types.
+			s.LaunchDisplay = ptr(t)
+		})
+		if w, why := e.sessionWindow(id); why == "" {
+			e.setOption(w.Index, OptDisplay, t)
 		}
 	case "worktree":
 		name := strings.TrimSpace(strOf(body["name"]))
@@ -231,174 +187,10 @@ func (e *Engine) Command(id, action string, body map[string]any) (map[string]any
 			return nil, err
 		}
 		return map[string]any{"ok": true, "id": nid, "window": idx}, nil
-	case "branch-request":
-		if s.WorktreeBranch == nil {
-			return nil, bad("not a branch session")
-		}
-		if m := s.BranchMerge; m != nil && (m.Phase == "merging" || m.Phase == "conflicts") {
-			return nil, bad("a merge is already under way")
-		}
-		target := strOf(body["into"])
-		if target == "" {
-			target = str(s.BranchParent)
-		}
-		if target == "" {
-			target = "main"
-		}
-		if b := worktrees.UnsafeBranch(str(s.WorktreeBranch), target); b != "" {
-			return nil, bad("%s", unsafeBranchWhy(b))
-		}
-		squash, _ := body["squash"].(bool)
-		var asked *string
-		if a := ParseUUID(strOf(body["askedBy"])); a != "" {
-			asked = &a
-		}
-		s.BranchMerge = &BranchMerge{Target: target, Squash: squash, RemoveAfter: true, StartedAt: *Now(), Phase: "requested", AskedBy: asked}
-	case "branch-merge":
-		if s.WorktreeBranch == nil {
-			return nil, bad("not a branch session")
-		}
-		into := strOf(body["into"])
-		if into == "" && s.BranchMerge != nil {
-			into = s.BranchMerge.Target
-		}
-		if into == "" {
-			into = str(s.BranchParent)
-		}
-		if into == "" {
-			into = "main"
-		}
-		if b := worktrees.UnsafeBranch(str(s.WorktreeBranch), into); b != "" {
-			return nil, bad("%s", unsafeBranchWhy(b))
-		}
-		squash, _ := body["squash"].(bool)
-		removeAfter := true
-		if v, ok := body["removeAfter"].(bool); ok {
-			removeAfter = v
-		}
-		var asked *string
-		if s.BranchMerge != nil {
-			asked = s.BranchMerge.AskedBy
-		}
-		s.BranchMerge = &BranchMerge{Target: into, Squash: squash, RemoveAfter: removeAfter, StartedAt: *Now(), Phase: "merging", AskedBy: asked}
-		snap := clone(s)
-		go e.merge(snap)
-	case "branch-decline":
-		m := s.BranchMerge
-		if m == nil || m.Phase != "requested" {
-			return ok200, nil
-		}
-		s.BranchMerge = nil
-		asker := s
-		if m.AskedBy != nil {
-			if a, ok := e.Session(*m.AskedBy); ok {
-				asker = a
-			}
-		}
-		msg := "The user declined merging '" + str(s.WorktreeBranch) + "' into '" + m.Target + "' for now. Don't ask again unless they bring it up."
-		go e.Command(asker.ID, "resume", map[string]any{"message": msg})
-	case "branch-pr":
-		if s.WorktreeBranch == nil {
-			return nil, bad("not a branch session")
-		}
-		into := strOf(body["into"])
-		if into == "" {
-			into = str(s.BranchParent)
-		}
-		if into == "" {
-			into = "main"
-		}
-		if b := worktrees.UnsafeBranch(*s.WorktreeBranch, into); b != "" {
-			return nil, bad("%s", unsafeBranchWhy(b))
-		}
-		msg := worktrees.PullRequestPrompt(*s.WorktreeBranch, into)
-		go e.Command(id, "resume", map[string]any{"message": msg})
-	case "branch-discard":
-		if s.WorktreeBranch == nil {
-			return nil, bad("not a branch session")
-		}
-		if live != nil {
-			e.killWindow(*live)
-		}
-		if s.BranchRoot != nil {
-			root, branch := *s.BranchRoot, *s.WorktreeBranch
-			go worktrees.Remove(root, branch)
-		}
-		s.WindowIndex = nil
-		s.DeletedAt = Now()
-	case "branch-keep":
-		return ok200, nil
+	case "branch-request", "branch-merge", "branch-decline", "branch-pr", "branch-discard", "branch-keep":
+		return e.branchCommand(s, action, body)
 	case "review":
-		switch strOf(body["op"]) {
-		case "add":
-			text := strings.TrimSpace(strOf(body["text"]))
-			if text == "" {
-				return nil, bad("text required")
-			}
-			c := ReviewComment{ID: NewUUID(), Text: text, CreatedAt: *Now()}
-			if f, ok := body["file"].(string); ok {
-				c.File = &f
-			}
-			if l, ok := body["line"].(float64); ok {
-				c.Line = ptr(int(l))
-			}
-			s.ReviewComments = append(s.ReviewComments, c)
-		case "remove":
-			cid := ParseUUID(strOf(body["comment"]))
-			if cid == "" {
-				return nil, bad("comment required")
-			}
-			kept := []ReviewComment{}
-			for _, c := range s.ReviewComments {
-				if c.ID != cid {
-					kept = append(kept, c)
-				}
-			}
-			s.ReviewComments = kept
-			if len(kept) == 0 {
-				s.ReviewComments = nil
-			}
-		case "viewed":
-			p, ok := body["path"].(string)
-			if !ok {
-				return nil, bad("path required")
-			}
-			v := map[string]string{}
-			for k, x := range s.ReviewViewed {
-				v[k] = x
-			}
-			if fp, ok := body["fingerprint"].(string); ok {
-				v[p] = fp
-			} else {
-				delete(v, p)
-			}
-			s.ReviewViewed = v
-			if len(v) == 0 {
-				s.ReviewViewed = nil
-			}
-		case "send":
-			var drafts []ReviewComment
-			for _, c := range s.ReviewComments {
-				if c.SentAt == nil {
-					drafts = append(drafts, c)
-				}
-			}
-			if len(drafts) == 0 {
-				return map[string]any{"ok": true, "sent": 0}, nil
-			}
-			now := Now()
-			for i := range s.ReviewComments {
-				if s.ReviewComments[i].SentAt == nil {
-					s.ReviewComments[i].SentAt = now
-				}
-			}
-			e.put(s)
-			message := ReviewMessage(drafts)
-			go e.Command(id, "resume", map[string]any{"message": message})
-			return map[string]any{"ok": true, "sent": len(drafts)}, nil
-		default:
-			return nil, bad("op must be add, remove, viewed or send")
-		}
+		return e.reviewCommand(id, body)
 	case "signin":
 		st, err := agents.StartLogin(s.Tool)
 		return st, loginErr(err)
@@ -411,53 +203,205 @@ func (e *Engine) Command(id, action string, body map[string]any) (map[string]any
 		agents.Cancel(s.Tool, "")
 		return agents.LoginState(s.Tool), nil
 	case "restart":
-		if live != nil {
-			e.killWindow(*live)
-		}
-		transcript := str(s.AgentTranscriptID)
+		e.launchMu.Lock()
+		defer e.launchMu.Unlock()
+		e.closeTab(id)
 		var msg, resume *string
-		if transcript != "" {
-			resume = &transcript
+		if t := str(s.AgentTranscriptID); t != "" {
+			resume = &t
 		} else {
 			msg = s.OpeningMessage
 		}
-		ls, err := Launch(s.Tool, msg, resume, "", nil)
-		if err != nil {
+		if err := e.openTab(s, msg, resume); err != nil {
 			return nil, err
 		}
-		idx, err := e.newWindow(s.Cwd, s.Tool, ls, map[string]string{OptDisplay: s.Title, OptSession: s.ID})
-		if err != nil {
-			return nil, failed("Couldn't open a window: %v", err)
-		}
-		s.WindowIndex = ptr(idx)
-		s.LaunchingSince = Now()
-		s.ResumedAt = Now()
-		s.EndedAt = nil
-		s.ArchivedAt = nil
-		s.LaunchDisplay = ptr(s.Title)
 	case "delegation-link":
-		if p := ParseUUID(strOf(body["parentSessionID"])); p != "" {
-			s.ParentSessionID = &p
-		} else {
-			s.ParentSessionID = nil
+		uuid := func(key string) *string {
+			if u := ParseUUID(strOf(body[key])); u != "" {
+				return &u
+			}
+			return nil
 		}
-		if d := ParseUUID(strOf(body["delegationID"])); d != "" {
-			s.DelegationID = &d
-		} else {
-			s.DelegationID = nil
-		}
+		e.update(id, func(s *Session) {
+			s.ParentSessionID = uuid("parentSessionID")
+			s.DelegationID = uuid("delegationID")
+		})
 	case "nickname":
-		n := strings.Trim(strings.TrimSpace(strOf(body["nickname"])), "@")
-		if n == "" {
-			s.Nickname = nil
-		} else {
-			s.Nickname = &n
+		var nick *string
+		if n := strings.Trim(strings.TrimSpace(strOf(body["nickname"])), "@"); n != "" {
+			nick = &n
 		}
+		e.update(id, func(s *Session) { s.Nickname = nick })
 	default:
 		return nil, notSupported("%s isn't available on a native machine", action)
 	}
-	e.put(s)
 	return ok200, nil
+}
+
+// closeTab closes session id's tab, if it still is the session's.
+func (e *Engine) closeTab(id string) {
+	if w, why := e.sessionWindow(id); why == "" {
+		e.killWindow(w.Index)
+	}
+	e.change(id, func(s *Session) {
+		s.WindowIndex = nil
+		s.LaunchingSince = nil
+		s.AgentAlive = ptr(false)
+		if s.EndedAt == nil {
+			s.EndedAt = Now()
+		}
+	})
+}
+
+// branchCommand is the branch-* verbs, on a branch's session.
+func (e *Engine) branchCommand(s Session, action string, body map[string]any) (map[string]any, error) {
+	id := s.ID
+	ok200 := map[string]any{"ok": true}
+	switch action {
+	case "branch-keep":
+		return ok200, nil
+	case "branch-decline":
+		m := s.BranchMerge
+		if m == nil || m.Phase != "requested" {
+			return ok200, nil
+		}
+		e.update(id, func(s *Session) { s.BranchMerge = nil })
+		asker := id
+		if m.AskedBy != nil {
+			if a, ok := e.Session(*m.AskedBy); ok {
+				asker = a.ID
+			}
+		}
+		go e.tell(asker, "The user declined merging '"+str(s.WorktreeBranch)+"' into '"+m.Target+"' for now. Don't ask again unless they bring it up.")
+		return ok200, nil
+	}
+	if s.WorktreeBranch == nil {
+		return nil, bad("not a branch session")
+	}
+	branch := *s.WorktreeBranch
+	if action == "branch-discard" {
+		e.closeTab(id)
+		if s.BranchRoot != nil {
+			go worktrees.Remove(*s.BranchRoot, branch)
+		}
+		e.update(id, func(s *Session) { s.DeletedAt = Now() })
+		return ok200, nil
+	}
+	into := strOf(body["into"])
+	if into == "" && action == "branch-merge" && s.BranchMerge != nil {
+		into = s.BranchMerge.Target
+	}
+	if into == "" {
+		into = str(s.BranchParent)
+	}
+	if into == "" {
+		into = "main"
+	}
+	if b := worktrees.UnsafeBranch(branch, into); b != "" {
+		return nil, bad("%s", unsafeBranchWhy(b))
+	}
+	if action == "branch-pr" {
+		return e.resumeCommand(id, map[string]any{"message": worktrees.PullRequestPrompt(branch, into)})
+	}
+	squash, _ := body["squash"].(bool)
+	m := BranchMerge{Target: into, Squash: squash, RemoveAfter: true, StartedAt: *Now(), Phase: "requested"}
+	if action == "branch-request" {
+		if a := ParseUUID(strOf(body["askedBy"])); a != "" {
+			m.AskedBy = &a
+		}
+	} else {
+		m.Phase = "merging"
+		if v, ok := body["removeAfter"].(bool); ok {
+			m.RemoveAfter = v
+		}
+	}
+	busy := false
+	e.update(id, func(s *Session) {
+		if was := s.BranchMerge; was != nil {
+			if was.Phase == "merging" || action == "branch-request" && was.Phase == "conflicts" {
+				busy = true
+				return
+			}
+			if action == "branch-merge" {
+				m.AskedBy = was.AskedBy
+			}
+		}
+		s.BranchMerge = &m
+	})
+	if busy {
+		return nil, bad("a merge is already under way")
+	}
+	if action == "branch-merge" {
+		if snap, ok := e.Session(id); ok {
+			go e.merge(clone(snap))
+		}
+	}
+	return ok200, nil
+}
+
+// reviewCommand is `POST …/review {op}`.
+func (e *Engine) reviewCommand(id string, body map[string]any) (map[string]any, error) {
+	switch strOf(body["op"]) {
+	case "add":
+		text := strings.TrimSpace(strOf(body["text"]))
+		if text == "" {
+			return nil, bad("text required")
+		}
+		c := ReviewComment{ID: NewUUID(), Text: text, CreatedAt: *Now()}
+		if f, ok := body["file"].(string); ok {
+			c.File = &f
+		}
+		if l, ok := body["line"].(float64); ok {
+			c.Line = ptr(int(l))
+		}
+		e.update(id, func(s *Session) {
+			// Copied, never appended in place: snapshots share the array.
+			s.ReviewComments = append(append([]ReviewComment{}, s.ReviewComments...), c)
+		})
+	case "remove":
+		cid := ParseUUID(strOf(body["comment"]))
+		if cid == "" {
+			return nil, bad("comment required")
+		}
+		e.update(id, func(s *Session) {
+			var kept []ReviewComment
+			for _, c := range s.ReviewComments {
+				if c.ID != cid {
+					kept = append(kept, c)
+				}
+			}
+			s.ReviewComments = kept
+		})
+	case "viewed":
+		p, ok := body["path"].(string)
+		if !ok {
+			return nil, bad("path required")
+		}
+		fp, set := body["fingerprint"].(string)
+		e.update(id, func(s *Session) {
+			var v map[string]string
+			for k, x := range s.ReviewViewed {
+				if k != p {
+					if v == nil {
+						v = map[string]string{}
+					}
+					v[k] = x
+				}
+			}
+			if set {
+				if v == nil {
+					v = map[string]string{}
+				}
+				v[p] = fp
+			}
+			s.ReviewViewed = v
+		})
+	case "send":
+		return e.reviewSend(id)
+	default:
+		return nil, bad("op must be add, remove, viewed or send")
+	}
+	return map[string]any{"ok": true}, nil
 }
 
 func loginErr(err error) error {
@@ -492,42 +436,6 @@ func ReviewMessage(comments []ReviewComment) string {
 		lines = append(lines, strconv.Itoa(i+1)+". "+at+c.Text)
 	}
 	return strings.Join(lines, "\n")
-}
-
-// Stage writes files dropped on a client's new-session screen ({name,
-// data, folder?}) to ~/.bromure/drops; their virtual paths.
-func Stage(attachments []map[string]any) []string {
-	if len(attachments) == 0 {
-		return nil
-	}
-	_ = os.MkdirAll(paths.DropsDir(), 0o755)
-	stamp := strconv.FormatInt(time.Now().Unix(), 10)
-	var out []string
-	for i, a := range attachments {
-		name := filepath.Base(strings.ReplaceAll(strOf(a["name"]), `\`, "/"))
-		if name == "" || name == "." || name == "/" {
-			continue
-		}
-		data, err := base64.StdEncoding.DecodeString(strOf(a["data"]))
-		if err != nil {
-			continue
-		}
-		fname := stamp + "_" + strconv.Itoa(i) + "_" + name
-		dest := filepath.Join(paths.DropsDir(), fname)
-		if folder, _ := a["folder"].(bool); folder {
-			tar := dest + ".tar"
-			if os.WriteFile(tar, data, 0o600) != nil {
-				continue
-			}
-			_ = os.MkdirAll(dest, 0o755)
-			_ = hostexec.Untar(tar, dest)
-			os.Remove(tar)
-		} else if os.WriteFile(dest, data, 0o644) != nil {
-			continue
-		}
-		out = append(out, vpath.GuestHome+"/.bromure/drops/"+fname)
-	}
-	return out
 }
 
 // Transcript is the session's transcript (Claude's JSONL tail, 24 MB):
@@ -803,7 +711,15 @@ func (e *Engine) merge(s Session) {
 			x.BranchMerge.Phase = "conflicts"
 		}
 	})
-	_, _ = e.Command(s.ID, "resume", map[string]any{"message": worktrees.MergePrompt(*s.WorktreeBranch, m.Target, m.Squash, outcome)})
+	if err := e.tell(s.ID, worktrees.MergePrompt(*s.WorktreeBranch, m.Target, m.Squash, outcome)); err != nil {
+		// Its agent never heard of it: say so, rather than wait for it.
+		e.update(s.ID, func(x *Session) {
+			if x.BranchMerge != nil && x.BranchMerge.Phase == "conflicts" {
+				x.BranchMerge.Phase = "failed"
+				x.BranchMerge.Detail = ptr("The agent couldn't be asked to finish the merge. " + err.Error())
+			}
+		})
+	}
 }
 
 // landed: tell whoever asked, and tidy up as asked.
@@ -821,7 +737,7 @@ func (e *Engine) landed(id string) {
 	})
 	if m.AskedBy != nil && *m.AskedBy != id {
 		if _, ok := e.Session(*m.AskedBy); ok {
-			_, _ = e.Command(*m.AskedBy, "resume", map[string]any{"message": "'" + str(s.WorktreeBranch) + "' (session “" + s.Title + "”) is merged into '" + m.Target + "'."})
+			go e.tell(*m.AskedBy, "'"+str(s.WorktreeBranch)+"' (session “"+s.Title+"”) is merged into '"+m.Target+"'.")
 		}
 	}
 	if !m.RemoveAfter || s.WorktreeBranch == nil || s.BranchRoot == nil {
@@ -832,17 +748,10 @@ func (e *Engine) landed(id string) {
 		logx.Printf("sessions: %s merged; its checkout has uncommitted work, kept", *s.WorktreeBranch)
 		return
 	}
-	if s.WindowIndex != nil {
-		e.killWindow(*s.WindowIndex)
-	}
+	e.closeTab(id)
 	worktrees.Remove(*s.BranchRoot, *s.WorktreeBranch)
 	e.update(id, func(x *Session) {
-		x.WindowIndex = nil
-		x.AgentAlive = ptr(false)
 		x.FolderMissing = ptr(true)
-		if x.EndedAt == nil {
-			x.EndedAt = Now()
-		}
 		x.ArchivedAt = Now()
 	})
 }
@@ -981,5 +890,3 @@ func strList(v any) []string {
 	}
 	return out
 }
-
-var _ = sort.Strings

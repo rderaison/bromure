@@ -83,6 +83,15 @@ func sessErr(err error) Response {
 	return Errorf(500, "%v", err)
 }
 
+// commandStatus is a verb's HTTP status: 202 for a send still under way
+// (as Bromure AC answers one).
+func commandStatus(out map[string]any) int {
+	if out["ok"] == false {
+		return 202
+	}
+	return 200
+}
+
 // Route dispatches one request.
 func (a *API) Route(req *Request) Response {
 	p, b := req.Path, req.Body
@@ -252,7 +261,7 @@ func (a *API) Route(req *Request) Response {
 		if err != nil {
 			return sessErr(err)
 		}
-		return JSON(200, out)
+		return JSON(commandStatus(out), out)
 
 	case req.Method == "POST" && strings.HasPrefix(p, "/sessions/") && strings.HasSuffix(p, "/tab"):
 		action, _ := b["action"].(string)
@@ -298,7 +307,7 @@ func (a *API) Route(req *Request) Response {
 		if !okText || !okTarget {
 			return JSON(400, map[string]any{"typeRoute": true, "error": "target and text required"})
 		}
-		out, confirmed := e.TypeRouteConfirmed(target, text)
+		out, confirmed := e.TypeRoute(target, text)
 		return JSON(200, map[string]any{"typeRoute": true, "output": out, "confirmed": confirmed})
 
 	case req.Method == "POST" && strings.HasPrefix(p, "/vms/") && strings.HasSuffix(p, "/transcript-chunk"):
