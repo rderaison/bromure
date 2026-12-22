@@ -203,7 +203,7 @@ extension DaemonGlobalSuites {
         @Test func aSharedServerSaysItCantSeeHome() async throws {
             #expect(Daemon.hiddenFolderRefusal("/home/u/proj", multiUser: false, stateDir: "/s") == nil)
             let why = try #require(Daemon.hiddenFolderRefusal("/home/u/proj", multiUser: true, stateDir: "/var/lib/bromure-ac/u"))
-            #expect(why.contains("can't see /home/u/proj") && why.contains("/srv") && why.contains("/var/lib/bromure-ac/u"))
+            #expect(why.contains("can't see /home/u/proj") && why.contains("only from its home folder") && !why.contains("/srv"))
             for hidden in ["/root/x", "/run/user/1000/x", "/tmp/x", "/var/tmp/x", "/home/../home/u"] {
                 #expect(Daemon.hiddenFolderRefusal(hidden, multiUser: true, stateDir: "/s") != nil, "\(hidden)")
             }
