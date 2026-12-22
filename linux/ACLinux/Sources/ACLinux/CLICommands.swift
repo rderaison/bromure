@@ -814,7 +814,7 @@ struct TraceSummary: ParsableCommand {
         commandName: "summary", abstract: "Summarize traced traffic (hosts, status, swaps, leaks).")
     @Argument(help: "Filter to one VM/workspace (id or name).") var workspace: String?
 
-    // @port TraceSummary.run() h=d2490fb193996835 @dd6d27ed
+    // @port TraceSummary.run() h=158a65c332883d55 @14eac6216
     func run() throws {
         let client = RemoteMenuClient()
         guard client.isAgentRunning() else { print("No bromure-ac agent running."); return }
