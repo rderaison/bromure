@@ -373,7 +373,7 @@ struct AutomationSidecarTests {
         let routes = try Self.src("sidecar/internal/control/routes.go")
         #expect(routes.contains("e.TranscriptExact(id)"))
         #expect(routes.contains("\"exact\": true"))
-        let go = try Self.src("sidecar/internal/sessions/commands.go")
+        let go = try Self.src("sidecar/internal/sessions/transcript.go")
         let pick = try #require(go.range(of: "func PickTranscript("))
         let body = go[pick.lowerBound...].prefix(900)
         let stop = try #require(body.range(of: "if exact {\n\t\treturn \"\"\n\t}"))
