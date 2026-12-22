@@ -889,12 +889,42 @@ public actor Daemon {
         ControlResponse(200, ["homeImageGB": .number(Double(newHomeDefaultGB()))])
     }
 
+    /// Where `GET /host-folders` stops: the passwd home of the user the
+    /// daemon runs as, never $HOME (the multi-user service points HOME at
+    /// its own state). "" when there's none: answered as unreadable. A test
+    /// points it at a tree of its own.
+    // @port-skip linux-only: the home HostFolders.answer is confined to (macOS: the app's own home, unconfined)
+    nonisolated(unsafe) static var hostFoldersHome: @Sendable () -> String = { passwdHome() ?? "" }
+
+    /// The home directory in the passwd entry of the user the daemon runs as.
+    // @port-skip linux-only: getpwuid_r, for hostFoldersHome
+    static func passwdHome() -> String? {
+        var pw = passwd(), result: UnsafeMutablePointer<passwd>?
+        var buf = [CChar](repeating: 0, count: max(Int(sysconf(Int32(_SC_GETPW_R_SIZE_MAX))), 16384))
+        guard getpwuid_r(geteuid(), &pw, &buf, buf.count, &result) == 0, result != nil, let dir = pw.pw_dir else { return nil }
+        let home = String(cString: dir)
+        return home.isEmpty ? nil : home
+    }
+
+    /// What `GET /host-folders` never lists, opens or names, wherever it
+    /// is: this daemon's state, data and runtime folders, its image and its
+    /// secrets (a single-user daemon's are under the home folder).
+    // @port-skip linux-only: HostFolders.answer's excluding, from DaemonConfig and the XDG data dir
+    func hostFoldersExcluded() -> [String] {
+        let env = ProcessInfo.processInfo.environment
+        let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? (env["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()) + "/.local/share"
+        return [config.stateDir, config.runtimeDir, data + "/bromure-ac", config.configuredImageDir,
+                config.userImageDir, SecretsVault.defaultDirectory(),
+                (config.controlSocketPath as NSString).deletingLastPathComponent]
+    }
+
     /// `GET /host-folders`: this host's folders, for a client picking one to
-    /// share. Never past the home folder of the user the daemon runs as.
+    /// share. Never past the home folder of the user the daemon runs as, and
+    /// never into the daemon's own folders.
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, syncMode: String?, testLoginUser: String?) / case ("GET", let p) where HostFolders.isRoute(p): h=efd791cb4fc2827c @06479732a
     func hostFolders(_ requestPath: String) -> ControlResponse {
-        let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
-        let r = HostFolders.answer(requestPath, home: home, confined: true)
+        let r = HostFolders.answer(requestPath, home: Self.hostFoldersHome(), confined: true, excluding: hostFoldersExcluded())
         return ControlResponse(r.status, JSONValue(foundation: r.body) ?? .object([:]))
     }
 
