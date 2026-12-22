@@ -104,7 +104,7 @@ struct AutomationSidecarTests {
         let perSession = try #require(server.range(of: "case (\"POST\", let p) where p.hasPrefix(\"/agent-sessions/\"):"))
         #expect(run.lowerBound < perSession.lowerBound)
         // The Mac's own approval setting applies: the run adds no flags.
-        let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
+        let sessions = try Self.src("Sources/AgentHost/SessionBranchCommands.swift")
         let startRun = try #require(sessions.range(of: "func startRun("))
         let body = sessions[startRun.lowerBound...].prefix(1500)
         #expect(!body.contains("extraArgs"))

@@ -66,8 +66,9 @@ struct HostSessionActivityTests {
         #expect(tmux.contains(#""@bromure_active_at","#))
         #expect(tmux.contains("activeAt: TimeInterval(f[15]).map(Date.init(timeIntervalSince1970:))"))
         let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
-        let host = try #require(sessions.range(of: "struct HostSession: Codable, Equatable {"))
-        #expect(sessions[host.upperBound...].prefix(1200).contains("var activeAt: Date?"))
+        let record = try Self.src("Sources/AgentHost/HostSession.swift")
+        let host = try #require(record.range(of: "struct HostSession: Codable, Equatable {"))
+        #expect(record[host.upperBound...].prefix(1200).contains("var activeAt: Date?"))
         #expect(sessions.contains("if let a = w.activeAt, a > (s.activeAt ?? .distantPast) { s.activeAt = a }"))
         // Never seeded from lastSeenAt: that moves on every pass.
         #expect(!sessions.contains("activeAt = s.lastSeenAt") && !sessions.contains("activeAt = now"))
