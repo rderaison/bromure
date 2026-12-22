@@ -2897,7 +2897,7 @@ def _proxy_allowed_nets():
     try:
         out = subprocess.check_output(
             ["ip", "-o", "-f", "inet", "addr", "show"],
-            text=True, stderr=subprocess.DEVNULL)
+            text=True, stderr=subprocess.DEVNULL, timeout=5)
         for line in out.splitlines():
             parts = line.split()
             if len(parts) >= 4 and (parts[1].startswith("docker")
@@ -2933,6 +2933,9 @@ def bridge_http_proxy_service():
                    ", ".join(str(n) for n in allowed)))
     while True:
         conn, addr = s.accept()
+        if not _proxy_peer_allowed(allowed, addr[0]):
+            # dockerd starts on demand and adds bridges later: look again.
+            allowed = _proxy_allowed_nets()
         if not _proxy_peer_allowed(allowed, addr[0]):
             _bridge_log("[http] refused %s (not loopback / docker bridge)"
                         % addr[0])

@@ -197,5 +197,30 @@ class Docker(Case):
         self.assertEqual(passed, [m.DOCKER_STATUS_TIMEOUT] * 2)
 
 
+class Proxy(Case):
+    def test_a_bridge_dockerd_added_later_is_let_in(self):
+        m = self.m
+        asked, served = [], []
+        out = ["", "3: br-1 inet 192.168.48.1/20 scope global br-1\n"]
+        m.subprocess = type("S", (), dict(vars(subprocess), check_output=staticmethod(
+            lambda *a, **k: (asked.append(1), out[min(len(asked) - 1, 1)])[1])))
+        m._bridge_log = lambda *a: None
+        m._bridge = lambda conn, *a: served.append(conn)
+        peers = iter([("c1", ("192.168.48.2", 1)), ("c2", ("192.168.48.3", 1))])
+
+        class Listener:
+            def setsockopt(self, *a): pass
+            def bind(self, a): pass
+            def listen(self, n): pass
+            def accept(self): return next(peers)
+        m.socket = type("S", (), dict(vars(socket), socket=lambda *a: Listener()))
+        m._client_preamble = lambda a: b""
+        with self.assertRaises(StopIteration):
+            m.bridge_http_proxy_service()
+        time.sleep(0.2)
+        self.assertEqual(served, ["c1", "c2"])
+        self.assertEqual(len(asked), 2, "asked at start, then once for the first stranger")
+
+
 if __name__ == "__main__":
     unittest.main()
