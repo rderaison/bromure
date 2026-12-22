@@ -603,15 +603,9 @@ public final class LinuxImageManager {
         to destination: URL,
         progress: @escaping (ProgressEvent) -> Void
     ) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let delegate = DownloadDelegate(
-                destination: destination,
-                progress: progress,
-                completion: { result in continuation.resume(with: result) }
-            )
-            let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
-            session.downloadTask(with: url).resume()
-        }
+        try await LargeFileDownloader(destination: destination) { received, total in
+            progress(.download(bytesReceived: received, totalBytes: max(0, total)))
+        }.run(from: url)
     }
 
     /// Build the network device for a provisioning VM — the install bake
@@ -861,10 +855,34 @@ public final class LinuxImageManager {
 
         try await vm.start()
 
+        // Kept until the VM is done with it, however the build ends.
+        defer { buildNetworkFilter?.stop() }
+        do {
+            try await driveBuilder(
+                vm, consolePipe: consolePipe, inputPipe: inputPipe,
+                keyboardLayout: keyboardLayout, naturalScrolling: naturalScrolling, locale: locale,
+                displayScale: displayScale, fossOnly: fossOnly, installerMTU: installerMTU,
+                alpineRepoBase: alpineRepoBase, progress: progress)
+        } catch {
+            if vm.state != .stopped { try? await vm.stop() }
+            throw error
+        }
+    }
+
+    /// Type the installation into the builder's console, then power it off.
+    @MainActor
+    private func driveBuilder(
+        _ vm: VZVirtualMachine, consolePipe: Pipe, inputPipe: Pipe,
+        keyboardLayout: String?, naturalScrolling: Bool?, locale: String?,
+        displayScale: Int?, fossOnly: Bool, installerMTU: Int,
+        alpineRepoBase: String?, progress: @escaping (ProgressEvent) -> Void
+    ) async throws {
         let consoleOutput = ConsoleBuffer()
         consolePipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            if !data.isEmpty, let text = String(data: data, encoding: .utf8) {
+            if !data.isEmpty {
+                // A read can end inside a character; the rest of it still counts.
+                let text = String(decoding: data, as: UTF8.self)
                 consoleOutput.append(text)
                 progress(.consoleOutput(text))
                 if ProcessInfo.processInfo.environment["BROMURE_DEBUG"] != nil {
@@ -879,24 +897,16 @@ public final class LinuxImageManager {
         let writer = inputPipe.fileHandleForWriting
 
         progress(.message("Building the image: waiting for the prompt…"))
-        do {
-            try await consoleOutput.waitFor(
-                marker: "localhost login:",
-                timeout: 120,
-                progress: progress,
-                failMarkers: [
-                    (marker: "OK: 0 B in 0 packages", error: .diskCreationFailed(
-                        "The image builder could not download packages while starting. This usually means a VPN, firewall, or DNS issue is blocking network access from the VM. Try setting override DNS servers (e.g. 1.1.1.1, 8.8.8.8) in Settings \u{2192} Network \u{2192} DNS Servers."
-                    ))
-                ]
-            )
-        } catch {
-            writer.write(Data("poweroff\n".utf8))
-            try? await Task.sleep(for: .seconds(2))
-            if vm.state != .stopped { try? await vm.stop() }
-            withExtendedLifetime(buildNetworkFilter) { buildNetworkFilter?.stop() }
-            throw error
-        }
+        try await consoleOutput.waitFor(
+            marker: "localhost login:",
+            timeout: 120,
+            progress: progress,
+            failMarkers: [
+                (marker: "OK: 0 B in 0 packages", error: .diskCreationFailed(
+                    "The image builder could not download packages while starting. This usually means a VPN, firewall, or DNS issue is blocking network access from the VM. Try setting override DNS servers (e.g. 1.1.1.1, 8.8.8.8) in Settings \u{2192} Network \u{2192} DNS Servers."
+                ))
+            ]
+        )
 
         progress(.message("Building the image: signing in…"))
         writer.write(Data("root\n".utf8))
@@ -1031,10 +1041,6 @@ public final class LinuxImageManager {
         }
         if vm.state != .stopped {
             try? await vm.stop()
-        }
-        // Keep the network filter alive for the VM's lifetime, then clean up
-        withExtendedLifetime(buildNetworkFilter) {
-            buildNetworkFilter?.stop()
         }
     }
 
@@ -1197,75 +1203,5 @@ final class ConsoleBuffer: @unchecked Sendable {
         throw SandboxError.vmStartFailed(
             "Timed out waiting for '\(marker)' — \(detail)"
         )
-    }
-}
-
-// MARK: - Download Delegate
-
-private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
-    private let destination: URL
-    private let progress: (ProgressEvent) -> Void
-    private let completion: (Result<Void, Error>) -> Void
-    private var completed = false
-
-    init(
-        destination: URL,
-        progress: @escaping (ProgressEvent) -> Void,
-        completion: @escaping (Result<Void, Error>) -> Void
-    ) {
-        self.destination = destination
-        self.progress = progress
-        self.completion = completion
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didWriteData bytesWritten: Int64,
-        totalBytesWritten: Int64,
-        totalBytesExpectedToWrite: Int64
-    ) {
-        progress(.download(
-            bytesReceived: totalBytesWritten,
-            totalBytes: totalBytesExpectedToWrite == NSURLSessionTransferSizeUnknown
-                ? 0 : totalBytesExpectedToWrite
-        ))
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        downloadTask: URLSessionDownloadTask,
-        didFinishDownloadingTo location: URL
-    ) {
-        do {
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: location, to: destination)
-        } catch {
-            finish(session, result: .failure(error))
-        }
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didCompleteWithError error: Error?
-    ) {
-        if let error = error {
-            finish(session, result: .failure(error))
-        } else if let http = task.response as? HTTPURLResponse,
-                  !(200...299).contains(http.statusCode) {
-            finish(session, result: .failure(
-                SandboxError.downloadFailed("HTTP \(http.statusCode)")
-            ))
-        } else {
-            finish(session, result: .success(()))
-        }
-    }
-
-    private func finish(_ session: URLSession, result: Result<Void, Error>) {
-        guard !completed else { return }
-        completed = true
-        session.finishTasksAndInvalidate()
-        completion(result)
     }
 }

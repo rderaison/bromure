@@ -1395,7 +1395,8 @@ public final class VMPool {
                 var accumulated = ""
                 outputPipe.fileHandleForReading.readabilityHandler = { [waiter] handle in
                     let data = handle.availableData
-                    guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+                    guard !data.isEmpty else { return }
+                    let text = String(decoding: data, as: UTF8.self)
                     if bromureDebug { print(text, terminator: "") }
 
                     // After boot, feed the waiter so callers can wait on markers

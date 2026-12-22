@@ -143,6 +143,7 @@ extension LinuxImageManager {
             var catalog: ImageCatalog?
             var lastError: Error = ImageFetchError.catalogUnavailable
             for attempt in 1...3 {
+                try Task.checkCancellation()
                 if attempt > 1 { text("Retrying download (attempt \(attempt)/3)…") }
                 text("Fetching image catalog…")
                 guard let fetched = await catalogStore.refresh(),

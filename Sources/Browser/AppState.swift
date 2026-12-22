@@ -62,6 +62,8 @@ final class AppState: @unchecked Sendable {
     private let imageManager: LinuxImageManager
     private let storageDir: URL
     private var initTask: Task<Void, Never>?
+    /// Which install the progress on screen belongs to.
+    private var installID = 0
 
     /// Profile management
     let profileManager: ProfileManager
@@ -251,6 +253,18 @@ final class AppState: @unchecked Sendable {
         }
     }
 
+    /// Cancel the install, if one is running, and run `next` once it has
+    /// stopped: two of them would write and delete the same files.
+    private func replaceInstall(_ next: @escaping @MainActor () async -> Void) {
+        installID += 1
+        let previous = initTask
+        previous?.cancel()
+        initTask = Task {
+            await previous?.value
+            await next()
+        }
+    }
+
     func startInit() {
         phase = .initializing(status: "Preparing...", progress: nil)
         initSteps = []
@@ -262,7 +276,9 @@ final class AppState: @unchecked Sendable {
         let scale = defaults.object(forKey: "vm.displayScale") as? Int
         let kernelOpts = defaults.string(forKey: "vm.extraKernelOptions") ?? VMConfig.defaultExtraKernelOptions
 
-        initTask = Task { [self] in
+        replaceInstall { [self] in
+            guard !Task.isCancelled else { return }
+            let install = installID
             // Download path: one continuous phase-weighted bar for the
             // whole install (download → verify → expand → boot files →
             // postinstall/personalisation), driven by the shared
@@ -270,6 +286,7 @@ final class AppState: @unchecked Sendable {
             let mapper = BrowserInstallProgress()
             let handleDownload: (ProgressEvent) -> Void = { [weak self] event in
                 DispatchQueue.main.async {
+                    guard self?.installID == install else { return }
                     self?.handleDownloadProgress(event, mapper: mapper)
                 }
             }
@@ -277,6 +294,7 @@ final class AppState: @unchecked Sendable {
             // checklist + netboot download bar + console).
             let handleBake: (ProgressEvent) -> Void = { [weak self] event in
                 DispatchQueue.main.async {
+                    guard self?.installID == install else { return }
                     self?.handleProgress(event)
                 }
             }
@@ -488,7 +506,12 @@ final class AppState: @unchecked Sendable {
             phase = .warmingUp
             restartPool()
         } catch {
-            phase = .error(Self.localizedMessage(for: error))
+            // The image in use wasn't touched, and neither was the pool.
+            phase = poolReady ? .ready : .warmingUp
+            let failure = NSAlert()
+            failure.messageText = NSLocalizedString("The packages couldn\u{2019}t be installed", comment: "Postinstall steps failed")
+            failure.informativeText = Self.localizedMessage(for: error)
+            failure.runModal()
         }
     }
 
@@ -682,12 +705,8 @@ final class AppState: @unchecked Sendable {
 
     /// Close all sessions, delete the base image, and rebuild with new settings.
     func regenerateImage() {
-        // Cancel any in-progress operations
-        initTask?.cancel()
-        initTask = nil
         installReason = .rebuild
-
-        Task {
+        replaceInstall { [self] in
             // Close all browser sessions first
             await onCloseAllSessions?()
 
@@ -703,17 +722,13 @@ final class AppState: @unchecked Sendable {
     }
 
     func resetBaseImage() {
-        // Cancel any in-progress operations
-        initTask?.cancel()
-        initTask = nil
-
-        Task {
+        replaceInstall { [self] in
             await onCloseAllSessions?()
             await pool?.shutdown()
             pool = nil
             poolReady = false
+            deleteImageFiles()
         }
-        deleteImageFiles()
         initSteps = []
         phase = .needsSetup
     }
