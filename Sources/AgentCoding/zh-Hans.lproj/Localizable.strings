@@ -4993,3 +4993,4 @@
 "Chat" = "聊天";
 "Show this session as a chat (⌥⌘U)" = "以聊天形式显示此会话 (⌥⌘U)";
 "%@ opens a temporary, isolated VM on the remote Mac with no access to its workspaces or saved secrets. The sign-in page opens in YOUR browser here; the credentials are captured and stored on the remote, then the VM is deleted." = "%@ 会在远程 Mac 上打开一个临时的隔离虚拟机，它无法访问该 Mac 的工作区或已保存的机密。登录页面会在您这台 Mac 的浏览器中打开；凭证会被获取并保存在远程 Mac 上，随后虚拟机会被删除。";
+" — paths " = " — 路径 ";

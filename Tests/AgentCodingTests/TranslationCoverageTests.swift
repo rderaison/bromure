@@ -40,6 +40,31 @@ struct TranslationCoverageTests {
         }
     }
 
+    @Test("A translation fills no placeholder its text doesn't have", arguments: ["AgentCoding", "Browser"])
+    func placeholders(app: String) throws {
+        for language in Self.languages {
+            let table = Self.sources.appendingPathComponent("\(app)/\(language).lproj/Localizable.strings")
+            let rows = try #require(NSDictionary(contentsOf: table) as? [String: String])
+            for (key, value) in rows {
+                // One left out is fine; one more, or of another type, reads
+                // past the arguments.
+                let given = Self.placeholders(in: key)
+                let taken = Self.placeholders(in: value)
+                #expect(taken.allSatisfy { given[$0.key] == $0.value }, "\(language): \(key)")
+            }
+        }
+    }
+
+    /// Argument position → type.
+    static func placeholders(in text: String) -> [Int: String] {
+        var out: [Int: String] = [:], next = 1
+        for m in text.matches(of: #/%(?:(\d+)\$)?[-+0]?[\d.]*l{0,2}([@dufsxX%])/#) where m.2 != "%" {
+            out[m.1.flatMap { Int($0) } ?? next] = String(m.2)
+            next += 1
+        }
+        return out
+    }
+
     /// A Swift literal's text: `\n`, `\"`, `\\` and `\u{…}`.
     static func unescaped(_ literal: String) -> String {
         var out = "", rest = Substring(literal)

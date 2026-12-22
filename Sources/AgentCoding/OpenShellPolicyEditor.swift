@@ -717,7 +717,7 @@ struct OpenShellCredentialsSection: View {
                     }
                 }
                 Text(NSLocalizedString("Bound to: ", comment: "hosts a credential may be used on") + (p.profile.credentialHostScopes.joined(separator: ", "))
-                     + (p.profile.credentialPathScopes.isEmpty ? "" : " — paths " + p.profile.credentialPathScopes.joined(separator: ", ")))
+                     + (p.profile.credentialPathScopes.isEmpty ? "" : NSLocalizedString(" — paths ", comment: "follows the hosts a credential may be used on") + p.profile.credentialPathScopes.joined(separator: ", ")))
                     .font(.caption2).foregroundStyle(.secondary)
                 ForEach(p.profile.warnings, id: \.self) { w in
                     Label(w, systemImage: "info.circle").font(.caption2).foregroundStyle(.secondary)

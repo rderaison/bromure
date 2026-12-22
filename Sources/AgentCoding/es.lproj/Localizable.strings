@@ -4995,3 +4995,4 @@
 "Chat" = "Chat";
 "Show this session as a chat (⌥⌘U)" = "Mostrar esta sesión como chat (⌥⌘U)";
 "%@ opens a temporary, isolated VM on the remote Mac with no access to its workspaces or saved secrets. The sign-in page opens in YOUR browser here; the credentials are captured and stored on the remote, then the VM is deleted." = "%@ abre una VM temporal y aislada en el Mac remoto, sin acceso a sus espacios de trabajo ni a sus secretos guardados. La página de inicio de sesión se abre aquí, en TU navegador; las credenciales se capturan y se guardan en el Mac remoto, y después se elimina la VM.";
+" — paths " = " — rutas ";
