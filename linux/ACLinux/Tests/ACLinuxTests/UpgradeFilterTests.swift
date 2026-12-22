@@ -134,7 +134,9 @@ struct ProxyStreamingTests {
         defer { up.stop() }
         let h = "\(ip):\(up.port)"
         let fake = "brm-standin-for-the-streaming-test"
-        rig.proxy.swapper.setMap(TokenMap(entries: [TokenMap.Entry(fake: fake, real: "the-real-registry-token", host: ip)]), for: rig.pid)
+        // Scoped to this http endpoint: a bare host's credential isn't sent over plain HTTP.
+        rig.proxy.swapper.setMap(TokenMap(entries: [TokenMap.Entry(fake: fake, real: "the-real-registry-token",
+                                                                   host: "http://\(h)")]), for: rig.pid)
         let body = String(repeating: "0123456789abcdef", count: size / 16)
         let out = try PipelineTests.talk(rig.path(), "PUT http://\(h)/v2/blobs/uploads/1 HTTP/1.1\r\nHost: \(h)\r\n"
                                          + "Authorization: Bearer \(fake)\r\nContent-Length: \(size)\r\n\r\n" + body, ms: 3000)
