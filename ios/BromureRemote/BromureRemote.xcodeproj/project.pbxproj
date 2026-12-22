@@ -63,6 +63,7 @@
 		43636D2E8824B12B1EA42A4A /* DisplayCards.swift in Sources */ = {isa = PBXBuildFile; fileRef = A306DC4F346D7C5344F297CD /* DisplayCards.swift */; };
 		80A7DD4B862AF33797677E08 /* DisplayRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23839A2A7E1C4775C3108F39 /* DisplayRequest.swift */; };
 		483F3923B49D06C70AC5D72C /* DockerDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5C168AF324F90BBE3E1483 /* DockerDashboard.swift */; };
+		33C84C7F9FD37621DDF3FB80 /* EncodedRowMemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1294881C5A0FA51F8DDC52B3 /* EncodedRowMemo.swift */; };
 		04F22AD5C1F56A6E6B665FA8 /* EnvFileImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBBF986DA0C0FF0C09DA9D07 /* EnvFileImport.swift */; };
 		3D95969D8811463BD706F10D /* FDGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 719DA06B4EB5A3927DCBEC96 /* FDGuard.swift */; };
 		B4E5CE6E341AFA91837DF064 /* FatClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEF3A13DDA52AA749EE9D2B9 /* FatClient.swift */; };
@@ -137,6 +138,7 @@
 		465BC25D7D2C8913821F4960 /* SessionStageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507FB4D8B393F7A6B19CD1A8 /* SessionStageViews.swift */; };
 		435FC51F11B11F312B92DAC5 /* SharedStatusViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17539851B2CC566E8E5061C1 /* SharedStatusViews.swift */; };
 		F508C137A218C5B85B9A5B09 /* SquelchViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8B3ECA30D79673393D2C03A /* SquelchViews.swift */; };
+		A762B807BDAA82660BD1275F /* StoreFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EE7ED829A83449483B1C0C7 /* StoreFile.swift */; };
 		5A7824EB8C68A0DBDE6D8629 /* SubscriptionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1054AEC8AC9CA45D9B14C76E /* SubscriptionNotifications.swift */; };
 		A5E1FADC7FFF52EE930B61F7 /* SubscriptionTokenSwapState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FE1E7BD7F0967BFE964C3E /* SubscriptionTokenSwapState.swift */; };
 		577807738D2EEF47B7223B81 /* TailFollowRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E150424947F60AE7784055 /* TailFollowRule.swift */; };
@@ -250,6 +252,7 @@
 		A306DC4F346D7C5344F297CD /* DisplayCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DisplayCards.swift"; path = "Sources/BromureRemote/_shared/DisplayCards.swift"; sourceTree = "<group>"; };
 		23839A2A7E1C4775C3108F39 /* DisplayRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DisplayRequest.swift"; path = "Sources/BromureRemote/_shared/DisplayRequest.swift"; sourceTree = "<group>"; };
 		7F5C168AF324F90BBE3E1483 /* DockerDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DockerDashboard.swift"; path = "Sources/BromureRemote/_shared/DockerDashboard.swift"; sourceTree = "<group>"; };
+		1294881C5A0FA51F8DDC52B3 /* EncodedRowMemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EncodedRowMemo.swift"; path = "Sources/BromureRemote/_shared/EncodedRowMemo.swift"; sourceTree = "<group>"; };
 		FBBF986DA0C0FF0C09DA9D07 /* EnvFileImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "EnvFileImport.swift"; path = "Sources/BromureRemote/_shared/EnvFileImport.swift"; sourceTree = "<group>"; };
 		719DA06B4EB5A3927DCBEC96 /* FDGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FDGuard.swift"; path = "Sources/BromureRemote/_shared/FDGuard.swift"; sourceTree = "<group>"; };
 		DEF3A13DDA52AA749EE9D2B9 /* FatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "FatClient.swift"; path = "Sources/BromureRemote/_shared/FatClient.swift"; sourceTree = "<group>"; };
@@ -324,6 +327,7 @@
 		507FB4D8B393F7A6B19CD1A8 /* SessionStageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionStageViews.swift"; path = "Sources/BromureRemote/_shared/SessionStageViews.swift"; sourceTree = "<group>"; };
 		17539851B2CC566E8E5061C1 /* SharedStatusViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SharedStatusViews.swift"; path = "Sources/BromureRemote/_shared/SharedStatusViews.swift"; sourceTree = "<group>"; };
 		A8B3ECA30D79673393D2C03A /* SquelchViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SquelchViews.swift"; path = "Sources/BromureRemote/_shared/SquelchViews.swift"; sourceTree = "<group>"; };
+		4EE7ED829A83449483B1C0C7 /* StoreFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StoreFile.swift"; path = "Sources/BromureRemote/_shared/StoreFile.swift"; sourceTree = "<group>"; };
 		1054AEC8AC9CA45D9B14C76E /* SubscriptionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SubscriptionNotifications.swift"; path = "Sources/BromureRemote/_shared/SubscriptionNotifications.swift"; sourceTree = "<group>"; };
 		39FE1E7BD7F0967BFE964C3E /* SubscriptionTokenSwapState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SubscriptionTokenSwapState.swift"; path = "Sources/BromureRemote/_shared/SubscriptionTokenSwapState.swift"; sourceTree = "<group>"; };
 		87E150424947F60AE7784055 /* TailFollowRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TailFollowRule.swift"; path = "Sources/BromureRemote/_shared/TailFollowRule.swift"; sourceTree = "<group>"; };
@@ -461,6 +465,7 @@
 				A306DC4F346D7C5344F297CD /* DisplayCards.swift */,
 				23839A2A7E1C4775C3108F39 /* DisplayRequest.swift */,
 				7F5C168AF324F90BBE3E1483 /* DockerDashboard.swift */,
+				1294881C5A0FA51F8DDC52B3 /* EncodedRowMemo.swift */,
 				FBBF986DA0C0FF0C09DA9D07 /* EnvFileImport.swift */,
 				719DA06B4EB5A3927DCBEC96 /* FDGuard.swift */,
 				DEF3A13DDA52AA749EE9D2B9 /* FatClient.swift */,
@@ -535,6 +540,7 @@
 				507FB4D8B393F7A6B19CD1A8 /* SessionStageViews.swift */,
 				17539851B2CC566E8E5061C1 /* SharedStatusViews.swift */,
 				A8B3ECA30D79673393D2C03A /* SquelchViews.swift */,
+				4EE7ED829A83449483B1C0C7 /* StoreFile.swift */,
 				1054AEC8AC9CA45D9B14C76E /* SubscriptionNotifications.swift */,
 				39FE1E7BD7F0967BFE964C3E /* SubscriptionTokenSwapState.swift */,
 				87E150424947F60AE7784055 /* TailFollowRule.swift */,
@@ -726,6 +732,7 @@
 				43636D2E8824B12B1EA42A4A /* DisplayCards.swift in Sources */,
 				80A7DD4B862AF33797677E08 /* DisplayRequest.swift in Sources */,
 				483F3923B49D06C70AC5D72C /* DockerDashboard.swift in Sources */,
+				33C84C7F9FD37621DDF3FB80 /* EncodedRowMemo.swift in Sources */,
 				04F22AD5C1F56A6E6B665FA8 /* EnvFileImport.swift in Sources */,
 				3D95969D8811463BD706F10D /* FDGuard.swift in Sources */,
 				B4E5CE6E341AFA91837DF064 /* FatClient.swift in Sources */,
@@ -800,6 +807,7 @@
 				465BC25D7D2C8913821F4960 /* SessionStageViews.swift in Sources */,
 				435FC51F11B11F312B92DAC5 /* SharedStatusViews.swift in Sources */,
 				F508C137A218C5B85B9A5B09 /* SquelchViews.swift in Sources */,
+				A762B807BDAA82660BD1275F /* StoreFile.swift in Sources */,
 				5A7824EB8C68A0DBDE6D8629 /* SubscriptionNotifications.swift in Sources */,
 				A5E1FADC7FFF52EE930B61F7 /* SubscriptionTokenSwapState.swift in Sources */,
 				577807738D2EEF47B7223B81 /* TailFollowRule.swift in Sources */,

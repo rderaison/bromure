@@ -6261,7 +6261,7 @@ private struct ManualTokenRow: View {
                 credFieldLabel("API host(s) (optional)")
                 HostListField(hosts: $token.hostFilters,
                               prompt: "api.stripe.com, api.example.com")
-                credFieldHint("Hostnames only, comma-separated, no https:// or path. The real key is substituted only on requests to these hosts and their subdomains. Leave blank to allow any host.")
+                credFieldHint("Hostnames only, comma-separated, no https:// or path. The real key is substituted only on requests to these hosts and their subdomains. Leave blank to allow any host. The key is never sent over plain HTTP, unless you write the host as http://host:port.")
             }
 
         }

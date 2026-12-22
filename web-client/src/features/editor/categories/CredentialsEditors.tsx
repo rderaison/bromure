@@ -674,7 +674,7 @@ function ManualRow({ id }: { id: string }) {
       <div className="edc-vstack" style={{ gap: 3 }}>
         <Label>API host(s) (optional)</Label>
         <HostListField hosts={t.hostFilters ?? []} onChange={v => set('hostFilters', v)} placeholder="api.stripe.com, api.example.com" />
-        <Hint>Hostnames only, comma-separated, no https:// or path. The real key is substituted only on requests to these hosts and their subdomains. Leave blank to allow any host.</Hint>
+        <Hint>Hostnames only, comma-separated, no https:// or path. The real key is substituted only on requests to these hosts and their subdomains. Leave blank to allow any host. The key is never sent over plain HTTP, unless you write the host as http://host:port.</Hint>
       </div>
     </div>
   );

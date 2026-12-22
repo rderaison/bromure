@@ -17,10 +17,7 @@ struct ProtocolFixtureTests {
     func menus() throws {
         struct Case: Decodable { var name: String, agent: String?, screen: String, open: Bool }
         for c in try load("menu.json", as: [Case].self) {
-            // The caller trims a mostly blank window (the Mac Sidecar's
-            // Tmux.menuOpen does); AgentPhrases itself doesn't yet.
-            let end = c.screen.lastIndex { !$0.isWhitespace }.map(c.screen.index(after:)) ?? c.screen.startIndex
-            #expect(AgentPhrases.menuOpen(String(c.screen[..<end]), agent: c.agent) == c.open, "\(c.name)")
+            #expect(AgentPhrases.menuOpen(c.screen, agent: c.agent) == c.open, "\(c.name)")
         }
     }
 
