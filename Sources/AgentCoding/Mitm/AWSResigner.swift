@@ -307,7 +307,8 @@ public final class AWSResigner: @unchecked Sendable {
             head += "\(n): \(v)\r\n"
         }
         head += "\r\n"
-        var out = Data(head.utf8)
+        // As it was read (ParsedHTTPRequest), so every byte survives.
+        var out = head.data(using: .isoLatin1) ?? Data(head.utf8)
         out.append(body)
         return out
     }
@@ -346,7 +347,9 @@ struct ParsedHTTPRequest {
         }
         let headerData = rawRequest.subdata(in: 0..<endRange.lowerBound)
         let body = rawRequest.subdata(in: endRange.upperBound..<rawRequest.count)
-        guard let headerStr = String(data: headerData, encoding: .ascii) else {
+        // Latin-1 reads any byte: one accented header must not make the
+        // request unreadable to the checks built on this.
+        guard let headerStr = String(data: headerData, encoding: .isoLatin1) else {
             return nil
         }
         var lines = headerStr.split(separator: "\r\n", omittingEmptySubsequences: false)

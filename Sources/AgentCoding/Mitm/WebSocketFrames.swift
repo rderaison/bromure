@@ -139,7 +139,8 @@ struct WSMessageAssembler {
         }
         payload.append(f.payload)
         raw.append(f.raw)
-        if payload.count > Self.maxMessage {
+        // The frames too: empty fragments add headers and no payload.
+        if payload.count > Self.maxMessage || raw.count > 2 * Self.maxMessage {
             oversized += 1
             let out = raw
             payload = Data(); raw = Data()

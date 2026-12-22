@@ -44,10 +44,14 @@ enum StoreFile {
     @discardableResult
     static func setAside(_ url: URL, _ why: String) -> URL? {
         let at = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date ?? Date()
-        let copy = url.appendingPathExtension("unreadable-\(Int(at.timeIntervalSince1970 * 1000))")
+        let fm = FileManager.default
+        var ms = Int(at.timeIntervalSince1970 * 1000)
+        var copy: URL { url.appendingPathExtension("unreadable-\(ms)") }
+        // Another version damaged in the same millisecond: the next one's name.
+        while fm.fileExists(atPath: copy.path), !fm.contentsEqual(atPath: url.path, andPath: copy.path) { ms += 1 }
         BACDebug.log("store", "\(url.lastPathComponent): \(why) — kept as \(copy.lastPathComponent)")
-        if !FileManager.default.fileExists(atPath: copy.path) {
-            do { try FileManager.default.copyItem(at: url, to: copy) } catch { return nil }
+        if !fm.fileExists(atPath: copy.path) {
+            do { try fm.copyItem(at: url, to: copy) } catch { return nil }
         }
         return copy
     }

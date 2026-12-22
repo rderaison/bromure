@@ -33,6 +33,44 @@ struct MitmUpgradeTests {
             headerBlock: "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade"))
     }
 
+    private func pumped(_ head: String, body: String = "", host: String = "api.example.com") -> Bool {
+        let block = head.components(separatedBy: "\r\n\r\n")[0]
+        return HTTPMitmConnection.pumpedUpgrade(headerBlock: block)
+            && ProxyPolicy.isUpgradeHandshake(Data((head + "\r\n\r\n" + body).utf8), host: host)
+    }
+
+    /// The pump passes the reply on unscanned: with `Upgrade: websocket` on
+    /// any request, a cloud's credential reply reached the guest as it was.
+    @Test("Only a real handshake is pumped, never a credential request")
+    func handshakesOnly() {
+        let ws = ["Connection: Upgrade", "Upgrade: websocket"]
+        func req(_ line: String, _ h: [String]) -> String { ([line, "Host: x"] + h).joined(separator: "\r\n") }
+        let key = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="
+        #expect(pumped(req("GET /v1/realtime HTTP/1.1", ws + [key])))
+        #expect(pumped(req("POST /api/v1/namespaces/d/pods/p/exec?command=sh HTTP/1.1",
+                           ["Connection: Upgrade", "Upgrade: SPDY/3.1", "Content-Length: 0"])))
+        #expect(!pumped(req("GET /x HTTP/1.1", ws)))
+        #expect(!pumped(req("POST /x HTTP/1.1", ws + [key])))
+        #expect(!pumped(req("GET /x HTTP/1.1", ws + [key, "Content-Length: 2"]), body: "hi"))
+        #expect(!pumped(req("GET /x HTTP/1.1", ws + [key, "Transfer-Encoding: chunked"])))
+        #expect(!pumped(req("GET /v2/registry/docker-credentials HTTP/1.1", ws + [key]), host: "api.digitalocean.com"))
+        #expect(!pumped(req("GET /?Action=GetSessionToken HTTP/1.1", ["Connection: Upgrade", "Upgrade: SPDY/3.1"]),
+                        host: "sts.amazonaws.com"))
+        #expect(!pumped(req("GET /v2/registry/docker-credentials HTTP/1.1", ws + [key, "X-Note: caf\u{e9}"]),
+                        host: "api.digitalocean.com"))
+    }
+
+    @Test("A refused upgrade's body is relayed to its length")
+    func refusedBody() {
+        func left(_ h: String, _ body: String) -> Int? {
+            HTTPMitmConnection.bodyBytesStillToCome(after: Data("HTTP/1.1 403 Forbidden\r\n\(h)\r\n\r\n\(body)".utf8))
+        }
+        #expect(left("Content-Length: 500000", "abc") == 499_997)
+        #expect(left("Content-Length: 3", "abc") == 0)
+        #expect(left("Connection: close", "abc") == nil)
+        #expect(left("Content-Length: -4", "abc") == nil)
+    }
+
     /// The request goes upstream as it is: any h2c in it is still an offer.
     @Test("websocket offered beside h2c, twice, or with a folded line isn't pumped")
     func smuggledOffers() {

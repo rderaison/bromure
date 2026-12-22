@@ -44,6 +44,19 @@ struct StoreResilienceTests {
         #expect(try kept(url).contains { try String(contentsOf: url.deletingLastPathComponent().appendingPathComponent($0), encoding: .utf8) == "{ half" })
     }
 
+    @Test("Two damaged versions with one date are both kept, and each once")
+    func sameDate() throws {
+        let url = try temp()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        for text in ["one", "two", "two"] {
+            try Data(text.utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            StoreFile.setAside(url, "test")
+        }
+        #expect(kept(url).count == 2)
+    }
+
     @Test("Tasks: the readable ones load")
     @MainActor func tasks() throws {
         let url = try temp()

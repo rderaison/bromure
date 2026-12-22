@@ -998,11 +998,21 @@ final class ExecFDPumpHandler: ChannelDuplexHandler, @unchecked Sendable {
     /// give natural per-channel backpressure without blocking the event loop:
     /// reads are re-armed only after the previous buffer landed on the fd.
     private let writeQueue: DispatchQueue
+    /// The fd reads (fd → channel): not behind a blocked write, or an app
+    /// that writes before it reads would never get to read.
+    private let readQueue = DispatchQueue(label: "io.bromure.fatclient.nio-pump.read")
     private var readSource: DispatchSourceRead?
     /// The fd reader is suspended until the channel takes its last chunk
     /// (under stateLock, like every suspend/resume of `readSource`).
     private var readPaused = false
+    /// The channel is gone (under stateLock): what the app still sends is
+    /// read and dropped, so the last queued writes reach it.
+    private var tornDown = false
     private var fdClosed = false
+    /// Whether each queue may still use the fd (under stateLock): the last
+    /// one done closes it.
+    private var writing = true
+    private var reading = false
     private var readerStarted = false
     private let stateLock = NSLock()
 
@@ -1094,19 +1104,19 @@ final class ExecFDPumpHandler: ChannelDuplexHandler, @unchecked Sendable {
         readerStarted = true
         let channel = context.channel
         let loop = context.eventLoop
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: writeQueue)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: readQueue)
         source.setEventHandler { [weak self] in
             guard let self else { return }
             var buf = [UInt8](repeating: 0, count: 65536)
             let n = buf.withUnsafeMutableBufferPointer { Darwin.read(self.fd, $0.baseAddress!, $0.count) }
             if n > 0 {
-                var bb = channel.allocator.buffer(capacity: n)
-                bb.writeBytes(buf[0..<n])
-                let data = SSHChannelData(type: .channel, data: .byteBuffer(bb))
                 // Backpressure: one chunk in flight. Without it a fast app
                 // queued its whole output in the channel (and the loop's task
                 // queue) whenever the far end stopped taking it.
-                self.pauseFDReader()
+                guard self.pauseFDReader() else { return }   // no channel left to send to
+                var bb = channel.allocator.buffer(capacity: n)
+                bb.writeBytes(buf[0..<n])
+                let data = SSHChannelData(type: .channel, data: .byteBuffer(bb))
                 loop.execute {
                     channel.writeAndFlush(data).whenComplete { _ in
                         if channel.isWritable { self.resumeFDReader() }
@@ -1121,9 +1131,11 @@ final class ExecFDPumpHandler: ChannelDuplexHandler, @unchecked Sendable {
                 }
             }
         }
-        source.setCancelHandler { }
+        source.setCancelHandler { self.done(\.reading) }   // cancelled by teardownFD at the latest
         stateLock.lock()
+        guard !tornDown else { stateLock.unlock(); source.resume(); source.cancel(); return }
         readSource = source
+        reading = true
         stateLock.unlock()
         source.resume()
     }
@@ -1138,10 +1150,13 @@ final class ExecFDPumpHandler: ChannelDuplexHandler, @unchecked Sendable {
         src?.cancel()
     }
 
-    private func pauseFDReader() {
+    /// False once the channel is gone: the reader goes on, to nowhere.
+    private func pauseFDReader() -> Bool {
         stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !tornDown else { return false }
         if !readPaused, let src = readSource { readPaused = true; src.suspend() }
-        stateLock.unlock()
+        return true
     }
 
     private func resumeFDReader() {
@@ -1156,10 +1171,6 @@ final class ExecFDPumpHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     private func writeAllToFD(_ bytes: [UInt8]) {
-        stateLock.lock()
-        let closed = fdClosed
-        stateLock.unlock()
-        guard !closed else { return }
         bytes.withUnsafeBufferPointer { raw in
             guard var base = raw.baseAddress else { return }
             var remaining = raw.count
@@ -1177,21 +1188,32 @@ final class ExecFDPumpHandler: ChannelDuplexHandler, @unchecked Sendable {
         }
     }
 
-    /// Flush-then-close: runs the close on the write queue so every queued
-    /// channel→fd write lands before the app side sees EOF.
+    /// Flush-then-close: the end is queued behind every channel→fd write, so
+    /// they land before the app side sees EOF. The reader goes on meanwhile:
+    /// an app blocked writing to us isn't reading them.
     private func teardownFD() {
-        stopFDReader()
+        stateLock.lock()
+        let already = tornDown
+        tornDown = true
+        stateLock.unlock()
+        guard !already else { return }
+        resumeFDReader()
         // Strong capture on purpose: NIO releases the handler right after
         // channelInactive, and a weak self here let the block no-op — leaking
         // the pump fd (and its socket buffers) once per dropped channel.
         writeQueue.async {
-            self.stateLock.lock()
-            let already = self.fdClosed
-            self.fdClosed = true
-            self.stateLock.unlock()
-            guard !already else { return }
             Darwin.shutdown(self.fd, SHUT_RDWR)
-            Darwin.close(self.fd)
+            self.stopFDReader()
+            self.done(\.writing)
         }
+    }
+
+    private func done(_ side: ReferenceWritableKeyPath<ExecFDPumpHandler, Bool>) {
+        stateLock.lock()
+        self[keyPath: side] = false
+        let last = !reading && !writing && !fdClosed
+        if last { fdClosed = true }
+        stateLock.unlock()
+        if last { Darwin.close(fd) }
     }
 }

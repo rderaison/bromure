@@ -864,9 +864,32 @@ public final class SecurityTimeline {
 
     /// Serialize the most recent events for the `/state` snapshot. Bounded —
     /// the window is a "what just happened" view, not the full 5000-cap history.
-    public func mirrorRows(limit: Int = 750, since: Date? = nil) -> [[String: Any]] {
+    public func mirrorRows(limit: Int = mirrorLimit, since: Date? = nil) -> [[String: Any]] {
+        if since == nil, limit == Self.mirrorLimit { return mirroredRows() }
         let pool = since.map { t in events.filter { $0.time >= t } } ?? events
         return pool.suffix(limit).map(Self.wire)
+    }
+
+    public nonisolated static let mirrorLimit = 750
+
+    /// The live mirror's rows as last encoded. The state feed asks for them
+    /// twice a second, and they change only when a row is added.
+    @ObservationIgnored private var mirrorMemo: (mark: SyncMark, bySeq: [Int: [String: Any]], rows: [[String: Any]])?
+
+    private func mirroredRows() -> [[String: Any]] {
+        let mark = SyncMark(epoch: epoch, last: lastSeq, oldest: oldestRetainedSeq)
+        if let m = mirrorMemo, m.mark == mark { return m.rows }
+        // A row that changes gets a new number (`append`), so one with a
+        // known number is as it was.
+        let known = mirrorMemo?.bySeq ?? [:]
+        var bySeq: [Int: [String: Any]] = [:]
+        let rows = events.suffix(Self.mirrorLimit).map { e -> [String: Any] in
+            let row = e.seq.flatMap { known[$0] } ?? Self.wire(e)
+            if let s = e.seq { bySeq[s] = row }
+            return row
+        }
+        mirrorMemo = (mark, bySeq, rows)
+        return rows
     }
 
     /// A row as the host sends it to a fat client (mirror, history, delta).
@@ -1042,10 +1065,18 @@ public final class SecurityTimeline {
     /// The last row this Mac numbered (nil before the first).
     public var lastSeq: Int? { nextSeq > 0 ? nextSeq - 1 : nil }
 
+    @ObservationIgnored private var totalsMemo: (mark: SyncMark, from: Date, until: Date, wire: [String: Any])?
+
     /// What `/state` says of this Mac's timeline: cheap, and the same while
     /// nothing changes.
     public func head(now: Date = Date()) -> [String: Any] {
-        var h: [String: Any] = ["epoch": epoch, "totals": Totals.wire(Totals.byRange(events, now: now))]
+        let mark = SyncMark(epoch: epoch, last: lastSeq, oldest: oldestRetainedSeq)
+        if let t = totalsMemo, t.mark == mark, t.from <= now, now <= t.until {
+            // counted already: no row came, or grew too old for a range
+        } else {
+            totalsMemo = (mark, now, Totals.unchangedUntil(events, now: now), Totals.wire(Totals.byRange(events, now: now)))
+        }
+        var h: [String: Any] = ["epoch": epoch, "totals": totalsMemo?.wire ?? [:]]
         if let lastSeq { h["last"] = lastSeq }
         if let first = oldestRetainedSeq { h["oldest"] = first }
         return h
@@ -1221,6 +1252,19 @@ public final class SecurityTimeline {
                 }
             }
             return out
+        }
+
+        /// The last moment `byRange` still gives what it gives at `now`:
+        /// when the next row grows too old for a range.
+        static func unchangedUntil(_ events: [Event], now: Date) -> Date {
+            var until = Date.distantFuture
+            for e in events {
+                for h in rangeChoices where h != 0 {
+                    let leaves = e.time.addingTimeInterval(Double(h) * 3600)
+                    if leaves >= now, leaves < until { until = leaves }
+                }
+            }
+            return until
         }
 
         static func wire(_ byRange: [Int: Self]) -> [String: Any] {

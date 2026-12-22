@@ -693,3 +693,25 @@ struct WebSocketTransformTests {
         #expect(got.last?["text"] as? String == "to bob@corp.com!")
     }
 }
+
+@Suite("WebSocket reassembly: what it holds")
+struct WSMessageAssemblerTests {
+    private func add(_ a: inout WSMessageAssembler, _ op: UInt8, payload: Int, raw: Int, fin: Bool) -> WSMessageAssembler.Result {
+        a.add(WSFrame(fin: fin, rsv: 0, opcode: op, payload: Data(count: payload), raw: Data(count: raw)))
+    }
+
+    @Test("fragments without a payload don't pile up for ever; an ordinary fragmented message is whole")
+    func emptyFragments() {
+        var a = WSMessageAssembler()
+        guard case .incomplete = add(&a, 1, payload: 5, raw: 11, fin: false),
+              case .complete(1, let p, let r) = add(&a, 0, payload: 3, raw: 9, fin: true) else { Issue.record("not reassembled"); return }
+        #expect(p.count == 8 && r.count == 20)
+        // Each stands for many empty fragments: headers only.
+        var held = 0, out = 0
+        for i in 0..<80 {
+            if case .passthrough(let d) = add(&a, i == 0 ? 1 : 0, payload: 0, raw: 1 << 20, fin: false) { out += d.count } else { held += 1 }
+        }
+        #expect(held <= 2 * WSMessageAssembler.maxMessage >> 20)
+        #expect(out == 80 << 20)
+    }
+}

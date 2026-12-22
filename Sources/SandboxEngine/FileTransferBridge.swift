@@ -28,7 +28,7 @@ public final class FileTransferBridge: NSObject, @unchecked Sendable {
 
     /// Marks a file from the guest as downloaded, as any browser does, so
     /// Gatekeeper checks it when it's opened. Moving it keeps the mark.
-    static func quarantine(_ url: URL) {
+    nonisolated static func quarantine(_ url: URL) {
         var url = url
         var values = URLResourceValues()
         values.quarantineProperties = [

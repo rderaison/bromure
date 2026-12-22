@@ -381,12 +381,7 @@ extension ACAppDelegate {
             // Credentials the VM minted in an earlier boot (`MintedCredential`).
             tokenMap.entries += MintedCredential.tokenEntries(profile.mintedCredentials, salt: salt)
             engine.awsCreds.setMinted(profile.mintedCredentials, for: profile.id)
-            for swap in kubeMat.bearerSwaps {
-                tokenMap.entries.append(TokenMap.Entry(
-                    fake: swap.fakeToken, real: swap.realToken, host: swap.host,
-                    consentCredentialID: swap.consentCredentialID,
-                    consentDisplayName: swap.consentDisplayName))
-            }
+            tokenMap.entries += kubeMat.bearerSwaps.map(\.tokenEntry)
             engine.swapper.setMap(tokenMap, for: profile.id)
 
             // Client identities for upstream mTLS (kubectl → API server),

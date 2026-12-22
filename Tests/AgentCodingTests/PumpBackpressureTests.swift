@@ -116,6 +116,8 @@ struct PumpBackpressureTests {
         #expect(held.bytes - first < SSHPTYSessionHandler.maxPumpInFlight + (1 << 16) * 2)
 
         try? await channel.close()
+        // The pump's own queue lets go of the channel before its loop goes.
+        try? await Task.sleep(for: .milliseconds(300))
         try? await group.shutdownGracefully()
     }
 }

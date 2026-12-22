@@ -513,6 +513,21 @@ public final class MitmEngine {
         listenerHolders[profileID] = holder
     }
 
+    /// Why a connection to a server on a brokered database's port that isn't
+    /// that database is refused, nil to relay it raw. Strict credential mode
+    /// relays an uninspected stream only on an OpenShell `tls: skip`.
+    nonisolated static func unmatchedDatabaseRefusal(policy: EgressPolicy?, strict: Bool, ip: UInt32?,
+                                                     names: [String], port: Int,
+                                                     identity: OpenShellPolicy.BinaryIdentity?) -> String? {
+        let verdict = policy?.verdict(ip: ip, hostnames: names, proto: .tcp,
+                                      port: UInt16(truncatingIfNeeded: port), identity: identity) ?? .allow
+        switch verdict {
+        case .deny: return "refused by the firewall"
+        case .splice: return nil
+        case .allow, .mitm: return strict ? "strict credentials: it can't be inspected" : nil
+        }
+    }
+
     /// Accept a transparently-intercepted TCP flow (from `SwitchMitmForwarder`).
     /// `appFD` is the guest side of a socketpair carrying the raw TLS stream;
     /// there is no CONNECT, so the destination is recovered by peeking the
@@ -558,9 +573,27 @@ public final class MitmEngine {
                     snoopedNames: VMNetSwitch.shared.hostnames(forIP: destIP),
                     resolve: { host, port in UpstreamPinning.resolve(host, port: port).map { "\($0)" } })
                 if matched.isEmpty {
-                    // Another server on a database port: as before the proxy
-                    // existed, it goes out untouched.
-                    MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort)
+                    // Another server on a database port: it goes out
+                    // untouched if the firewall lets it. The switch left that
+                    // to us, as for every intercepted port.
+                    let config = self.guardrailsConfig(for: profileID)
+                    if let reason = Self.unmatchedDatabaseRefusal(
+                        policy: config?.egressPolicy, strict: config?.strictCredentials ?? false,
+                        ip: EgressPolicy.parseIPv4Address(destIP), names: VMNetSwitch.shared.hostnames(forIP: destIP),
+                        port: destPort, identity: identity) {
+                        if EgressReportDeduper.shared.shouldReport(profileID: profileID, host: destIP,
+                                                                   port: destPort, denied: true, exe: identity?.exe) {
+                            SupplyChainLog.shared.record(
+                                "[firewall] ✗ deny tcp \(destIP):\(destPort) — \(reason) (\(profileID.uuidString.prefix(8)))")
+                            BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall",
+                                eventData: ["action": .string("deny"), "proto": .string("tcp"),
+                                            "host": .string(destIP), "port": .int(destPort), "layer": .string("l4"),
+                                            "dst_ip": .string(destIP), "exe": .of(identity?.exe),
+                                            "reason": .string(reason), "by_policy": .bool(true)])
+                        }
+                        close(appFD); return
+                    }
+                    MitmPassthrough.splice(appFD: appFD, destIP: destIP, destPort: destPort, profileID: profileID)
                 } else {
                     await DBWireProxy(context: self.wireProxyContext(profileID: profileID, identity: identity),
                                       routes: matched).run(appFD: appFD)
@@ -1039,6 +1072,20 @@ private final class HTTPListenerDelegate: NSObject, VZVirtioSocketListenerDelega
     }
 }
 
+// Their reads block: a guest that connects and says nothing must hold a thread
+// of its own, not one of the cooperative pool's.
+extension SSHAgentServer {
+    func accept(fd: Int32, profileID: UUID) {
+        MitmTasks.spawn { await self.serve(fd: fd, profileID: profileID) }
+    }
+}
+
+extension AWSCredentialServer {
+    func accept(fd: Int32, profileID: UUID) {
+        MitmTasks.spawn { await self.serve(fd: fd, profileID: profileID) }
+    }
+}
+
 private final class SSHListenerDelegate: NSObject, VZVirtioSocketListenerDelegate {
     let profileID: UUID
     let sshAgent: SSHAgentServer
@@ -1054,9 +1101,7 @@ private final class SSHListenerDelegate: NSObject, VZVirtioSocketListenerDelegat
         let fd = dup(connection.fileDescriptor)
         let pid = profileID
         let agent = sshAgent
-        Task.detached(priority: .userInitiated) {
-            await agent.serve(fd: fd, profileID: pid)
-        }
+        agent.accept(fd: fd, profileID: pid)
         return true
     }
 }
@@ -1076,9 +1121,7 @@ private final class AWSCredsListenerDelegate: NSObject, VZVirtioSocketListenerDe
         let fd = dup(connection.fileDescriptor)
         let pid = profileID
         let server = awsCreds
-        Task.detached(priority: .userInitiated) {
-            await server.serve(fd: fd, profileID: pid)
-        }
+        server.accept(fd: fd, profileID: pid)
         return true
     }
 }

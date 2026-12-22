@@ -344,8 +344,11 @@ final class ACAutomationServer {
     /// Local-model management for the fat client: the SERVER's unified memory
     /// (for the RAM-fit gate), which models are installed there, and any
     /// in-flight download state — the engine + downloads run host-side, so the
-    /// client must gate/download against the server, not itself.
-    var onLocalModels: (() -> [String: Any])?
+    /// client must gate/download against the server, not itself. It reads the
+    /// models' folders, so it's called off the main thread, with what
+    /// `onModelDownloads` said there.
+    var onLocalModels: (@Sendable (_ downloads: [String: [String: Any]]) -> [String: Any])?
+    var onModelDownloads: (() -> [String: [String: Any]])?
     /// Drive a server-side model action (download/cancel/discard/remove) for a
     /// HF repo. `totalBytes` is used by `download` only.
     var onModelAction: ((_ action: String, _ repo: String, _ totalBytes: Int64) -> [String: Any])?
@@ -630,16 +633,32 @@ final class ACAutomationServer {
             headerBlock = String(headerBlock[eol.upperBound...])
         }
         let fields = Self.headerFields(headerBlock)
-        var contentLength = Int(fields["content-length"] ?? "") ?? 0
-        // Memory guard against a bogus Content-Length; 16 MB clears a 6 MB raw
-        // upload chunk (8 MB base64 + JSON) from POST /vms/{id}/file.
-        contentLength = min(max(0, contentLength), 16 * 1024 * 1024)
+        // Any web page open on this Mac can send requests to the loopback port.
+        if !isTrustedLocal, AutomationHTTP.Head(Data(data[0..<start]))?.isAllowed() != true {
+            sendResponse(fd: fd, status: 403, body: ["error": "Not from a web page"])
+            return
+        }
+        // A request whose body didn't come whole must not run without it: a
+        // `suspend` cut short would shut the VM down.
+        guard fields["transfer-encoding"] == nil,
+              let contentLength = Int(fields["content-length"] ?? "0"), contentLength >= 0 else {
+            sendResponse(fd: fd, status: 400, body: ["error": "A request's body needs a valid Content-Length"])
+            return
+        }
+        guard contentLength <= Self.maxBodyBytes else {
+            sendResponse(fd: fd, status: 413, body: ["error": "Request body over \(Self.maxBodyBytes) bytes"])
+            return
+        }
 
         while data.count - start < contentLength {
             let want = min(chunk.count, contentLength - (data.count - start))
             let n = Darwin.read(fd, &chunk, want)
             if n <= 0 { break }   // peer closed / error mid-body
             data.append(contentsOf: chunk[0..<n])
+        }
+        guard let bodyJSON = Self.requestBody(data[start...], contentLength: contentLength) else {
+            sendResponse(fd: fd, status: 400, body: ["error": "The request body is incomplete or isn't a JSON object"])
+            return
         }
 
         let requestLine = headerBlock.components(separatedBy: "\r\n").first ?? ""
@@ -674,25 +693,6 @@ final class ACAutomationServer {
             RemoteViewers.shared.note(header: viewing)
         }
 
-        var bodyJSON: [String: Any] = [:]
-        let bodyBytes = data.count > start ? Array(data[start...]) : []
-        if !bodyBytes.isEmpty,
-           let json = try? JSONSerialization.jsonObject(with: Data(bodyBytes)) as? [String: Any] {
-            bodyJSON = json
-        }
-        // Truncation/parse-failure breadcrumb: a body shorter than declared, or
-        // a non-empty body that didn't parse, is the "path must be absolute"
-        // upload failure. Debug-gated so it can't spam a normal run.
-        if debugEnabled, contentLength > 0 {
-            if bodyBytes.count < contentLength {
-                NSLog("[ac-http] %@ %@ TRUNCATED body: read %d of Content-Length %d",
-                      method, path, bodyBytes.count, contentLength)
-            } else if bodyJSON.isEmpty {
-                NSLog("[ac-http] %@ %@ body parse FAILED (%d bytes, CL %d)",
-                      method, path, bodyBytes.count, contentLength)
-            }
-        }
-
         // Read in: what follows (a subscription, a terminal, a machine link
         // waiting for its verb) reads as long as its stream lives.
         Self.setReceiveTimeout(fd, 0)
@@ -702,6 +702,18 @@ final class ACAutomationServer {
         let stateDelta = fields["x-bromure-state-delta"] == "1"
         route(fd: fd, method: method, path: path, bodyJSON: bodyJSON, acceptGzip: acceptGzip, stateDelta: stateDelta,
               testLoginUser: testLoginUser)
+    }
+
+    /// The largest body taken; 16 MB clears a 6 MB raw upload chunk (8 MB
+    /// base64 + JSON) from POST /vms/{id}/file.
+    nonisolated static let maxBodyBytes = 16 * 1024 * 1024
+
+    /// The JSON object a request carries, empty when it has no body; nil when
+    /// the body is short of its declared length or isn't one.
+    nonisolated static func requestBody(_ bytes: ArraySlice<UInt8>, contentLength: Int) -> [String: Any]? {
+        guard contentLength > 0 else { return [:] }
+        guard bytes.count >= contentLength else { return nil }
+        return try? JSONSerialization.jsonObject(with: Data(bytes.prefix(contentLength))) as? [String: Any]
     }
 
     /// A request head's fields, by lowercased name (the first of a repeated
@@ -2331,9 +2343,9 @@ final class ACAutomationServer {
 
         // A dequeued connection can be DEAD without the pool knowing — after an
         // in-place guest reboot the pool head still holds the previous boot's
-        // sockets. A dead socket fails before the command ever runs (write
-        // error / instant EOF), so it's safe to fall through to the next queued
-        // connection; a mid-stream failure is NOT retried (the command may have
+        // sockets. A dead socket is told before the command is sent (see
+        // `exchangeJSON`), so it's safe to fall through to the next queued
+        // connection; a later failure is NOT retried (the command may have
         // executed).
         for attempt in 0..<4 {
             switch Self.executeShellCommand(fd: conn.fd, command: command, argv: argv,
@@ -2573,10 +2585,10 @@ final class ACAutomationServer {
     /// Wire format: [u32be len][JSON {"cmd": "...", "timeout": N}] →
     ///              [u32be len][JSON {"stdout": "...", "stderr": "...", "exit_code": N}]
     /// How one exec attempt on a pooled connection ended. `deadConnection`
-    /// means nothing was ever exchanged (write failed, or EOF before a single
-    /// response byte) — the guest can't have run the command, so the caller may
-    /// safely retry on another connection. `protocolFailure` is a mid-stream
-    /// error — the command may have executed, so don't retry.
+    /// means the command never reached the guest whole (the peer was already
+    /// gone, or the write failed), so the caller may safely retry on another
+    /// connection. `protocolFailure` is any error after that — the command may
+    /// have executed (and taken the agent down with it), so don't retry.
     enum ShellExecOutcome {
         case success(ACShellExecResult)
         case deadConnection
@@ -2585,7 +2597,7 @@ final class ACAutomationServer {
 
     /// Outcome of one framed JSON round-trip on a pooled shell-agent
     /// connection. Same retry semantics as ShellExecOutcome: `deadConnection`
-    /// = nothing was exchanged, safe to retry on another connection.
+    /// = the request never arrived, safe to retry on another connection.
     enum JSONExchangeOutcome {
         case success([String: Any])
         case deadConnection
@@ -2631,6 +2643,16 @@ final class ACAutomationServer {
         let lenData = Data(bytes: &lenBE, count: 4)
         let payload = lenData + bodyData
 
+        // Already closed by the peer (a pool entry of a previous guest boot)?
+        // Asked before sending: afterwards, an end of stream could as well be
+        // the command's own doing (it restarted the agent), and it ran twice.
+        var peek = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        if poll(&peek, 1, 0) > 0 {
+            var byte: UInt8 = 0
+            if peek.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0
+                || recv(fd, &byte, 1, MSG_PEEK) <= 0 { return .deadConnection }
+        }
+
         let bytesWritten = payload.withUnsafeBytes { ptr -> Int in
             guard let base = ptr.baseAddress else { return 0 }
             return Darwin.write(fd, base, payload.count)
@@ -2651,8 +2673,7 @@ final class ACAutomationServer {
             }
         }
 
-        // Read length prefix. EOF before the FIRST byte = the peer was already
-        // gone (stale pool entry from a previous guest boot) → retryable.
+        // Read length prefix.
         var lenBuf = [UInt8](repeating: 0, count: 4)
         var got = 0
         while got < 4 {
@@ -2660,7 +2681,7 @@ final class ACAutomationServer {
             let n = lenBuf.withUnsafeMutableBufferPointer { ptr -> Int in
                 Darwin.read(fd, ptr.baseAddress!.advanced(by: got), 4 - got)
             }
-            if n <= 0 { return got == 0 ? .deadConnection : .protocolFailure }
+            if n <= 0 { return .protocolFailure }
             got += n
         }
         let respLen = (UInt32(lenBuf[0]) << 24) | (UInt32(lenBuf[1]) << 16) | (UInt32(lenBuf[2]) << 8) | UInt32(lenBuf[3])
@@ -2707,7 +2728,10 @@ final class ACAutomationServer {
            Date().timeIntervalSince(snapshotCacheAt) < 0.4 {
             return (cache, snapshotCacheAt)
         }
+        var downloads: [String: [String: Any]] = [:]
         var snapshot: [String: Any] = DispatchQueue.main.sync {
+            downloads = self.onModelDownloads?() ?? [:]
+            let retention = self.onSecurityTimelineRetention?()
             var d: [String: Any] = [
                 "version": FatClient.protocolVersion,
                 "build": BuildInfo.dictionary,
@@ -2728,12 +2752,11 @@ final class ACAutomationServer {
                 "securityTimelineOldest": Self.jsonNumberOrNull(self.onSecurityTimelineOldest?() ?? nil),
                 // The same, in the host's own order (a clock set back makes
                 // times go backwards): its first row's number, and whose.
-                "securityTimelineOldestSeq": (self.onSecurityTimelineRetention?().oldestSeq).map { $0 as Any } ?? NSNull(),
-                "securityTimelineEpoch": (self.onSecurityTimelineRetention?().epoch).map { $0 as Any } ?? NSNull(),
+                "securityTimelineOldestSeq": (retention?.oldestSeq).map { $0 as Any } ?? NSNull(),
+                "securityTimelineEpoch": (retention?.epoch).map { $0 as Any } ?? NSNull(),
                 // A newer client syncs by deltas from this and ignores the
                 // rows above (kept for older clients for one release).
                 "securityTimelineHead": self.onSecurityTimelineHead?() ?? NSNull(),
-                "localModels": self.onLocalModels?() ?? [:],
                 "kubeClusters": self.onListKubeClusters?() ?? ["clusters": [], "status": [:]],
                 // Takes files attached to a task (POST /tasks/{id}/attachments):
                 // a client offers attaching only when this says so.
@@ -2752,6 +2775,7 @@ final class ACAutomationServer {
             if let presets = self.onListInstructionPresets?() { d["instructionPresets"] = presets }
             return d
         }
+        snapshot["localModels"] = self.onLocalModels?(downloads) ?? [:]
         // Machines asking to join (the fleet dialog) and the blocked ones.
         let admissions = MachineLinkHub.shared.admissionState()
         if !admissions.pending.isEmpty { snapshot["pendingMachines"] = admissions.pending }
@@ -2813,7 +2837,7 @@ final class ACAutomationServer {
     private var feedRunning = false
     nonisolated static let feedDeltasKept = 16
 
-    private func feedSubscribe() {
+    func feedSubscribe() {
         feedCondition.lock()
         feedSubscribers += 1
         let start = !feedRunning
@@ -2826,7 +2850,7 @@ final class ACAutomationServer {
         }
     }
 
-    private func feedUnsubscribe() {
+    func feedUnsubscribe() {
         feedCondition.lock()
         feedSubscribers -= 1
         feedCondition.unlock()
@@ -2871,11 +2895,13 @@ final class ACAutomationServer {
     }
 
     /// Wait up to `timeout` for a change past `seq`; the change it's at now.
-    private func waitForFeed(after seq: Int, timeout: TimeInterval) -> Int {
+    func waitForFeed(after seq: Int, timeout: TimeInterval) -> Int {
         feedCondition.lock()
         defer { feedCondition.unlock() }
         let deadline = Date().addingTimeInterval(timeout)
-        while feedSeq <= seq {
+        // (No build held: the last subscriber's went with it, and the change
+        // count alone isn't one to send.)
+        while feedSeq <= seq || feedSnapshot == nil {
             if !feedCondition.wait(until: deadline) { break }
         }
         return feedSeq
@@ -3156,6 +3182,8 @@ final class ACAutomationServer {
         case 403: return "Forbidden"
         case 404: return "Not Found"
         case 405: return "Method Not Allowed"
+        case 409: return "Conflict"
+        case 413: return "Content Too Large"
         case 500: return "Internal Server Error"
         case 502: return "Bad Gateway"
         case 503: return "Service Unavailable"

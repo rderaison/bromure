@@ -367,12 +367,7 @@ extension ACAppDelegate {
                 directClusters: kubeClusterEngine.directClusters(for: profile.id),
                 reusingExec: engine.kubeExecContexts(for: profile.id))
             kubeYAML = kubeMat.yaml
-            for swap in kubeMat.bearerSwaps {
-                fresh.entries.append(TokenMap.Entry(
-                    fake: swap.fakeToken, real: swap.realToken, host: swap.host,
-                    consentCredentialID: swap.consentCredentialID,
-                    consentDisplayName: swap.consentDisplayName))
-            }
+            fresh.entries += kubeMat.bearerSwaps.map(\.tokenEntry)
             // Merge rather than replace. A *changed* credential mints a new
             // fake, but the still-running agent's process env holds the
             // OLD one; preserving the old entries (whose fakes aren't

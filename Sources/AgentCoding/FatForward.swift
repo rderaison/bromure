@@ -66,8 +66,34 @@ enum FatForward {
         return .more
     }
 
+    /// Copy `from` to `to` until it ends; false when `to` is a dead peer.
+    private static func copyAll(_ from: Int32, _ to: Int32) -> Bool {
+        var buf = [UInt8](repeating: 0, count: 1 << 16)
+        while true {
+            // Waited for here, not in read(): a read timeout left on the fd
+            // isn't the end of its stream.
+            var p = pollfd(fd: from, events: Int16(POLLIN), revents: 0)
+            if poll(&p, 1, -1) < 0 { if errno == EINTR { continue }; return true }
+            switch copyOnce(from, to, &buf) {
+            case .more:    break
+            case .eof:     return true
+            case .stalled: return false
+            }
+        }
+    }
+
+    /// Run `up` on a thread of its own and `down` here; returns once both have.
+    private static func bothWays(_ up: @escaping @Sendable () -> Void, _ down: () -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { up(); done.signal() }
+        down()
+        done.wait()
+    }
+
     /// Bidirectional byte pump between two full-duplex fds, half-close aware:
     /// when one direction ends, keep draining the other until it also ends.
+    /// A thread per direction: on one, a write that waited for a peer itself
+    /// waiting to write (a push while its reply streams) never ended.
     static func splice(_ a: Int32, _ b: Int32) {
         // Every forwarded byte stream (loopback shim, relay data leg, SSH channel
         // splice) passes through here — the one place to kill Nagle on both ends
@@ -80,51 +106,26 @@ enum FatForward {
         // copy of the number — trips the fd guard when armed.
         FDGuard.adopt(a, "splice.a")
         FDGuard.adopt(b, "splice.b")
-        var buf = [UInt8](repeating: 0, count: 1 << 16)
-        let pollIn = Int16(POLLIN)
-        var aOpen = true, bOpen = true   // "still readable"
-        pump: while aOpen || bOpen {
-            var fds = [pollfd(fd: aOpen ? a : -1, events: pollIn, revents: 0),
-                       pollfd(fd: bOpen ? b : -1, events: pollIn, revents: 0)]
-            if poll(&fds, 2, -1) < 0 { if errno == EINTR { continue }; break }
-            if aOpen, fds[0].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
-                switch copyOnce(a, b, &buf) {
-                case .more:    break
-                case .eof:     aOpen = false; Darwin.shutdown(b, SHUT_WR)
-                case .stalled: break pump   // `b` is a dead peer → close both now
-                }
-            }
-            if bOpen, fds[1].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
-                switch copyOnce(b, a, &buf) {
-                case .more:    break
-                case .eof:     bOpen = false; Darwin.shutdown(a, SHUT_WR)
-                case .stalled: break pump   // `a` is a dead peer → close both now
-                }
+        @Sendable func pump(_ from: Int32, _ to: Int32) {
+            if copyAll(from, to) {
+                Darwin.shutdown(to, SHUT_WR)
+            } else {
+                // A dead peer: end both directions, not only this one.
+                Darwin.shutdown(from, SHUT_RDWR)
+                Darwin.shutdown(to, SHUT_RDWR)
             }
         }
-        // A dead-peer stall (or both directions ended) closes BOTH fds: closing
-        // sshFD is what fires NIOSSH's channelInactive and reaps the session/PTY;
-        // half-closing and lingering would just move the hang into poll().
+        bothWays({ pump(a, b) }, { pump(b, a) })
+        // Closed only here, when neither thread uses them: closing sshFD is
+        // what fires NIOSSH's channelInactive and reaps the session/PTY.
         FDGuard.close(a, "splice.a"); FDGuard.close(b, "splice.b")
     }
 
     /// Like `splice` but for a process with SEPARATE stdin/stdout fds bridged to
     /// one full-duplex `sock`. Does not close the std fds.
     static func proxy(inFD: Int32, outFD: Int32, sock: Int32) {
-        var buf = [UInt8](repeating: 0, count: 1 << 16)
-        let pollIn = Int16(POLLIN)
-        var inOpen = true, sockOpen = true
-        while inOpen || sockOpen {
-            var fds = [pollfd(fd: inOpen ? inFD : -1, events: pollIn, revents: 0),
-                       pollfd(fd: sockOpen ? sock : -1, events: pollIn, revents: 0)]
-            if poll(&fds, 2, -1) < 0 { if errno == EINTR { continue }; break }
-            if inOpen, fds[0].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
-                if copyOnce(inFD, sock, &buf) != .more { inOpen = false; Darwin.shutdown(sock, SHUT_WR) }
-            }
-            if sockOpen, fds[1].revents & Int16(POLLIN | POLLHUP | POLLERR) != 0 {
-                if copyOnce(sock, outFD, &buf) != .more { sockOpen = false }
-            }
-        }
+        bothWays({ _ = copyAll(inFD, sock); Darwin.shutdown(sock, SHUT_WR) },
+                 { _ = copyAll(sock, outFD) })
         Darwin.close(sock)
     }
 

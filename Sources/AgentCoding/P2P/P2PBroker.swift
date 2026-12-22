@@ -384,9 +384,9 @@ final class P2PBroker: @unchecked Sendable {
         lock.lock()
         let task = Task.detached { [weak self] in
             guard let self else { return }
-            guard let mapping = await Self.blocking({ PortMapClient.mapTCP(internalPort: sshPort) })
+            guard let mapping = await Self.blocking({ PortMapClient.mapTCP(internalPort: sshPort) }),
+                  self.keep(mapping, port: sshPort)
             else { return }
-            self.lock.withLock { self.portMapping = mapping }
             // Renew at half-life until cancelled. A renewal that fails (router
             // rebooted, lease dropped) clears the candidate rather than
             // advertising a hole that no longer exists.
@@ -396,16 +396,37 @@ final class P2PBroker: @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: UInt64(half * 1_000_000_000))
                 if Task.isCancelled { break }
                 let renewed = await Self.blocking { PortMapClient.mapTCP(internalPort: sshPort) }
-                self.lock.withLock { self.portMapping = renewed }
                 guard let renewed else {
+                    self.lock.withLock { if !Task.isCancelled { self.portMapping = nil } }
                     FatClientLog.log("p2p: port-map renewal failed — dropping the mapped candidate")
                     break
                 }
+                guard self.keep(renewed, port: sshPort) else { return }
                 lease = renewed.lifetime
             }
         }
         portMapTask = task
         lock.unlock()
+    }
+
+    /// Record what the router just mapped. False when the server stopped, or
+    /// changed port, while it answered: nobody else knows of this mapping, so
+    /// the public port stayed open for the whole lease. It's released here.
+    private func keep(_ mapping: PortMapping, port: Int) -> Bool {
+        lock.lock()
+        let fate = Self.mappingFate(cancelled: Task.isCancelled, servingPort: serving ? serveSSHPort : nil, port: port)
+        if fate == .keep { portMapping = mapping }
+        lock.unlock()
+        if fate == .release { PortMapClient.delete(mapping, internalPort: port) }
+        return fate == .keep
+    }
+
+    enum MappingFate { case keep, release, leave }
+    /// `.leave`: serving again on the same port, whose own task maps it (a
+    /// release would close that one).
+    static func mappingFate(cancelled: Bool, servingPort: Int?, port: Int) -> MappingFate {
+        guard cancelled else { return .keep }
+        return servingPort == port ? .leave : .release
     }
 
     /// Stop being a server: clear `p2p_server`, drop the channel, and tear down
@@ -425,12 +446,13 @@ final class P2PBroker: @unchecked Sendable {
         let mapping = portMapping
         portMapTask = nil
         portMapping = nil
+        // Under the lock: a mapping that comes in now sees it (`keep`).
+        mapTask?.cancel()
         lock.unlock()
         ch?.close()
         for r in relays { r.listener.stop() }
         // Close the router hole we opened — don't leave a public port forwarded
         // to sshd after we've stopped accepting connections.
-        mapTask?.cancel()
         if let mapping {
             Thread.detachNewThread { PortMapClient.delete(mapping, internalPort: mapping.internalPort) }
         }
