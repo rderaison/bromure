@@ -281,7 +281,7 @@ struct MLXSelfTest: ParsableCommand {
                 messages: [.user(prompt)],
                 params: MLXEngine.Params(maxTokens: maxTokens, temperature: 0)
             ) { piece in
-                FileHandle.standardOutput.write(Data(piece.utf8))
+                try? FileHandle.standardOutput.write(contentsOf: Data(piece.utf8))
                 return true
             }
             let decode = Double(c.completionTokens) / max(0.001, c.decodeSeconds)

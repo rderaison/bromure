@@ -265,7 +265,9 @@ enum DelegationShim {
 
         let out = NSLock()
         func emit(_ line: Data) {
-            out.lock(); FileHandle.standardOutput.write(line); out.unlock()
+            out.lock(); defer { out.unlock() }
+            // `write(_:)` raises on a closed pipe, and Swift can't catch it.
+            do { try FileHandle.standardOutput.write(contentsOf: line) } catch { exit(0) }
         }
 
         // stdin → hub, one line at a time (a line never splits across two

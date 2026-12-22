@@ -103,7 +103,10 @@ private actor MCPServerImpl {
 
     nonisolated private func writeLine(_ obj: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else { return }
-        FileHandle.standardOutput.write(data + Data("\n".utf8))
+        // The client is gone (its end of the pipe closed): nobody to serve.
+        // `write(_:)` raises an Objective-C exception there, which Swift
+        // can't catch, and the helper crashed.
+        do { try FileHandle.standardOutput.write(contentsOf: data + Data("\n".utf8)) } catch { exit(0) }
     }
 
     // MARK: - Tool Definitions

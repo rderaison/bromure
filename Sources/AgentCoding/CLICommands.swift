@@ -273,7 +273,7 @@ struct VMAttachWindow: ParsableCommand {
         // tmux repaints the real terminal once we attach. Only when stdout is a
         // tty (the surface's pty), never when piped.
         if isatty(STDOUT_FILENO) != 0 {
-            FileHandle.standardOutput.write(Data("\u{1b}[H\u{1b}[2J\u{1b}[3J".utf8))
+            try? FileHandle.standardOutput.write(contentsOf: Data("\u{1b}[H\u{1b}[2J\u{1b}[3J".utf8))
         }
         // Fat-client mode: attach to a workspace on a REMOTE bromure-ac over the
         // SSH tunnel. The client speaks the identical control-plane API, so the
@@ -1352,7 +1352,7 @@ struct Exec: ParsableCommand {
             FileHandle.standardError.write(Data((msg + "\n").utf8))
             throw ExitCode(1)
         }
-        if let out = resp.json["stdout"] as? String { FileHandle.standardOutput.write(Data(out.utf8)) }
+        if let out = resp.json["stdout"] as? String { try? FileHandle.standardOutput.write(contentsOf: Data(out.utf8)) }
         if let err = resp.json["stderr"] as? String, !err.isEmpty {
             FileHandle.standardError.write(Data(err.utf8))
         }

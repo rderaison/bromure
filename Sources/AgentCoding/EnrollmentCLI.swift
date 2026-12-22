@@ -46,7 +46,7 @@ struct Enroll: ParsableCommand {
         }
         switch result! {
         case .success(let install):
-            FileHandle.standardOutput.write(Data("""
+            try? FileHandle.standardOutput.write(contentsOf: Data("""
                 Enrolled \(install.userEmail) at \(install.orgSlug)
                 Install ID: \(install.installId)
                 Server:     \(install.serverURL.absoluteString)
@@ -74,7 +74,7 @@ struct Unenroll: ParsableCommand {
             return
         }
         if !force {
-            FileHandle.standardOutput.write(Data(
+            try? FileHandle.standardOutput.write(contentsOf: Data(
                 "Sign out of \(install.orgSlug) (\(install.userEmail))? [y/N]: ".utf8))
             let line = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             guard line == "y" || line == "yes" else {
@@ -90,7 +90,7 @@ struct Unenroll: ParsableCommand {
         while !done {
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05))
         }
-        FileHandle.standardOutput.write(Data("signed out\n".utf8))
+        try? FileHandle.standardOutput.write(contentsOf: Data("signed out\n".utf8))
     }
 }
 
@@ -102,13 +102,13 @@ struct Status: ParsableCommand {
 
     func run() throws {
         guard let install = BACEnrollmentStore.load() else {
-            FileHandle.standardOutput.write(Data("not enrolled\n".utf8))
+            try? FileHandle.standardOutput.write(contentsOf: Data("not enrolled\n".utf8))
             // Exit cleanly — automation shouldn't see this as a failure.
             return
         }
         let cert = BACEnrollmentStore.loadLeafCertPem()
         let bearer = BACEnrollmentStore.loadInstallToken() != nil ? "present" : "missing"
-        FileHandle.standardOutput.write(Data("""
+        try? FileHandle.standardOutput.write(contentsOf: Data("""
             Enrolled
               workspace:  \(install.orgSlug)
               user:       \(install.userEmail)
