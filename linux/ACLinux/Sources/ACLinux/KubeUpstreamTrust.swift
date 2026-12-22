@@ -204,12 +204,9 @@ extension MitmProxy {
     @MainActor
     func installKube(_ mat: KubeconfigMaterializer.Materialized, base: TokenMap?, profileID: UUID, live: Bool) {
         if var map = base {
-            for swap in mat.bearerSwaps {
-                map.entries.append(TokenMap.Entry(
-                    fake: swap.fakeToken, real: swap.realToken, host: swap.host,
-                    consentCredentialID: swap.consentCredentialID,
-                    consentDisplayName: swap.consentDisplayName))
-            }
+            // Each with its API server's scheme: an http:// one takes its
+            // token in the clear, on its port only (BearerSwap.tokenEntry).
+            map.entries += mat.bearerSwaps.map(\.tokenEntry)
             if live {
                 // Atomic: a credential minted or refreshed meanwhile is kept
                 // (macOS: pushLiveCredentials' updateMap).

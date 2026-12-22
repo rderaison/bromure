@@ -657,6 +657,10 @@ final class MitmProxy: @unchecked Sendable {
     }
 
     // partial: TCP_NODELAY channel option; SIGPIPE ignored daemon-wide
+    /// The longest an upstream's TLS handshake is waited for (a test's
+    /// proxy waits less).
+    var upstreamHandshakeTimeout: TimeAmount = .seconds(30)
+
     // @port UpstreamPinning.static prepared(_: Int32) h=c7efcd6348fead01 @578d196d
     private func dialOne(host: String, to target: SocketAddress, tls: Bool, ctx: NIOSSLContext,
                          verify: NIOSSLCustomVerificationCallback? = nil,
@@ -684,7 +688,16 @@ final class MitmProxy: @unchecked Sendable {
             .whenComplete { r in
                 switch r {
                 case .failure(let e): ready.fail(e)
-                case .success(let ch): if !tls { ready.succeed(ch) }
+                case .success(let ch):
+                    guard tls else { ready.succeed(ch); return }
+                    // A peer that takes the connection and never answers the
+                    // handshake is given up on (macOS ee5abc5a9: 30 s).
+                    let timeout = self.upstreamHandshakeTimeout
+                    let deadline = ch.eventLoop.scheduleTask(in: timeout) {
+                        ready.fail(ChannelError.connectTimeout(timeout))
+                        ch.close(promise: nil)
+                    }
+                    ready.promise.futureResult.whenComplete { _ in deadline.cancel() }
                 }
             }
         return ready.promise.futureResult
@@ -795,7 +808,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     // partial: the CONNECT and forward-proxy phase as a NIO handler (the preamble read inline)
-    // @port HTTPMitmConnection.drive() h=7f3159458662d106 @003f61e7
+    // @port HTTPMitmConnection.drive() h=0470a8d0a97ac7f8 @7bba07fcc
     private func step(_ context: ChannelHandlerContext) {
         while true {
             switch phase {
@@ -826,6 +839,8 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
                 guard parts.count >= 3 else { return reject(context, 400, "Bad Request") }
                 if parts[0] == "CONNECT" {
                     let (host, port) = Self.split(String(parts[1]), defaultPort: 443)
+                    // A port the policy would read modulo 65536 as another one.
+                    guard (1...65535).contains(port) else { return reject(context, 400, "Bad Request") }
                     if let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
                     // A quarantined workspace opens no tunnel (a `tls: skip`
                     // splice included, which never reaches RequestReader).
@@ -895,6 +910,7 @@ final class ConnectHandler: ChannelInboundHandler, RemovableChannelHandler {
                       let rawHost = url.host else { return reject(context, 405, "Method Not Allowed") }
                 let host = EgressPolicy.normalizedHost(rawHost)   // as every decision sees it
                 let port = url.port ?? 80
+                guard (1...65535).contains(port) else { return reject(context, 400, "Bad Request") }
                 if let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
                 let policy = proxy.guardrailsConfig(for: profileID)?.egressPolicy
                 if host.lowercased() != OpenShellAdvisor.host,
@@ -1192,7 +1208,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// inline cap, or a chunked body that grew past it; `length` is the
     /// declared one (nil: chunked).
     // partial: a body past the inline cap is streamed upstream as it arrives (no temp file); not under OpenShell's strict framing
-    // @port readRequestSpooling(via: MitmServerStream, inlineCap: Int, strict: Bool) h=61da3613f04a2f7c @003f61e7
+    // @port readRequestSpooling(via: MitmServerStream, inlineCap: Int, strict: Bool) h=37d41648521aec20 @7bba07fcc
     static func streamsBody(_ head: Data, buffered: Int) -> (stream: Bool, length: Int?) {
         let text = String(decoding: head, as: UTF8.self)
         if let te = SubscriptionAuthRewrite.headerValue("transfer-encoding", inHeaderSection: text),
@@ -1200,7 +1216,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             return (buffered > inlineCap, nil)
         }
         guard let cl = SubscriptionAuthRewrite.headerValue("content-length", inHeaderSection: text)
-                .flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }), cl > inlineCap else { return (false, nil) }
+                .flatMap({ HTTPRequestFraming.contentLength($0.trimmingCharacters(in: .whitespaces)) }),
+              cl > inlineCap else { return (false, nil) }
         return (true, cl)
     }
 
@@ -1307,7 +1324,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// macOS's order: the subscription swaps (5c–5e), the token map's, then
     /// the 5f sign-in capture on what would go out.
     // partial: the Linux request chain on NIO, its steps in MitmEgress, MitmMCPAuth, MitmInsecure, SupplyChainLinux and DaemonSquelch, MitmFusion; subscription auth before the token swap
-    // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) h=6a58d8d477c0e920 @81c0b354
+    // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) h=8fbde494297915ee @7bba07fcc
     static func rewrite(_ raw: Data, proxy: MitmProxy, profileID: UUID, host: String, port: Int, tls: Bool,
                         session: UInt64, trace: inout Trace?,
                         identity: OpenShellPolicy.BinaryIdentity? = nil, spooled: Bool = false) async -> Plan {
@@ -1344,8 +1361,13 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // past the per-request policy) goes on as plain HTTP/1.1, its Upgrade,
         // Connection and HTTP2-Settings dropped as hop-by-hop. The WebSocket
         // steps below read frames: an SPDY stream is an opaque pipe.
+        // And only a real handshake (macOS 4c6a40474): no body, a WebSocket
+        // key on a GET (SPDY's GET or POST), not a call that issues a
+        // credential; anything else is the plain request it is, judged and
+        // its reply read like any other.
         var webSocket = false
-        if upgrade, ResponseRelay.pumpedUpgrade(headerBlock: head) {
+        if upgrade, !spooled, ResponseRelay.pumpedUpgrade(headerBlock: head),
+           ProxyPolicy.isUpgradeHandshake(req, host: host) {
             webSocket = ResponseRelay.upgradeToken(head) == "websocket"
         } else if upgrade || SubscriptionAuthRewrite.headerValue("http2-settings", inHeaderSection: head) != nil {
             req = HTTPRequestFraming.replacingHeaders(req, drop: ["upgrade", "http2-settings", "connection"], add: nil)
@@ -1380,10 +1402,16 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
         }
         let placeholderBody = resolvesPlaceholderBody(req, proxy: proxy, profileID: profileID, host: host, port: port, path: path)
+        // A plain-HTTP request carries only the credentials configured for
+        // that http endpoint; the others keep their fakes (macOS 30a39ab07).
         let swapped = insecure ? SwapResult(modified: req, swaps: [])
             : await proxy.swapper.swap(rawRequest: req, host: host, port: port, profileID: profileID,
-                                       placeholderBody: placeholderBody)
+                                       placeholderBody: placeholderBody, cleartext: !tls)
         req = swapped.modified
+        if swapped.withheld > 0 {
+            SupplyChainLog.shared.record(
+                "[credentials] \(swapped.withheld) credential(s) for \(host):\(port) not sent over plain http; give the credential the host http://\(host):\(port) to allow it (\(profileID.uuidString.prefix(8)))")
+        }
         // macOS's log lines: each swap (previews only), then each leak.
         for sw in swapped.swaps {
             FileHandle.standardError.write(Data("[mitm] swapped \(sw.fakePreview) → \(sw.realPreview) on \(sw.host)\n".utf8))
@@ -1404,7 +1432,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                 host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http"))
         }
         // The brokered MCP server's real bearer (macOS: 5b, after the swap).
-        if !insecure { req = injectingMCPBearer(req, host: host, profileID: profileID, proxy: proxy) }
+        if !insecure { req = injectingMCPBearer(req, host: host, port: port, cleartext: !tls, profileID: profileID, proxy: proxy) }
         trace?.swaps = swapped.swaps
         // The supply-chain policy: a package fetch refused, or its reply read
         // whole and rewritten (macOS: driveTLS's supply-chain block).
@@ -1422,6 +1450,14 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
         }
         let dial = depiKey.map { _ in (host: DepiRegistry.host, port: DepiRegistry.port) }
+        // A package fetch has no body: a streamed one would go by the checks
+        // below unseen (macOS 2ae353910).
+        if spooled, method == "GET" || method == "HEAD", SupplyChainRegistry.isRegistryRequest(host: host, path: path) {
+            return .answer(ProxyPolicy.beforePolicyAnswer(
+                status: 400, error: "invalid_http_request",
+                detail: "Bromure: a \(method) to a package registry with a body is refused.",
+                host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http"))
+        }
         switch spooled ? .none : await supplyChainStep(req, proxy: proxy, profileID: profileID, host: host, method: method,
                                                         path: path, depiKey: depiKey) {
         // @port-skip linux-only: a case of the Linux request chain's own steps (see rewrite's @port)
@@ -1469,7 +1505,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // CredentialMint step). The reply is asked for uncompressed.
         var mint: CredentialMint.Kind?
         switch CredentialMint.classify(rawRequest: req, host: host) {
-        // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) / case .deny(let action)?: h=874cd336f92fc431 @003f61e7
+        // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) / case .deny(let action)?: h=70a5f72accd674c7 @7bba07fcc
         case .deny(let action)?:
             FileHandle.standardError.write(Data("[mitm] refused \(action) on \(host): issues an unswappable credential\n".utf8))
             return .answer(CredentialMint.denial(action))
@@ -1488,7 +1524,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         var capture: SignInCapture?
         // This proxy's own captures (macOS reads them through the provider,
         // which answers for the one engine; here the proxy is at hand).
-        if tls, !insecure, !spooled, let c = proxy.captures.capture(for: profileID),
+        if !insecure, !spooled, let c = proxy.captures.capture(for: profileID),
            let bodyStart = req.range(of: Data("\r\n\r\n".utf8)) {
             let body = req.subdata(in: bodyStart.upperBound..<req.count)
             // An ended sign-in's late exchange (this capture spent, or any
@@ -1498,6 +1534,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                 return .answer(SignInCapture.notKeptReply)
             }
             if !c.spent, c.matches(host: host, method: method, path: path, body: body) {
+                // Neither the code nor the credential it buys crosses in the clear.
+                if !tls { return .answer(SignInCapture.notKeptReply) }
                 if let sim = c.simulatedReply {
                     // The sign-in simulator (e2e): the provider's reply is canned.
                     let (status, body) = HTTPRequestFraming.responseStatusAndBody(sim)
@@ -1577,7 +1615,9 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // refused (its Action may sit past what was read). It keeps its own
         // framing, which the resigner drops.
         let streamedFraming = spooled ? streamedBodyFraming(out) : nil
-        switch insecure ? .unchanged : await proxy.awsResigner.resign(rawRequest: out, host: host, profileID: profileID,
+        // Nor over plain HTTP: the session token and the reply (an issued
+        // credential) would be readable on the way.
+        switch insecure || !tls ? .unchanged : await proxy.awsResigner.resign(rawRequest: out, host: host, profileID: profileID,
                                                                        bodyComplete: !spooled) {
         // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) / case .unchanged: h=7ae83a8a6eda7f57 @003f61e7
         case .unchanged: break
@@ -1630,7 +1670,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     }
 
     // partial: the upgrade's dial, held bytes and gates as NIO handlers (ResponseRelay switches, WSClientFilter / OpenShellWebSocket gate the guest's frames)
-    // @port HTTPMitmConnection.handleWebSocketUpgrade(serverTLS: MitmServerStream, rawRequest: Data, host: String, port: Int, cleartext: Bool, captureBody: Bool, messagePolicy: ((String)->OpenShellWebSocket.MessageVerdict)?, messageTransform: ((String)->OpenShellWebSocket.MessageTransform)?, onViolation: @escaping@Sendable(String,Bool)->Void, binaryPolicy: (()->OpenShellWebSocket.MessageVerdict)?, contentGuard: WSContentGuard?, squelchLearnFor: UUID?, onUpstreamMessage: (@Sendable(WSMessage)->Void)?) h=f69fa5624005228a @1d74379cb
+    // @port HTTPMitmConnection.handleWebSocketUpgrade(serverTLS: MitmServerStream, rawRequest: Data, host: String, port: Int, cleartext: Bool, captureBody: Bool, messagePolicy: ((String)->OpenShellWebSocket.MessageVerdict)?, messageTransform: ((String)->OpenShellWebSocket.MessageTransform)?, onViolation: @escaping@Sendable(String,Bool)->Void, binaryPolicy: (()->OpenShellWebSocket.MessageVerdict)?, contentGuard: WSContentGuard?, squelchLearnFor: UUID?, onUpstreamMessage: (@Sendable(WSMessage)->Void)?) h=f179bad651faf075 @7bba07fcc
     private func send(_ plan: Plan, trace: Trace?, channel: Channel, host: String, port: Int, tls: Bool, session: UInt64) {
         switch plan {
         case .answer(let reply):
@@ -2100,7 +2140,7 @@ final class ResponseRelay: ChannelInboundHandler {
     }
 
     // partial: the response relayed raw on NIO (no URLSession decoding: a body that has to be read is asked for identity); the 502 in UpstreamError / MitmInsecure
-    // @port relayUpstream(rawRequest: Data, host: String, port: Int, session: URLSession, tls: MitmServerStream, upstreamScheme: String, bodyFile: URL?, insecureBypassAllowed: Bool, profileID: UUID, responseRestorer: ((String)->PIIResponseRestorer)?) h=50d00fb792cb52d9 @93499dd1c
+    // @port relayUpstream(rawRequest: Data, host: String, port: Int, session: URLSession, tls: MitmServerStream, upstreamScheme: String, bodyFile: URL?, insecureBypassAllowed: Bool, profileID: UUID, responseRestorer: ((String)->PIIResponseRestorer)?) h=a4accd632c93bac6 @7bba07fcc
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var b = unwrapInboundIn(data)
         if capture != nil || mint != nil || supplyChain != nil {
@@ -2435,8 +2475,8 @@ final class ResponseRelay: ChannelInboundHandler {
     /// line (which an upstream joins to the header above) would still offer
     /// h2c: none of them is pumped.
     // @port HTTPMitmConnection.static pumpedUpgrade(headerBlock: String) h=031a5782274474c1 @a6507010
-    // partial: the request half: the rule alone (the Connection header doesn't decide it)
-    // @port HTTPMitmConnection.isWebSocketUpgrade(rawRequest: Data) h=b7521939c43dc0ee @003f61e7
+    // partial: the request half: the rule alone (the Connection header doesn't decide it); ProxyPolicy.isUpgradeHandshake is checked beside it, in rewrite
+    // @port HTTPMitmConnection.isWebSocketUpgrade(rawRequest: Data, host: String) h=e86d9342c0894f71 @7bba07fcc
     static func pumpedUpgrade(headerBlock: String) -> Bool {
         var protocols: [String]?
         for (i, line) in headerBlock.split(separator: "\r\n", omittingEmptySubsequences: false).enumerated() where i > 0 {

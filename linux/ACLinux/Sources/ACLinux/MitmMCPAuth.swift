@@ -27,9 +27,12 @@ extension RequestReader {
     /// 5b. The real bearer as an Authorization header, for such a host, when
     /// the request doesn't carry one already (Claude Code sees a plain URL).
     // @port-skip linux-only: HTTPMitmConnection.driveTLS's 5b step, on the Linux request chain
-    static func injectingMCPBearer(_ req: Data, host: String, profileID: UUID, proxy: MitmProxy) -> Data {
+    static func injectingMCPBearer(_ req: Data, host: String, port: Int, cleartext: Bool,
+                                   profileID: UUID, proxy: MitmProxy) -> Data {
+        // Over plain HTTP only for a server configured as http on this port.
         guard let real = proxy.swapper.entries(for: profileID)
-                .first(where: { $0.host == host && $0.fake.hasPrefix("brm-mcp_") })?.real,
+                .first(where: { $0.host == host && $0.fake.hasPrefix("brm-mcp_")
+                    && (!cleartext || $0.allowsCleartext(port: port)) })?.real,
               let head = SubscriptionAuthRewrite.rawHeaderSection(of: req),
               SubscriptionAuthRewrite.headerValue("authorization", inHeaderSection: head) == nil
         else { return req }

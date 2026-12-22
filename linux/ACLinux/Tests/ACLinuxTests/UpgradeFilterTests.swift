@@ -38,6 +38,16 @@ struct UpgradeFilterTests {
         #expect(Self.upgradeHeaders(r.out).map { $0.lowercased() } == ["upgrade: websocket"])
     }
 
+    /// Only a real handshake is pumped (macOS 4c6a40474): an `Upgrade:
+    /// websocket` without a key, or with a body, is the plain request it
+    /// is, judged and its reply read like any other.
+    @Test func aWebSocketUpgradeWithoutAHandshakeIsAPlainRequest() async throws {
+        let noKey = try await Self.plan("Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n")
+        #expect(!noKey.upgrade && Self.upgradeHeaders(noKey.out).isEmpty, "\(noKey.out)")
+        let withBody = try await Self.plan("Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nContent-Length: 2\r\n\r\nhi")
+        #expect(!withBody.upgrade && Self.upgradeHeaders(withBody.out).isEmpty, "\(withBody.out)")
+    }
+
     @Test func spdyPasses() async throws {
         let r = try await Self.plan("Upgrade: SPDY/3.1\r\nX-Stream-Protocol-Version: v4.channel.k8s.io\r\n")
         #expect(r.upgrade, "kubectl's SPDY stream is switched")
@@ -134,7 +144,9 @@ struct ProxyStreamingTests {
         defer { up.stop() }
         let h = "\(ip):\(up.port)"
         let fake = "brm-standin-for-the-streaming-test"
-        rig.proxy.swapper.setMap(TokenMap(entries: [TokenMap.Entry(fake: fake, real: "the-real-registry-token", host: ip)]), for: rig.pid)
+        // Scoped to this http endpoint: a bare host's credential isn't sent over plain HTTP.
+        rig.proxy.swapper.setMap(TokenMap(entries: [TokenMap.Entry(fake: fake, real: "the-real-registry-token",
+                                                                   host: "http://\(h)")]), for: rig.pid)
         let body = String(repeating: "0123456789abcdef", count: size / 16)
         let out = try PipelineTests.talk(rig.path(), "PUT http://\(h)/v2/blobs/uploads/1 HTTP/1.1\r\nHost: \(h)\r\n"
                                          + "Authorization: Bearer \(fake)\r\nContent-Length: \(size)\r\n\r\n" + body, ms: 3000)

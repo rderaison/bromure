@@ -28,8 +28,8 @@ extension MitmProxy {
 
     /// A transparently diverted flow to one of the workspace's database
     /// ports: the brokered server it's meant for gets the database proxy;
-    /// another server on that port goes out untouched, as before the proxy
-    /// existed. False when the port is no database's (the caller goes on).
+    /// another server on that port goes out untouched if the firewall (and
+    /// strict credential mode) lets it. False when the port is no database's (the caller goes on).
     /// Decided before any peek or first-byte wait: a MySQL server speaks
     /// first, and both protocols would stall behind a TLS ClientHello peek.
     // @port-skip linux-only: the database branch of MitmEngine.acceptTransparentFlow (claimed there), out of the flow thread's body
@@ -42,12 +42,47 @@ extension MitmProxy {
             routes, destIP: destIP, destPort: destPort, snoopedNames: names,
             resolve: { host, port in Self.resolveAll(host, port: port).map { "\($0)" } })
         if matched.isEmpty {
+            // Another server on a database port: it goes out untouched if
+            // the firewall lets it (macOS ee311ba29). The switch left that to
+            // us, as for every diverted port.
+            let config = guardrailsConfig(for: profileID)
+            if let reason = Self.unmatchedDatabaseRefusal(
+                policy: config?.egressPolicy, strict: config?.strictCredentials ?? false,
+                ip: EgressPolicy.parseIPv4Address(destIP), names: names, port: destPort, identity: identity) {
+                if EgressReportDeduper.shared.shouldReport(profileID: profileID, host: destIP,
+                                                           port: destPort, denied: true, exe: identity?.exe) {
+                    SupplyChainLog.shared.record(
+                        "[firewall] ✗ deny tcp \(destIP):\(destPort) — \(reason) (\(profileID.uuidString.prefix(8)))")
+                    BACEventEmitter.shared.emitDetached(profileID: profileID, eventType: "egress.firewall",
+                        eventData: ["action": .string("deny"), "proto": .string("tcp"),
+                                    "host": .string(destIP), "port": .int(destPort), "layer": .string("l4"),
+                                    "dst_ip": .string(destIP), "exe": .of(identity?.exe),
+                                    "reason": .string(reason), "by_policy": .bool(true)])
+                }
+                close(appFD)
+                return true
+            }
             spliceRaw(appFD: appFD, destIP: destIP, destPort: destPort, profileID: profileID)
             return true
         }
         let ctx = wireProxyContext(profileID: profileID, identity: identity)
         MitmTasks.spawn { await DBWireProxy(context: ctx, routes: matched).run(appFD: appFD) }
         return true
+    }
+
+    /// Why a connection to a server on a brokered database's port that isn't
+    /// that database is refused, nil to relay it raw. Strict credential mode
+    /// relays an uninspected stream only on an OpenShell `tls: skip`.
+    // @port MitmEngine.static unmatchedDatabaseRefusal(policy: EgressPolicy?, strict: Bool, ip: UInt32?, names: [String], port: Int, identity: OpenShellPolicy.BinaryIdentity?) h=b39d9eb352ba4966 @0e87c380b
+    static func unmatchedDatabaseRefusal(policy: EgressPolicy?, strict: Bool, ip: UInt32?, names: [String], port: Int,
+                                         identity: OpenShellPolicy.BinaryIdentity?) -> String? {
+        let verdict = policy?.verdict(ip: ip, hostnames: names, proto: .tcp,
+                                      port: UInt16(truncatingIfNeeded: port), identity: identity) ?? .allow
+        switch verdict {
+        case .deny: return "refused by the firewall"
+        case .splice: return nil
+        case .allow, .mitm: return strict ? "strict credentials: it can't be inspected" : nil
+        }
     }
 
     /// The host's own answer for `host` (the route matching's fallback when
