@@ -17180,6 +17180,11 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         switch resolved {
         case .suspend:
             sandbox.sessionDisk?.saveTabs(currentTabsSnapshot(for: profileID))
+            // A saved state that can't be restored is a power cut to the
+            // guest's disk: what it wrote last goes to it first.
+            _ = await QuitDeadline.run(seconds: 5, label: "sync '\(name)'", timeoutValue: false) { @MainActor in
+                (try? await self.guestExec(profileID: profileID, command: "sync", timeout: 5)) != nil
+            }
             // Bound the suspend. vm.pause()/saveMachineStateTo can hang against a
             // wedged or CPU-pegged guest (e.g. a runaway autorepeat loop), which
             // would strand quit in `.terminateLater` forever — the dialog is

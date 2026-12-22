@@ -56,6 +56,16 @@ struct AgentUpdateTests {
         #expect(!calls.contains("npm install"))
     }
 
+    @Test("A release newer than the cutoff that is already installed stays")
+    func noDowngrade() throws {
+        let f = try fakeHome(); defer { try? FileManager.default.removeItem(atPath: f.home) }
+        try "2.1.354".write(toFile: f.home + "/version", atomically: true, encoding: .utf8)
+        let r = try sh(AgentUpdate.command(for: .claude), path: f.path, home: f.home)
+        let v = try #require(AgentUpdate.versions(in: r.out), "\(r.err)")
+        #expect(v.before == "2.1.354"); #expect(v.after == "2.1.354")
+        #expect(try !String(contentsOfFile: f.home + "/calls", encoding: .utf8).contains("claude install"))
+    }
+
     @Test("Codex installs from npm with the release-age cutoff")
     func codex() throws {
         let f = try fakeHome(); defer { try? FileManager.default.removeItem(atPath: f.home) }
@@ -72,6 +82,27 @@ struct AgentUpdateTests {
         #expect(r.code != 0)
         #expect(r.err.contains("E403 blocked by policy"))
         #expect(AgentUpdate.versions(in: r.out) == nil)
+    }
+
+    @Test("A new version that doesn't start is replaced by the one before it")
+    func rollback() throws {
+        let f = try fakeHome(); defer { try? FileManager.default.removeItem(atPath: f.home) }
+        let bin = f.home + "/.local/bin/"
+        // The newest breaks the agent; asking for a version by name mends it.
+        try """
+        #!/bin/bash
+        echo "npm $*" >> "$HOME/calls"
+        case "$*" in *codex@1.0.0) echo 1.0.0 > "$HOME/version" ;; *) echo broken > "$HOME/version" ;; esac
+        """.write(toFile: bin + "npm", atomically: true, encoding: .utf8)
+        try """
+        #!/bin/bash
+        v=$(cat "$HOME/version"); [ "$v" = broken ] && { echo "error: Bun runtime must be >= 1.4.4" >&2; exit 1; }
+        echo "$v"
+        """.write(toFile: bin + "codex", atomically: true, encoding: .utf8)
+        let r = try sh(AgentUpdate.command(for: .codex), path: f.path, home: f.home)
+        #expect(r.code != 0)
+        #expect(r.err.contains("Bun runtime must be >= 1.4.4"))
+        #expect(try String(contentsOfFile: f.home + "/version", encoding: .utf8).contains("1.0.0"))
     }
 
     @Test("Every agent's script parses", arguments: Profile.Tool.allCases)

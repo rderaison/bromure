@@ -8,24 +8,33 @@ import Foundation
 /// What one update runs in a workspace, and what it answers. Pure.
 enum AgentUpdate {
     /// Reinstall `tool` in the workspace's home. npm releases, and Claude
-    /// Code's, are the newest at least 12 h old (project policy). Prints
-    /// "bromure-agent <version before> <version after>"; on a failure, the
-    /// installer's last lines on stderr.
+    /// Code's, are the newest at least 12 h old (project policy). A new
+    /// version that doesn't start is taken back out, for the one before it.
+    /// Prints "bromure-agent <version before> <version after>"; on a failure,
+    /// why on stderr.
     static func command(for tool: Profile.Tool) -> String {
-        let install: String
+        let install: String, undo: String
+        func npm(_ package: String, then more: String = "") -> (String, String) {
+            ("npm install -g --before=\"$cut\" \(package)" + more, "npm install -g \"\(package)@$before\"")
+        }
         switch tool {
         case .claude:
             // Its native build, where `claude update` puts it, by version:
             // the `stable` channel trails by days, and with it new models.
             install = """
             v=$(npm view @anthropic-ai/claude-code time dist-tags --json | node -e '\(pickVersionJS)')
-            case "$v" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "no Claude Code release at least 12 hours old was found"; false ;; esac
+            case "$v" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "error: no Claude Code release at least 12 hours old was found"; false ;; esac
+            newer "$before" "$v" && exit 0
             claude install "$v" || npm install -g --before="$cut" "@anthropic-ai/claude-code@$v"
             """
-        case .codex: install = #"npm install -g --before="$cut" @openai/codex"#
-        case .kimi: install = #"npm install -g --before="$cut" @moonshot-ai/kimi-code"#
-        case .omp: install = #"npm install -g --before="$cut" @oh-my-pi/pi-coding-agent"#
-        case .grok: install = "curl -fsSL https://x.ai/cli/install.sh | bash"
+            undo = "if [ -n \"$link\" ]; then ln -sfn \"$link\" ~/.local/bin/claude; else rm -f ~/.local/bin/claude; fi"
+        case .codex: (install, undo) = npm("@openai/codex")
+        case .kimi: (install, undo) = npm("@moonshot-ai/kimi-code")
+        case .omp:
+            // A new omp may need a newer bun than the image's.
+            (install, undo) = npm("@oh-my-pi/pi-coding-agent",
+                                  then: "\nomp --version || curl -fsSL https://bun.sh/install | bash")
+        case .grok: (install, undo) = ("curl -fsSL https://x.ai/cli/install.sh | bash", ":")
         case .hermes:
             // As the shell's `hermes update`: the image's copy is root's, so
             // the user's own takes over; that one updates itself.
@@ -35,11 +44,19 @@ enum AgentUpdate {
                 *) curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive --skip-browser --skip-computer-use ;;
             esac
             """
+            undo = ":"
         }
+        // npm's cache is the run's own: the home's may hold files cut short
+        // by a power-off, and npm then fails on every try.
         let script = """
         export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.grok/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
-        log=/tmp/bromure-agent-update-\(tool.rawValue).log; : > "$log"
-        ver() { timeout 40 \(tool.rawValue) --version 2>/dev/null </dev/null | grep -oE '[0-9]+([.][0-9]+)+' | head -1; }
+        tmp=$(mktemp -d) || exit 1
+        trap 'rm -rf "$tmp"' EXIT
+        export npm_config_cache="$tmp/npm" npm_config_fund=false npm_config_update_notifier=false
+        mkdir -p ~/.cache; log=~/.cache/bromure-agent-update-\(tool.rawValue).log; : > "$log"
+        ver() { timeout 40 \(tool.rawValue) --version 2>>"$log" </dev/null | grep -oE '[0-9]+([.][0-9]+)+' | head -1; }
+        newer() { [ -n "$1" ] && [ "$(printf '%s\\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]; }
+        link=$(readlink ~/.local/bin/\(tool.rawValue))
         before=$(ver)
         cut=$(date -u -d '12 hours ago' +%Y-%m-%dT%H:%M:%SZ) || exit 1
         install() (
@@ -50,7 +67,20 @@ enum AgentUpdate {
         rc=$?
         hash -r
         after=$(ver)
-        if [ "$rc" -ne 0 ] || [ -z "$after" ]; then tail -n 4 "$log" >&2; exit 1; fi
+        if [ -z "$after" ] && [ -n "$before" ]; then
+            why=$(tail -n 40 "$log")
+            { \(undo); } >/dev/null 2>&1 </dev/null
+        elif [ "$after" != "$before" ] && newer "$before" "$after"; then
+            # Newer than 12 hours, and already here: it stays.
+            { \(undo); } >>"$log" 2>&1 </dev/null
+            hash -r; after=$(ver)
+        fi
+        if [ "$rc" -ne 0 ] || [ -z "$after" ]; then
+            [ -n "${why:-}" ] || why=$(tail -n 40 "$log")
+            said=$(printf '%s\n' "$why" | grep -iE 'error|fail|denied|refused|not found|no space' | grep -v 'complete log' | tail -n 1)
+            printf '%s\n' "${said:-$(printf '%s\n' "$why" | tail -n 1)}" >&2
+            exit 1
+        fi
         echo "bromure-agent ${before:--} $after"
         """
         return "bash -c " + quoted(script)
@@ -146,6 +176,10 @@ final class AgentUpdater {
     private var watcher: Task<Void, Never>?
     /// Sessions being stopped and started again right now.
     private var restarting: Set<UUID> = []
+    /// Sessions whose terminal holds a message the user hasn't sent.
+    private var drafting: Set<UUID> = []
+    /// Workspaces being updated: Memory saver leaves them up.
+    private(set) var updating: Set<UUID> = []
 
     init(app: ACAppDelegate) {
         self.app = app
@@ -161,7 +195,7 @@ final class AgentUpdater {
     func start(_ ids: [UUID]? = nil) {
         guard !model.running else { return }
         let targets = app.profiles.filter { p in
-            !app.store.isEphemeral(p) && app.runningSessions[p.id]?.kubeClusterID == nil
+            !app.store.isEphemeral(p) && app.attachedMachines[p.id] == nil && app.runningSessions[p.id]?.kubeClusterID == nil
                 && (ids?.contains(p.id) ?? true)
         }
         let isUp = { (p: Profile) in self.app.runningSessions[p.id] != nil }
@@ -193,6 +227,8 @@ final class AgentUpdater {
             model.edit(id) { $0.phase = .failed(NSLocalizedString("Open in another copy of Bromure.", comment: "agent update")) }
             return
         }
+        updating.insert(id)
+        defer { updating.remove(id) }
         let wasUp = app.runningSessions[id] != nil
         let wasSuspended = app.hasSuspendedState(profile)
         let began = Date()
@@ -203,7 +239,11 @@ final class AgentUpdater {
             model.edit(id) { $0.phase = .failed(why) }
             return
         }
-        let inUse = Set(app.readyToolSpecs(for: profile).map(\.tool)).union(liveSessions(id).map(\.tool))
+        // Oh My Pi can run on any provider, so it always counts as ready:
+        // only where it was chosen or used.
+        let chosen = Set(profile.allToolSpecs.map(\.tool))
+            .union(app.agentSessionStore.sessions.filter { $0.profileID == id && !$0.isDeleted }.map(\.tool))
+        let inUse = chosen.union(app.readyToolSpecs(for: profile).map(\.tool).filter { $0 != .omp })
         let tools = Profile.Tool.allCases.filter(inUse.contains)
         model.edit(id) { $0.phase = .updating; $0.agents = tools.map { .init(tool: $0) } }
         var updated: Set<Profile.Tool> = []
@@ -228,8 +268,17 @@ final class AgentUpdater {
         watchPending()
         if !wasUp {
             // Put back as it was, once nothing in it is at work. An agent
-            // with a question open keeps it, and restarts another day.
-            while pending.contains(where: { toRestart.contains($0) && ![.asking, .gone].contains(readiness($0)) }) {
+            // with a question open or a message half typed keeps it, and
+            // restarts another day; so does one that doesn't report.
+            let patience = Date().addingTimeInterval(90)
+            while pending.contains(where: {
+                guard toRestart.contains($0) else { return false }
+                switch readiness($0) {
+                case .working: return true
+                case .ready, .unreachable: return !drafting.contains($0) && Date() < patience
+                case .asking, .gone: return false
+                }
+            }) {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
             await settle(toRestart)
@@ -306,7 +355,8 @@ final class AgentUpdater {
             if let target = AgentSessionEngine.paneTarget(s),
                await CodingTaskEngine.userDraft(in: target, besides: "", exec: { [app] in
                    try? await app.guestExec(profileID: s.profileID, command: $0, timeout: 10)
-               }) { return }
+               }) { drafting.insert(id); return }
+            drafting.remove(id)
             guard readiness(id) == .ready else { return }
             if await app.agentSessionEngine.restartInPlace(s) { finish(id, restarted: true) }
         }
