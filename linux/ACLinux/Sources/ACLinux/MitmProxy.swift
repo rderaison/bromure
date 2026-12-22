@@ -1384,10 +1384,16 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
         }
         let placeholderBody = resolvesPlaceholderBody(req, proxy: proxy, profileID: profileID, host: host, port: port, path: path)
+        // A plain-HTTP request carries only the credentials configured for
+        // that http endpoint; the others keep their fakes (macOS 30a39ab07).
         let swapped = insecure ? SwapResult(modified: req, swaps: [])
             : await proxy.swapper.swap(rawRequest: req, host: host, port: port, profileID: profileID,
-                                       placeholderBody: placeholderBody)
+                                       placeholderBody: placeholderBody, cleartext: !tls)
         req = swapped.modified
+        if swapped.withheld > 0 {
+            SupplyChainLog.shared.record(
+                "[credentials] \(swapped.withheld) credential(s) for \(host):\(port) not sent over plain http; give the credential the host http://\(host):\(port) to allow it (\(profileID.uuidString.prefix(8)))")
+        }
         // macOS's log lines: each swap (previews only), then each leak.
         for sw in swapped.swaps {
             FileHandle.standardError.write(Data("[mitm] swapped \(sw.fakePreview) → \(sw.realPreview) on \(sw.host)\n".utf8))
@@ -1408,7 +1414,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                 host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http"))
         }
         // The brokered MCP server's real bearer (macOS: 5b, after the swap).
-        if !insecure { req = injectingMCPBearer(req, host: host, profileID: profileID, proxy: proxy) }
+        if !insecure { req = injectingMCPBearer(req, host: host, port: port, cleartext: !tls, profileID: profileID, proxy: proxy) }
         trace?.swaps = swapped.swaps
         // The supply-chain policy: a package fetch refused, or its reply read
         // whole and rewritten (macOS: driveTLS's supply-chain block).
@@ -1492,7 +1498,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         var capture: SignInCapture?
         // This proxy's own captures (macOS reads them through the provider,
         // which answers for the one engine; here the proxy is at hand).
-        if tls, !insecure, !spooled, let c = proxy.captures.capture(for: profileID),
+        if !insecure, !spooled, let c = proxy.captures.capture(for: profileID),
            let bodyStart = req.range(of: Data("\r\n\r\n".utf8)) {
             let body = req.subdata(in: bodyStart.upperBound..<req.count)
             // An ended sign-in's late exchange (this capture spent, or any
@@ -1502,6 +1508,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                 return .answer(SignInCapture.notKeptReply)
             }
             if !c.spent, c.matches(host: host, method: method, path: path, body: body) {
+                // Neither the code nor the credential it buys crosses in the clear.
+                if !tls { return .answer(SignInCapture.notKeptReply) }
                 if let sim = c.simulatedReply {
                     // The sign-in simulator (e2e): the provider's reply is canned.
                     let (status, body) = HTTPRequestFraming.responseStatusAndBody(sim)
@@ -1581,7 +1589,9 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // refused (its Action may sit past what was read). It keeps its own
         // framing, which the resigner drops.
         let streamedFraming = spooled ? streamedBodyFraming(out) : nil
-        switch insecure ? .unchanged : await proxy.awsResigner.resign(rawRequest: out, host: host, profileID: profileID,
+        // Nor over plain HTTP: the session token and the reply (an issued
+        // credential) would be readable on the way.
+        switch insecure || !tls ? .unchanged : await proxy.awsResigner.resign(rawRequest: out, host: host, profileID: profileID,
                                                                        bodyComplete: !spooled) {
         // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) / case .unchanged: h=7ae83a8a6eda7f57 @003f61e7
         case .unchanged: break
