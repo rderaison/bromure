@@ -300,11 +300,17 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
     }
     #endif
 
-    /// Ends the guest's connection, if one is open.
+    /// Ends the guest's connection, if one is open. `serve` closes it: it is
+    /// still reading, and only drops `fd` (under the lock) before it does.
     func closeChannel() {
-        lock.lock(); let f = fd; fd = -1; lock.unlock()
-        if f >= 0 { close(f) }
+        lock.lock(); defer { lock.unlock() }
+        if fd >= 0 { fdShutdownBoth(fd) }
+        fd = -1
     }
+
+    /// A counter from a frame, in a range sums can't overflow: any guest
+    /// process that reaches the port first writes these.
+    static func counter(_ value: Any?) -> Int { min(max(0, value as? Int ?? 0), 1_000_000_000) }
 
     func snapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
@@ -454,8 +460,8 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
         trippedSilence = false
         // Ring-full drops and token-bucket rate limiting: both are events the
         // host didn't see, both reported (never silent).
-        let newDrops = ((frame["dropped"] as? Int) ?? 0) + ((frame["rate_limited"] as? Int) ?? 0)
-        dropped += max(0, newDrops)
+        let newDrops = Self.counter(frame["dropped"]) + Self.counter(frame["rate_limited"])
+        dropped += newDrops
         lock.unlock()
         if let expected, seqNum != expected {
             alarm("tampering", "sentry sequence jumped from \(expected &- 1) to \(seqNum) — frames went missing", weight: 20)
@@ -476,9 +482,9 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
             // `canary: false` = the module's own canary probe didn't fire:
             // kprobes are disarmed globally even if every flag looks armed.
             let canaryDead = (probes["canary"] as? Bool) == false
-            let total = (probes["total"] as? Int) ?? 0
-            let armed = canaryDead ? 0 : ((probes["armed"] as? Int) ?? 0)
-            let missed = (probes["missed"] as? Int) ?? 0
+            let total = Self.counter(probes["total"])
+            let armed = canaryDead ? 0 : Self.counter(probes["armed"])
+            let missed = Self.counter(probes["missed"])
             lock.lock()
             let wasDisarmed = probesDisarmed
             probesDisarmed = total > 0 && armed < total
@@ -525,7 +531,9 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
         if kind == "exec" { NetworkLineage.shared.noteExec(profileID: profileID, frame) }
         if kind == "net_flow" { NetworkLineage.shared.noteFlow(profileID: profileID, frame) }
         guard let (weight, category) = KernelSentryService.classify(kind, fields, strict: strict) else {
-            lock.lock(); counted[kind, default: 0] += 1; lock.unlock()
+            lock.lock()
+            counted[counted[kind] != nil || counted.count < 256 ? kind : "other", default: 0] += 1
+            lock.unlock()
             return
         }
         var data: [String: AnyJSON] = ["kind": .string(kind), "category": .string(category), "weight": .int(weight)]
@@ -560,16 +568,25 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
 
     static let probingWindow: TimeInterval = 60
     static let probingThreshold = 20
+    /// How many programs / distinct denials are remembered at once.
+    static let maxTracked = 4096
     static let tallyInterval: TimeInterval = 300
 
     private func noteDenial(_ frame: [String: Any], now: Date = Date()) {
         let who = (frame["exe"] as? String)
             ?? ((frame["kind"] as? String) == "seccomp_denied" ? frame["path"] as? String : nil)
             ?? (frame["comm"] as? String) ?? "?"
-        let count = max(1, frame["count"] as? Int ?? 1)
+        let count = max(1, Self.counter(frame["count"]))
         lock.lock()
         var times = (recentDenials[who] ?? []).filter { now.timeIntervalSince($0) < Self.probingWindow }
         times.append(contentsOf: Array(repeating: now, count: min(count, 1000)))
+        if times.count > 1000 { times.removeFirst(times.count - 1000) }
+        // The names are the guest's: forget the quiet ones, then all of them.
+        if recentDenials.count >= Self.maxTracked {
+            recentDenials = recentDenials.filter { $0.value.last.map { now.timeIntervalSince($0) < Self.probingWindow } ?? false }
+            if recentDenials.count >= Self.maxTracked { recentDenials = [:] }
+            probingReported = probingReported.filter { now.timeIntervalSince($0.value) <= Self.probingWindow * 5 }
+        }
         recentDenials[who] = times
         let fire = times.count >= Self.probingThreshold
             && now.timeIntervalSince(probingReported[who] ?? .distantPast) > Self.probingWindow * 5
@@ -604,15 +621,17 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
     /// the row already shown for the same denial.
     private func admitDenialRow(_ f: [String: Any], _ data: [String: AnyJSON], now: Date) -> Bool {
         let key = Self.denialKey(f)
-        let n = max(1, f["count"] as? Int ?? 1)
+        let n = max(1, Self.counter(f["count"]))
         let pid = f["pid"] as? Int ?? 0
         flushDenialRepeats(now: now)
         lock.lock(); defer { lock.unlock() }
         if var r = denialRepeats[key] {
-            r.count += n; r.pids.insert(pid); r.data = data
+            r.count += n; r.data = data
+            if r.pids.count < Self.maxTracked { r.pids.insert(pid) }
             denialRepeats[key] = r
             return false
         }
+        guard denialRepeats.count < Self.maxTracked else { return true }
         denialRepeats[key] = (now, 0, [], data)
         return true
     }
@@ -645,9 +664,9 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
     func _testFlush(now: Date) { flushDenialRepeats(now: now) }
 
     private func noteTallies(_ sb: [String: Any], now: Date = Date()) {
-        let t = (allowed: sb["allowed_file_ops"] as? Int ?? 0,
-                 deniedFiles: sb["denied_file_ops"] as? Int ?? 0,
-                 deniedSyscalls: sb["denied_syscalls"] as? Int ?? 0)
+        let t = (allowed: Self.counter(sb["allowed_file_ops"]),
+                 deniedFiles: Self.counter(sb["denied_file_ops"]),
+                 deniedSyscalls: Self.counter(sb["denied_syscalls"]))
         lock.lock()
         tallies = t
         let changed = t != talliesReported
