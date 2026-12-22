@@ -6,7 +6,7 @@
 // reply drops the connection, and a read is asked once more on a new one.
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { SSHConnection, PROBE_TIMEOUT_MS } from '../src/core/ssh/client';
+import { SSHConnection, SSHChannel, PROBE_TIMEOUT_MS } from '../src/core/ssh/client';
 import { controlRequest, ControlError, LIVENESS_MS, lostConnection } from '../src/core/control/http';
 import { Writer, Reader } from '../src/core/ssh/wire';
 
@@ -66,21 +66,38 @@ describe('SSHConnection.probe', () => {
     expect(await a).toBe(true);
   });
 
-  it('behind an upload it waits for the upload to go out, and only for one sent lately', async () => {
+  it('behind an upload it waits for what is still in flight to go out, at 256 kbit/s, and no longer once it has', async () => {
     vi.useFakeTimers();
-    const { conn } = liveConnection();
-    (conn as any).noteSent(320_000);           // 10 s of a slow uplink
+    const { conn, channel } = liveConnection();
+    // An upload's channel: 320 KB written, none of it credited back yet
+    // (10 s of a slow uplink, ahead of anything sent now).
+    const ch = new SSHChannel(conn, 0);
+    (conn as any).channels.set(0, ch);
+    ch.remoteId = 7; ch.remoteWindow = 8 << 20;
+    ch.write(new Uint8Array(320_000));
+    expect(conn.inFlightBytes()).toBe(320_000);
     let a: boolean | null = null;
     conn.probe(1000).then(ok => { a = ok; });
     await vi.advanceTimersByTimeAsync(10_900);
     expect(a).toBeNull();
     await vi.advanceTimersByTimeAsync(200);
     expect(a).toBe(false);
-    await vi.advanceTimersByTimeAsync(30_000);
+    // The server credits it back: nothing in flight, a probe waits its own time.
+    channel(93, new Writer().byte(93).u32(0).u32(320_000));
+    expect(conn.inFlightBytes()).toBe(0);
     let b: boolean | null = null;
     conn.probe(1000).then(ok => { b = ok; });
     await vi.advanceTimersByTimeAsync(1000);
     expect(b).toBe(false);
+  });
+
+  it("a closed channel's uncredited bytes aren't in flight", () => {
+    const { conn } = liveConnection();
+    const c: any = { closed: true, unacked: 5000 };
+    (conn as any).channels.set(3, c);
+    expect(conn.inFlightBytes()).toBe(0);
+    c.closed = false;
+    expect(conn.inFlightBytes()).toBe(5000);
   });
 
   it('a dropped connection settles its probes as dead, and its owner hears why', async () => {

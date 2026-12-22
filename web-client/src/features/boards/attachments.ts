@@ -88,17 +88,21 @@ export async function uploadAttachment(request: Request, taskID: string, file: U
   if (file.size > MAX_FILE_BYTES) throw new Error('A file can be at most 512 MB.');
   const path = `/tasks/${seg(taskID)}/attachments`;
   const piece = async (off: number) => base64(new Uint8Array(await file.slice(off, Math.min(file.size, off + PIECE_BYTES)).arrayBuffer()));
-  const opts = { timeoutMs: 180_000 };
+  // Each piece gets the time to go out at 256 kbit/s, and a minute more:
+  // a 5 MB file is 7 MB of base64, 218 s there, past a flat 3 minutes.
+  const opts = (b64: string) => ({ timeoutMs: Math.max(180_000, Math.ceil(b64.length / 32) + 60_000) });
   // `size`: the host keeps the file aside until exactly that many bytes are
   // in, so an interrupted upload never leaves a truncated file for the agent.
-  const first = await request('POST', path, { name: file.name, data: await piece(0), isImage: !!file.type?.startsWith('image/'), size: file.size }, opts);
+  const data0 = await piece(0);
+  const first = await request('POST', path, { name: file.name, data: data0, isImage: !!file.type?.startsWith('image/'), size: file.size }, opts(data0));
   const att = first?.attachment;
   if (!att || typeof att.id !== 'string') throw new Error(first?.error ?? "The file couldn't be saved.");
   let sent = Math.min(file.size, PIECE_BYTES);
   onProgress?.(sent);
   try {
     for (let off = PIECE_BYTES; off < file.size; off += PIECE_BYTES) {
-      await request('POST', path, { append: att.id, data: await piece(off) }, opts);
+      const data = await piece(off);
+      await request('POST', path, { append: att.id, data }, opts(data));
       sent = Math.min(file.size, off + PIECE_BYTES);
       onProgress?.(sent);
     }

@@ -83,6 +83,73 @@ describe('SSHConnection.exec deadline', () => {
   });
 });
 
+// Polls during an upload on a slow uplink queue behind it: their opens time
+// out though the link works. Counted as stalls, two (or eight abandoned
+// opens) failed the connection and the upload with it.
+describe('a busy link is not a stalled one', () => {
+  const uploading = (conn: SSHConnection) => {
+    const ch: any = { closed: false, unacked: 2 << 20, close() {}, onClose() {}, onEOF() {}, deliverEOF() {} };
+    (conn as any).channels.set(999, ch);
+    return ch;
+  };
+
+  it('exec timeouts behind an upload still in flight never fail the connection', async () => {
+    vi.useFakeTimers();
+    const { conn } = stalledConnection();
+    uploading(conn);
+    for (let i = 0; i < 12; i++) {
+      const p = conn.exec('x', 1000).catch(e => e);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await p).code).toBe('timeout');
+    }
+    expect(conn.isOpen).toBe(true);
+  });
+
+  it('nor do they while bytes keep coming in', async () => {
+    vi.useFakeTimers();
+    const { conn } = stalledConnection();
+    for (let i = 0; i < 3; i++) {
+      const p = conn.exec('x', 1000).catch(e => e);
+      await vi.advanceTimersByTimeAsync(500);
+      (conn as any).received++;
+      await vi.advanceTimersByTimeAsync(500);
+      await p;
+    }
+    expect(conn.isOpen).toBe(true);
+  });
+
+  it("opens given up on while busy don't count toward the unanswered-open cap afterwards", async () => {
+    vi.useFakeTimers();
+    const { conn } = stalledConnection();
+    const up = uploading(conn);
+    for (let i = 0; i < 10; i++) {
+      const p = conn.exec('x', 1000).catch(e => e);
+      await vi.advanceTimersByTimeAsync(1000); await p;
+    }
+    expect((conn as any).abandonedOpens.size).toBe(10);
+    up.unacked = 0;
+    // One hitch on an idle link is not two: the connection stays.
+    const p = conn.exec('x', 1000).catch(e => e);
+    await vi.advanceTimersByTimeAsync(1000); await p;
+    expect(conn.isOpen).toBe(true);
+  });
+
+  it('once the upload has gone, two stalls fail it as before', async () => {
+    vi.useFakeTimers();
+    const { conn, closed } = stalledConnection();
+    const up = uploading(conn);
+    const a = conn.exec('x', 1000).catch(e => e);
+    await vi.advanceTimersByTimeAsync(1000); await a;
+    up.unacked = 0;
+    for (let i = 0; i < 2; i++) {
+      const p = conn.exec('x', 1000).catch(e => e);
+      await vi.advanceTimersByTimeAsync(1000); await p;
+    }
+    expect(conn.isOpen).toBe(false);
+    expect(closed()?.message).toMatch(/stalled/);
+  });
+});
+
 describe('controlRequest over a stalled open', () => {
   it('times out within its own timeoutMs instead of hanging', async () => {
     vi.useFakeTimers();

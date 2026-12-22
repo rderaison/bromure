@@ -35,11 +35,9 @@ export const EXEC_TIMEOUT_MS = 20_000;
 const EXEC_STALLS_BEFORE_DEAD = 2;
 /** How long a liveness probe waits for the server's reply. */
 export const PROBE_TIMEOUT_MS = 3000;
-/** Behind an upload a probe waits its turn: this much longer per byte sent in
- *  the last SENT_WINDOW_MS (a 256 kbit/s uplink), up to PROBE_EXTRA_MAX_MS. */
+/** Behind an upload a probe waits its turn: this much longer per byte still
+ *  in flight ahead of it (SSHConnection.inFlightBytes), at 256 kbit/s. */
 const SLOW_UPLINK_BYTES_PER_MS = 32;
-const SENT_WINDOW_MS = 30_000;
-const PROBE_EXTRA_MAX_MS = 25_000;
 /** Timed-out opens still unanswered (neither confirmed nor refused) before
  *  the connection counts as dead even though other execs get answered: a
  *  server that loses that many opens is broken, and it bounds the ids kept
@@ -105,6 +103,9 @@ export class SSHChannel {
   exitStatus: number | null = null;
   remoteId = 0;
   remoteWindow = 0;
+  /** Data sent that the peer's window hasn't credited back yet: what can
+   *  still be on its way, ahead of anything sent after it. */
+  unacked = 0;
   remoteMaxPacket = MAX_PACKET;
   localWindow = WINDOW;
   closed = false;
@@ -150,6 +151,7 @@ export class SSHChannel {
       if (n < chunk.length) { this.outQueue[0] = chunk.subarray(n); chunk = chunk.subarray(0, n); }
       else this.outQueue.shift();
       this.remoteWindow -= n;
+      this.unacked += n;
       this.conn.sendPacket(new Writer().byte(MSG.CHANNEL_DATA).u32(this.remoteId).string(chunk).bytes());
     }
   }
@@ -247,6 +249,9 @@ export class SSHConnection {
   private execStalls = 0;
   /** Local ids of opens exec() gave up on before they were confirmed. */
   private abandonedOpens = new Set<number>();
+  /** Those of them given up on while the link was busy (exec's `busy`):
+   *  slow, not dead, so they don't count toward MAX_ABANDONED_OPENS. */
+  private busyAbandoned = new Set<number>();
   private authenticated = false;
   private keepalive: ReturnType<typeof setInterval> | null = null;
   /** Probes awaiting the server's reply to a global request, in order
@@ -255,8 +260,6 @@ export class SSHConnection {
   lastActivity = Date.now();
   /** Times anything came in. */
   private received = 0;
-  /** What went out lately, by the second. */
-  private sent: { at: number; bytes: number }[] = [];
 
   private constructor(private stream: ByteStream) {
     stream.onData = d => this.onBytes(d);
@@ -281,14 +284,14 @@ export class SSHConnection {
    *  say so). False after `timeoutMs` without one — the link is dead even if
    *  nothing told either end. Anything received meanwhile counts as a reply
    *  (a download the reply is queued behind), and an upload the probe is
-   *  queued behind gets the time to go out. */
+   *  queued behind gets the time for it to go out (inFlightBytes). */
   probe(timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
     if (this.dead || !this.authenticated) return Promise.resolve(!this.dead);
     return new Promise(resolve => {
       let settled = false;
       const settle = (ok: boolean) => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
       const heard = this.received;
-      const extra = Math.min(this.sentLately() / SLOW_UPLINK_BYTES_PER_MS, PROBE_EXTRA_MAX_MS);
+      const extra = this.inFlightBytes() / SLOW_UPLINK_BYTES_PER_MS;
       const timer = setTimeout(() => settle(this.received !== heard), timeoutMs + extra);
       // The slot stays queued after a timeout, so a late reply still lines up.
       this.probes.push({ settle });
@@ -296,17 +299,14 @@ export class SSHConnection {
     });
   }
 
-  /** Bytes sent in the last SENT_WINDOW_MS. */
-  private sentLately(): number {
-    const since = Date.now() - SENT_WINDOW_MS;
-    while (this.sent.length && this.sent[0].at < since) this.sent.shift();
-    return this.sent.reduce((n, s) => n + s.bytes, 0);
-  }
-  private noteSent(bytes: number) {
-    const at = Date.now(), last = this.sent[this.sent.length - 1];
-    if (last && at - last.at < 1000) { last.bytes += bytes; return; }
-    this.sent.push({ at, bytes });
-    if (this.sent.length > SENT_WINDOW_MS / 1000 + 1) this.sent.shift();
+  /** Bytes still on their way out: written to an open channel and not yet
+   *  credited back by its window. A probe sent now goes behind them. At
+   *  most the channels' windows (2 MB each on OpenSSH), and nothing once a
+   *  request's channel has closed. */
+  inFlightBytes(): number {
+    let n = 0;
+    for (const ch of this.channels.values()) if (!ch.closed) n += ch.unacked;
+    return n;
   }
 
   /** Give up on a connection that no longer answers: its owner reconnects. */
@@ -521,6 +521,7 @@ export class SSHConnection {
     this.channels.set(id, ch);
     let timer: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    const heard = this.received;
     const deadline = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         timedOut = true;
@@ -531,10 +532,17 @@ export class SSHConnection {
         this.requestWaiters.delete(id);
         // Still unconfirmed: the channel goes now (a dead leg may never
         // answer); only its id stays, so a late confirmation can be closed.
-        if (openPending) { this.channels.delete(id); this.abandonedOpens.add(id); }
+        const busy = this.inFlightBytes() > 0 || this.received !== heard;
+        if (openPending) { this.channels.delete(id); this.abandonedOpens.add(id); if (busy) this.busyAbandoned.add(id); }
         else if (this.channels.has(id)) ch.close();
         reject(new SSHError(`channel open timed out: ${command}`, 'timeout'));
-        if (++this.execStalls >= EXEC_STALLS_BEFORE_DEAD || this.abandonedOpens.size >= MAX_ABANDONED_OPENS) {
+        // Not a stall when the link is busy, only slow: its open went out
+        // behind an upload still in flight, or bytes kept coming in. Polls
+        // during an upload on a slow uplink (two timed out, or eight opens
+        // unanswered) failed a working connection, and the upload with it;
+        // their opens are answered once it has gone, and closed then.
+        const unanswered = this.abandonedOpens.size - this.busyAbandoned.size;
+        if (!busy && (++this.execStalls >= EXEC_STALLS_BEFORE_DEAD || unanswered >= MAX_ABANDONED_OPENS)) {
           this.fail(new SSHError('connection stalled (channel opens unanswered)', 'closed'));
         }
       }, timeoutMs);
@@ -581,7 +589,6 @@ export class SSHConnection {
 
   private sendPacketNow(payload: Uint8Array) {
     this.lastActivity = Date.now();
-    this.noteSent(payload.length);
     const cipher = this.outgoing;
     this.sendChain = this.sendChain.then(async () => {
       if (this.dead) return;
@@ -705,6 +712,7 @@ export class SSHConnection {
     switch (type) {
       case MSG.CHANNEL_OPEN_CONFIRMATION: {
         // Confirmed after exec() gave up on it: nobody wants it, close it.
+        this.busyAbandoned.delete(id);
         if (this.abandonedOpens.delete(id)) {
           this.sendPacket(new Writer().byte(MSG.CHANNEL_CLOSE).u32(r.u32()).bytes());
           return;
@@ -717,6 +725,7 @@ export class SSHConnection {
       }
       case MSG.CHANNEL_OPEN_FAILURE: {
         this.abandonedOpens.delete(id);
+        this.busyAbandoned.delete(id);
         const reason = r.u32(); const desc = r.text();
         const w = this.openWaiters.get(id); this.openWaiters.delete(id);
         this.channels.delete(id);
@@ -725,7 +734,7 @@ export class SSHConnection {
       }
       case MSG.CHANNEL_WINDOW_ADJUST:
         if (!ch) return;
-        ch.remoteWindow += r.u32();
+        { const add = r.u32(); ch.remoteWindow += add; ch.unacked = Math.max(0, ch.unacked - add); }
         ch.flush();
         return;
       case MSG.CHANNEL_DATA:
@@ -773,6 +782,7 @@ export class SSHConnection {
     this.requestWaiters.clear();
     for (const ch of [...this.channels.values()]) this.finishChannel(ch);
     this.abandonedOpens.clear();
+    this.busyAbandoned.clear();
     for (const p of this.probes.splice(0)) p.settle(false);
     try { this.stream.close(); } catch {}
     this.onClose(err);

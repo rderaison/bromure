@@ -9,11 +9,11 @@ import {
 // /tasks/{id} as "delete the task"), and offered only when the host has the
 // routes.
 
-type Call = { method: string; path: string; body: any };
+type Call = { method: string; path: string; body: any; opts?: { timeoutMs?: number } };
 function fakeHost(answer: (c: Call) => any) {
   const calls: Call[] = [];
-  const request = async (method: string, path: string, body?: unknown) => {
-    const c = { method, path, body };
+  const request = async (method: string, path: string, body?: unknown, opts?: { timeoutMs?: number }) => {
+    const c = { method, path, body, opts };
     calls.push(c);
     const r = answer(c);
     if (r instanceof Error) throw r;
@@ -43,6 +43,18 @@ describe('uploadAttachment', () => {
     expect(raw).toEqual([PIECE_BYTES, PIECE_BYTES, 5]);
     for (const c of h.calls) expect(JSON.stringify(c.body).length).toBeLessThan(16 * 1024 * 1024);
     expect(sizes).toEqual([PIECE_BYTES, PIECE_BYTES * 2, PIECE_BYTES * 2 + 5]);
+  });
+
+  it('gives each piece the time to go out at 256 kbit/s, and never less than 3 minutes', async () => {
+    const h = fakeHost(c => c.body.append ? { ok: true } : { ok: true, attachment: { id: 'T', name: 'f', size: 0 } });
+    await uploadAttachment(h.request, TASK, file('f', 5 * 1024 * 1024));
+    // 5 MB is ~7 MB of base64: 218 s at 32 bytes/ms, past a flat 180 s.
+    const t = h.calls[0].opts!.timeoutMs!;
+    expect(t).toBe(Math.ceil(h.calls[0].body.data.length / 32) + 60_000);
+    expect(t).toBeGreaterThan(270_000);
+    const small = fakeHost(() => ({ ok: true, attachment: { id: 'S', name: 's', size: 0 } }));
+    await uploadAttachment(small.request, TASK, file('s', 1000));
+    expect(small.calls[0].opts!.timeoutMs).toBe(180_000);
   });
 
   it('marks images as images', async () => {
