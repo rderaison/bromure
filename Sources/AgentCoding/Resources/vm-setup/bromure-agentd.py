@@ -60,6 +60,7 @@ Section index
 import base64
 import errno
 import fcntl
+import functools
 import glob
 import hashlib
 import itertools
@@ -73,6 +74,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -4110,6 +4112,46 @@ def _sp(s):
     return s[:i], s[i + 1:]
 
 
+# ── the agents' own config files ────────────────────────────────────────────
+# Tabs, tasks and automations launch on threads of their own (_bg), and each
+# edits ~/.claude.json, settings.json, config.toml...: one read-modify-write at
+# a time, or the later one drops what the earlier one added (a lost trust entry
+# stops an unattended run at a dialog). Reentrant: seeding calls the others.
+_CONFIG_LOCK = threading.RLock()
+
+
+def _config_locked(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _CONFIG_LOCK:
+            return fn(*args, **kwargs)
+    return locked
+
+
+def _replace_file(path, text, mode=None):
+    """Write `path` whole, through a temp file no other writer shares. Without
+    `mode` the file keeps the one it has. A link stays one: what it points at
+    is replaced."""
+    path = os.path.realpath(path)
+    if mode is None:
+        try:
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+        except OSError:
+            mode = 0o644
+    tmp = "%s.tmp.%d.%d" % (path, os.getpid(), threading.get_ident())
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 # ── atomic outbox publishing ────────────────────────────────────────────────
 def _atomic_publish(tmp_name, final_name, content):
     """Write content to a temp file then mv -f to OUTBOX/final_name.
@@ -4220,6 +4262,7 @@ def _wt_registry(repo_name):
                         repo_name, ".registry")
 
 
+@_config_locked
 def _wt_registry_add(repo_name, branch, parent, display, tool):
     reg = _wt_registry(repo_name)
     try:
@@ -4234,6 +4277,7 @@ def _wt_registry_add(repo_name, branch, parent, display, tool):
         pass
 
 
+@_config_locked
 def _wt_registry_del(repo_name, branch):
     reg = _wt_registry(repo_name)
     if not os.access(reg, os.R_OK):
@@ -4255,16 +4299,10 @@ def _wt_registry_del(repo_name, branch):
         r_tool = fields[3] if len(fields) > 3 else ""
         kept.append("%s%s%s%s%s%s%s\n" % (r_branch, US, r_parent, US,
                                           r_display, US, r_tool))
-    tmp = "%s.tmp.%d" % (reg, os.getpid())
     try:
-        with open(tmp, "w") as f:
-            f.writelines(kept)
-        os.replace(tmp, reg)
+        _replace_file(reg, "".join(kept))
     except OSError:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        pass
 
 
 def _read_registry(repo_name):
@@ -4449,6 +4487,7 @@ _YOLO_FLAGS = {
 }
 
 
+@_config_locked
 def _preaccept_yolo(tool):
     """Claude Code shows a one-time interactive "Bypass Permissions mode"
     acceptance screen the first time it runs with its YOLO flag — which
@@ -4481,11 +4520,7 @@ def _preaccept_yolo(tool):
         if settings.get("skipDangerousModePermissionPrompt") is not True:
             settings["skipDangerousModePermissionPrompt"] = True
             os.makedirs(claude_dir, exist_ok=True)
-            tmp = spath + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(settings, f, indent=2)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, spath)
+            _replace_file(spath, json.dumps(settings, indent=2), 0o600)
     except Exception as e:
         log("worktree", "yolo pre-accept (settings.json) failed:", e)
     path = os.path.join(HOME, ".claude.json")
@@ -4497,10 +4532,7 @@ def _preaccept_yolo(tool):
         if cfg.get("bypassPermissionsModeAccepted") is True:
             return
         cfg["bypassPermissionsModeAccepted"] = True
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(cfg, indent=2))
     except Exception as e:
         # Non-fatal: the run still starts, worst case Claude prompts.
         log("worktree", "yolo pre-accept failed:", e)
@@ -4536,6 +4568,11 @@ def _pretrust(tool, *dirs):
         return
     if tool != "claude":
         return
+    _trust_claude(_claude_trust_paths(*dirs))
+
+
+@_config_locked
+def _trust_claude(paths):
     path = os.path.join(HOME, ".claude.json")
     try:
         cfg = {}
@@ -4547,7 +4584,7 @@ def _pretrust(tool, *dirs):
             projects = {}
             cfg["projects"] = projects
         changed = False
-        for d in _claude_trust_paths(*dirs):
+        for d in paths:
             entry = projects.get(d)
             if not isinstance(entry, dict):
                 entry = {}
@@ -4556,10 +4593,7 @@ def _pretrust(tool, *dirs):
                 entry["hasTrustDialogAccepted"] = True
                 changed = True
         if changed:
-            tmp = path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump(cfg, f, indent=2)
-            os.replace(tmp, path)
+            _replace_file(path, json.dumps(cfg, indent=2))
     except Exception as e:
         # Non-fatal: the run still starts, worst case Claude prompts.
         log("worktree", "pretrust failed:", e)
@@ -4637,6 +4671,7 @@ def _claude_theme_from_spec():
     return "dark"
 
 
+@_config_locked
 def _preonboard_claude():
     path = os.path.join(HOME, ".claude.json")
     cfg = {}
@@ -4670,10 +4705,7 @@ def _preonboard_claude():
                 cfg[key] = value
                 changed = True
     if changed:
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(cfg, indent=2))
     # The key this launch will actually export: api_key.env is rewritten on
     # every boot (a model/credential change rotates the stand-in key) while
     # the seed spec that carries the approved suffix only lands when the
@@ -4711,6 +4743,7 @@ def _utc_now_iso():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+@_config_locked
 def _settle_claude_tui():
     """An explicit `tui` in ~/.claude/settings.json means "the user chose a
     renderer": Claude Code neither upsells nor trials the fullscreen one over
@@ -4732,10 +4765,7 @@ def _settle_claude_tui():
         return
     settings["tui"] = "default"
     os.makedirs(claude_dir, exist_ok=True)
-    tmp = path + ".bromure-tui-tmp"
-    with open(tmp, "w") as f:
-        json.dump(settings, f, indent=2, sort_keys=True)
-    os.replace(tmp, path)
+    _replace_file(path, json.dumps(settings, indent=2, sort_keys=True))
 
 
 # Claude Code names its one-time nudges by convention — `hasSeen…` booleans
@@ -4900,10 +4930,7 @@ def _claude_nudge_keys_sweep():
     log("home", "claude nudge sweep: %d keys in %s (%.1fs)" % (len(keys), bundle, time.time() - t0))
     try:
         os.makedirs(os.path.dirname(_NUDGE_CACHE), exist_ok=True)
-        tmp = _NUDGE_CACHE + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(dict(stamp, keys=keys), f, indent=2, sort_keys=True)
-        os.replace(tmp, _NUDGE_CACHE)
+        _replace_file(_NUDGE_CACHE, json.dumps(dict(stamp, keys=keys), indent=2, sort_keys=True))
     except OSError:
         pass
     return keys
@@ -4925,6 +4952,7 @@ def _kimi_workdir_key(path):
     return "wd_%s_%s" % (slug, hashlib.sha256(p.encode()).hexdigest()[:12])
 
 
+@_config_locked
 def _pretrust_kimi(cwd):
     """Kimi Code remembers a trusted folder as a JSON document at
     ~/.kimi-code/workspace-trust/<wd key> = {"root": <path>, "trustedAt":
@@ -4946,10 +4974,7 @@ def _pretrust_kimi(cwd):
             path = os.path.join(tdir, _kimi_workdir_key(root))
             if os.path.exists(path):
                 continue
-            tmp = path + ".tmp"
-            with open(tmp, "w") as f:
-                json.dump({"root": root, "trustedAt": now_ms}, f)
-            os.replace(tmp, path)
+            _replace_file(path, json.dumps({"root": root, "trustedAt": now_ms}))
     except Exception as e:
         log("worktree", "kimi pretrust failed:", e)
 
@@ -4989,6 +5014,7 @@ def _grok_trust_block(path, now):
     return '[folders."%s"]\ntrusted = true\ndecided_at = %d\n' % (key, now)
 
 
+@_config_locked
 def _pretrust_grok(*dirs):
     """Grok Build remembers folder trust in ~/.grok/trusted_folders.toml:
         [folders."<canonical path>"]
@@ -5057,15 +5083,13 @@ def _pretrust_grok(*dirs):
         if text and not text.endswith("\n\n"):
             sep += "\n"
         os.makedirs(gdir, exist_ok=True)
-        tmp = path + ".tmp.%d" % os.getpid()
-        with open(tmp, "w") as f:
-            f.write(text + sep + add)
-        os.replace(tmp, path)
+        _replace_file(path, text + sep + add)
         log("worktree", "grok pretrust: " + ", ".join(missing))
     except Exception as e:
         log("worktree", "grok pretrust failed:", e)
 
 
+@_config_locked
 def _pretrust_codex(cwd):
     """Codex records folder trust in ~/.codex/config.toml as
     [projects."<abs path>"] trust_level = "trusted". Append the table when
@@ -5083,10 +5107,7 @@ def _pretrust_codex(cwd):
     if not re.search(r"^\s*check_for_update_on_startup\s*=", text, re.M):
         os.makedirs(cdir, exist_ok=True)
         text = "check_for_update_on_startup = false\n" + text
-        tmp = path + ".tmp.%d" % os.getpid()
-        with open(tmp, "w") as f:
-            f.write(text)
-        os.replace(tmp, path)
+        _replace_file(path, text)
     key = '[projects."%s"]' % d
     if key in text:
         return
@@ -5132,6 +5153,7 @@ def _codex_hook_trust(event, command, matcher, timeout):
     return snake, "sha256:" + hashlib.sha256(blob.encode()).hexdigest()
 
 
+@_config_locked
 def _seed_codex_hooks():
     """Write the managed status hooks — and their trust — into
     ~/.codex/config.toml, replacing an earlier managed block. A hook's
@@ -5175,15 +5197,13 @@ def _seed_codex_hooks():
     if new == (open(path).read() if os.path.exists(path) else None):
         return
     os.makedirs(cdir, exist_ok=True)
-    tmp = path + ".tmp.%d" % os.getpid()
-    with open(tmp, "w") as f:
-        f.write(new)
-    os.replace(tmp, path)
+    _replace_file(path, new)
 
 
 _TASK_MCP_SHIM = "/mnt/bromure-meta/bromure-task-mcp.py"
 
 
+@_config_locked
 def _task_mcp_setup(branch, tool, workdir):
     """For a coding-board session: wire the board MCP tools (a stdio shim
     that pipes to the host over vsock, announcing the branch so the host
@@ -5258,8 +5278,7 @@ def _task_mcp_setup(branch, tool, workdir):
             servers["bromure-board"] = {
                 "command": "python3", "args": [_TASK_MCP_SHIM, branch]}
             existing["mcpServers"] = servers
-            with open(path, "w") as f:
-                json.dump(existing, f, indent=2)
+            _replace_file(path, json.dumps(existing, indent=2))
             ex = _capture(["git", "-C", workdir, "rev-parse",
                            "--git-path", "info/exclude"]).strip()
             if ex:
@@ -5281,6 +5300,7 @@ def _task_mcp_setup(branch, tool, workdir):
 _DELEGATION_MCP_SHIM = "/mnt/bromure-meta/bromure-delegation-mcp.py"
 
 
+@_config_locked
 def _git_exclude(workdir, pattern):
     """Add `pattern` to the checkout's local git exclude (never to a
     tracked .gitignore), so a settings file we drop in the tree can't
@@ -5370,6 +5390,7 @@ def _user_scope_mcp_has(tool, shim):
     return any(shim in (v.get("args") or []) for v in servers.values() if isinstance(v, dict))
 
 
+@_config_locked
 def _project_mcp_remove(tool, workdir, name, shim):
     """Drop the project-scope entry `name` if it runs `shim` (one an older
     build wrote next to the user-scope one)."""
@@ -5399,8 +5420,7 @@ def _project_mcp_remove(tool, workdir, name, shim):
     del servers[name]
     existing["mcpServers"] = servers
     try:
-        with open(path, "w") as f:
-            json.dump(existing, f, indent=2)
+        _replace_file(path, json.dumps(existing, indent=2))
     except OSError as e:
         log("worktree", "%s %s mcp cleanup failed: %s" % (tool, name, e))
 
@@ -5421,6 +5441,7 @@ def _switchboard_mcp_setup(tool, workdir):
     _project_mcp_add(tool, workdir, "switchboard", _SWITCHBOARD_MCP_SHIM)
 
 
+@_config_locked
 def _project_mcp_add(tool, workdir, name, shim, extra_args=None):
     """Merge one stdio MCP server into the project-scope file grok, kimi or
     omp reads in `workdir` (git-excluded). No-op for other agents.
@@ -5447,8 +5468,7 @@ def _project_mcp_add(tool, workdir, name, shim, extra_args=None):
         servers = existing.get("mcpServers", {}) or {}
         servers[name] = {"command": "python3", "args": [shim] + list(extra_args or [])}
         existing["mcpServers"] = servers
-        with open(path, "w") as f:
-            json.dump(existing, f, indent=2)
+        _replace_file(path, json.dumps(existing, indent=2))
         _git_exclude(workdir, exclude)
     except OSError as e:
         log("worktree", "%s %s mcp setup failed: %s" % (tool, name, e))
@@ -5522,6 +5542,7 @@ def _grok_user_declares(outside, name):
                      % re.escape(name), outside) is not None
 
 
+@_config_locked
 def _grok_project_mcp_update(workdir, change):
     """Read-modify-write the project's .grok/config.toml: `change(servers,
     outside)` edits our servers in place. Atomic, git-excluded; never
@@ -5546,10 +5567,7 @@ def _grok_project_mcp_update(workdir, change):
         return
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = "%s.tmp.%d" % (path, os.getpid())
-        with open(tmp, "w") as f:
-            f.write(new)
-        os.replace(tmp, path)
+        _replace_file(path, new)
         _git_exclude(workdir, ".grok/")
     except OSError as e:
         log("worktree", "grok mcp config write failed: %s" % e)
@@ -5582,6 +5600,7 @@ def _grok_project_mcp_remove(workdir, name, shim):
     _grok_legacy_settings_remove(workdir, name, shim)
 
 
+@_config_locked
 def _grok_legacy_settings_remove(workdir, name, shim):
     """An older build declared Grok's project MCP servers in
     .grok/settings.json: drop that entry (ours only — same name, same shim)."""
@@ -5606,8 +5625,7 @@ def _grok_legacy_settings_remove(workdir, name, shim):
         if not servers and set(existing) == {"mcpServers"}:
             os.remove(path)
         else:
-            with open(path, "w") as f:
-                json.dump(existing, f, indent=2)
+            _replace_file(path, json.dumps(existing, indent=2))
     except OSError as e:
         log("worktree", "grok legacy settings cleanup failed: %s" % e)
 
@@ -5865,6 +5883,7 @@ def _agent_tab(cwd, display, tool, prompt_b64, flags="", background=False):
         _set_window_option(win, "@display", display)
 
 
+@_config_locked
 def _seed_question_hooks():
     """Make a pending AskUserQuestion visible to the host. Claude Code only
     writes an assistant turn to the session transcript when the turn
@@ -5902,10 +5921,7 @@ def _seed_question_hooks():
         return
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(cfg, f, indent=2)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(cfg, indent=2))
         log("plan", "question hooks seeded into ~/.claude/settings.json")
     except OSError as e:
         log("plan", "question hook seeding failed: %s" % e)
@@ -8311,6 +8327,7 @@ def _apply_home_seed_locked():
         log("home", "codex hook seeding failed:\n" + traceback.format_exc())
 
 
+@_config_locked
 def _approve_claude_api_key(suffix):
     """Add `suffix` to customApiKeyResponses.approved in ~/.claude.json —
     Claude Code's own state file, so read-modify-write, everything else
@@ -8331,10 +8348,7 @@ def _approve_claude_api_key(suffix):
     approved.append(suffix)
     resp["approved"] = approved
     cfg["customApiKeyResponses"] = resp
-    tmp = path + ".bromure-seed-tmp"
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2)
-    os.replace(tmp, path)
+    _replace_file(path, json.dumps(cfg, indent=2))
 
 
 # Claude Code permissions.allow rules merged into settings.json (mirrors
@@ -8350,6 +8364,7 @@ _CLAUDE_INBOX_DIR = "~/.bromure/inbox"
 _AUTOMODE_TAG = "[managed by Bromure]"
 
 
+@_config_locked
 def _seed_claude_settings():
     """Guest-side twin of the ~/.claude/settings.json logic in
     ProfileStore.populateManagedHome (virtiofs branch) — the one managed
@@ -8396,11 +8411,7 @@ def _seed_claude_settings():
     def _write(obj):
         os.makedirs(claude_dir, exist_ok=True)
         os.chmod(claude_dir, 0o700)
-        tmp = path + ".bromure-seed-tmp"
-        with open(tmp, "w") as f:
-            json.dump(obj, f, indent=2, sort_keys=True)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps(obj, indent=2, sort_keys=True), 0o600)
 
     if isinstance(bedrock_env, dict):
         # Bedrock on: settings restart from the managed env block (same
@@ -8575,11 +8586,7 @@ def _read_permission_mode_record(path):
 
 def _write_permission_mode_record(path, mode):
     try:
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"mode": mode}, f, sort_keys=True)
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        _replace_file(path, json.dumps({"mode": mode}, sort_keys=True), 0o600)
     except OSError as e:
         log("home", "permission-mode record write failed:", e)
 
@@ -8666,11 +8673,7 @@ def _write_ship_owned(path, owned, reclaimed=None):
     record["_version"] = 1
     if reclaimed:
         record[_SHIP_RECLAIMED_KEY] = reclaimed
-    tmp = path + ".bromure-seed-tmp"
-    with open(tmp, "w") as f:
-        json.dump(record, f, indent=2, sort_keys=True)
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+    _replace_file(path, json.dumps(record, indent=2, sort_keys=True), 0o600)
 
 
 def _fsck_home_if_needed(dev, info):

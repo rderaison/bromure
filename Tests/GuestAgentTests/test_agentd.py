@@ -87,5 +87,79 @@ class Tmux(Case):
         self.assertEqual(open(tabs).read(), "")
 
 
+class Configs(Case):
+    def setUp(self):
+        super().setUp()
+        self.m.HOME = self.m.HOME_MOUNT = self.dir
+        # A slow parse holds each writer between its read and its write.
+        real = json.load
+
+        def slow(f):
+            v = real(f)
+            time.sleep(0.01)
+            return v
+        self.m.json = type("J", (), dict(vars(json), load=staticmethod(slow)))
+
+    def together(self, fns):
+        errors = []
+
+        def run(fn):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+        ts = [threading.Thread(target=run, args=(f,)) for f in fns]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertEqual(errors, [])
+
+    def test_tasks_launched_together_all_keep_their_trust(self):
+        dirs = []
+        for i in range(12):
+            dirs.append(os.path.join(self.dir, "repo%d" % i))
+            os.mkdir(dirs[-1])
+        path = os.path.join(self.dir, ".claude.json")
+        with open(path, "w") as f:
+            json.dump({"mine": 1}, f)
+        os.chmod(path, 0o600)
+        self.together([lambda d=d: self.m._pretrust("claude", d) for d in dirs]
+                      + [lambda: self.m._preaccept_yolo("claude"),
+                         lambda: self.m._approve_claude_api_key("k" * 20)])
+        cfg = json.load(open(path))
+        self.assertEqual([d for d in dirs if not cfg["projects"].get(d, {}).get("hasTrustDialogAccepted")], [])
+        self.assertTrue(cfg["bypassPermissionsModeAccepted"])
+        self.assertEqual(cfg["customApiKeyResponses"]["approved"], ["k" * 20])
+        self.assertEqual(cfg["mine"], 1)
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual([n for n in os.listdir(self.dir) if ".tmp" in n], [])
+
+    def test_a_linked_config_stays_a_link(self):
+        real = os.path.join(self.dir, "dotfiles.json")
+        with open(real, "w") as f:
+            f.write("{}")
+        link = os.path.join(self.dir, ".claude.json")
+        os.symlink(real, link)
+        self.m._pretrust("claude", self.dir)
+        self.assertTrue(os.path.islink(link))
+        self.assertIn("projects", json.load(open(real)))
+
+    def test_a_worktree_added_while_another_goes_keeps_its_entry(self):
+        os.environ["HOME"], home = self.dir, os.environ.get("HOME")
+        self.addCleanup(lambda: os.environ.__setitem__("HOME", home or ""))
+        for i in range(20):
+            self.m._wt_registry_add("r", "old%d" % i, "main", "d", "claude")
+        real = self.m._replace_file
+
+        def slow(*a, **k):
+            time.sleep(0.005)
+            real(*a, **k)
+        self.m._replace_file = slow
+        self.together([lambda i=i: self.m._wt_registry_del("r", "old%d" % i) for i in range(20)]
+                      + [lambda i=i: self.m._wt_registry_add("r", "new%d" % i, "main", "d", "claude")
+                         for i in range(20)])
+        left = {row[0] for row in self.m._read_registry("r")}
+        self.assertEqual(left, {"new%d" % i for i in range(20)})
+
+
 if __name__ == "__main__":
     unittest.main()
