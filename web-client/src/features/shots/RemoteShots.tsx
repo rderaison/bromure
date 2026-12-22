@@ -2,6 +2,8 @@
 // sheets that need no server: static data only, nothing is sent anywhere.
 //   guest-link       "Open a Page from the Workspace?" (GuestLinks.tsx)
 //   signin-progress  "Signing in to …" (ModelsShared.SignInProgressSheet)
+//   host-folders     "Choose a folder on …" (HostFolderPicker, 520×460 under a
+//                    28 pt title bar, as __shot-ui host-folders)
 //   agent-update-pick / agent-update  Update Agents: the choice, then the
 //                    progress (AgentUpdatePreview’s rows, 560×600 under a 28 pt title bar, as the window)
 
@@ -9,6 +11,7 @@ import React from 'react';
 import { GuestLinkSheet } from '../guestlinks/GuestLinks';
 import { SignInProgressSheet } from '../editor/categories/ModelsShared';
 import { AgentUpdateSheet } from '../machines/AgentUpdateSheet';
+import { HostFolderPicker } from '../editor/folders/HostFolderPicker';
 
 /** A host that answers POST /agent-update with `json`, and nothing else. */
 function updateHost(json: unknown): any {
@@ -29,6 +32,18 @@ export function RemoteShots({ name }: { name: string }) {
       return <GuestLinkSheet link={{ id: 'shot', url: 'https://example.com/docs/getting-started?ref=workspace', workspace: 'Payments API' }} onAnswer={none} />;
     case 'signin-progress':
       return <SignInProgressSheet name="Nous Portal" hostName="build-server" onHide={none} />;
+    case 'host-folders': {
+      const home = '/home/sonya';
+      const initial = { path: home, home, confined: true, truncated: false,
+        folders: ['Documents', 'Projects', 'dotfiles', 'infra', 'notes'].map(name => ({ name, path: home + '/' + name })) };
+      return (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 9000, background: 'var(--hf-window)' }}>
+          <div style={{ marginTop: 28 }}>
+            <HostFolderPicker bare hostName="Build server" initial={initial} list={() => Promise.reject({ kind: 'noAnswer' })} onPick={none} onCancel={none} />
+          </div>
+        </div>
+      );
+    }
     case 'agent-update-pick': {
       localStorage.setItem('agentUpdate.skipped.shot-update', JSON.stringify({ tools: ['kimi'], workspaces: ['payments'] }));
       const plan = { running: false, cancelled: false, plan: true, rows: [

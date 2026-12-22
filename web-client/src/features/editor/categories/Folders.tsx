@@ -1,25 +1,28 @@
 // Folders — ProfileViews.swift `foldersSection` (+ `importedFilesSection`,
 // exported for the Credentials pane, which is where the Swift shows it).
 //
-// The folders are paths on the machine that runs the VMs. The Mac editor
-// browses them with an NSOpenPanel on the server's own disk; a remote client
-// can't browse it, so — like the iOS editor — "Add folder…" asks for the
-// server path in a prompt.
+// The folders are paths on the machine that runs the VMs, not this device:
+// "Add folder…" browses the server's folders (HostFolderPicker, GET
+// /host-folders); a server too old for that takes a typed path there.
 
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Button } from '../../../ui/kit';
 import { SF } from '../../../ui/icons';
 import { useEditor } from '../ctx';
 import { val } from '../model';
 import { Caption, Headline } from '../ui';
-import { RemoveButton, RowCard, TextPrompt } from './FoldersKit';
+import { RemoveButton, RowCard } from './FoldersKit';
+import { HostFolderPicker } from '../folders/HostFolderPicker';
+import { listHostFolders } from '../folders/hostFolders';
 
 const MAX = 8;
 
 export function FoldersPane() {
-  const { doc, set } = useEditor();
+  const { doc, set, host } = useEditor();
   const paths = val<string[]>(doc, 'folderPaths');
-  const [prompt, setPrompt] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const list = useCallback((folder: string | null) => listHostFolders(
+    (path, into) => host.request('GET', path, undefined, { allowError: true, statusInto: into }), folder), [host]);
   return (
     <div className="edm-pane" style={{ gap: 10 }}>
       <Caption>Add your personal projects and folders to mount in this workspace. Each one keeps its name inside, and you can add up to 8.</Caption>
@@ -38,18 +41,14 @@ export function FoldersPane() {
         </RowCard>
       ))}
       <div className="edm-trailing">
-        <Button icon="plus" disabled={paths.length >= MAX} onClick={() => setPrompt(true)}>Add folder…</Button>
+        <Button icon="plus" disabled={paths.length >= MAX} onClick={() => setPicking(true)}>Add folder…</Button>
       </div>
-      {prompt && (
-        <TextPrompt title="Add a shared folder"
-                    message="Enter the folder's absolute path on the server; it's mounted into the VM under its own name."
-                    placeholder="/Users/you/Projects/app"
-                    onCancel={() => setPrompt(false)}
-                    onOK={v => {
-                      setPrompt(false);
-                      const path = v.trim();
-                      if (path && !paths.includes(path) && paths.length < MAX) set('folderPaths', [...paths, path]);
-                    }} />
+      {picking && (
+        <HostFolderPicker hostName={host.target.name} list={list} onCancel={() => setPicking(false)}
+                          onPick={path => {
+                            setPicking(false);
+                            if (path && !paths.includes(path) && paths.length < MAX) set('folderPaths', [...paths, path]);
+                          }} />
       )}
     </div>
   );

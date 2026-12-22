@@ -172,27 +172,6 @@ export function BorderedPopUp<T extends string>({ value, options, onChange, styl
   );
 }
 
-/** An NSAlert-style prompt with one text field (iOS "Add a shared folder"). */
-export function TextPrompt({ title, message, placeholder, okLabel = 'Add', onOK, onCancel }: {
-  title: string; message?: string; placeholder?: string; okLabel?: string; onOK: (v: string) => void; onCancel: () => void;
-}) {
-  const [v, setV] = useState('');
-  return (
-    <Sheet width={300} onClose={onCancel}>
-      <form className="edm-prompt" onSubmit={e => { e.preventDefault(); onOK(v); }}>
-        <div className="edm-prompt-title">{title}</div>
-        {message && <div className="edm-prompt-msg">{message}</div>}
-        <input className="field" autoFocus spellCheck={false} autoComplete="off" value={v} placeholder={placeholder}
-               onChange={e => setV(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); onCancel(); } }} />
-        <div className="edm-prompt-buttons">
-          <Button type="submit" variant="prominent">{okLabel}</Button>
-          <Button type="button" onClick={onCancel}>Cancel</Button>
-        </div>
-      </form>
-    </Sheet>
-  );
-}
-
 /** "2 minutes ago" — RelativeDateTimeFormatter(.full). */
 export function relativeAge(d: Date): string {
   const s = (d.getTime() - Date.now()) / 1000;

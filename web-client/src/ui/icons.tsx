@@ -80,7 +80,7 @@ const MAP: Record<string, L> = {
   'questionmark.bubble.fill': 'MessageCircleQuestionMark', 'questionmark.bubble': 'MessageCircleQuestionMark', 'exclamationmark.octagon': 'OctagonExclamationPoint', 'bubble.left.and.text.bubble.right': 'MessagesSquare', 'line.3.horizontal.decrease.circle.fill': 'ListFilter',
   'arrow.up.circle': 'CircleArrowUp', 'questionmark.folder': 'FolderSearch', 'gauge.with.dots.needle.33percent': 'Gauge',
   // editor: machine panes
-  'person.badge.key.fill': 'UserKey', 'arrow.up.doc.fill': 'FileUp', 'arrow.down.doc.fill': 'FileDown', 'video.fill': 'Video', 'mic.fill': 'Mic', 'house.fill': 'House', 'internaldrive.fill': 'HardDrive',
+  'person.badge.key.fill': 'UserKey', 'arrow.up.doc.fill': 'FileUp', 'arrow.down.doc.fill': 'FileDown', 'video.fill': 'Video', 'mic.fill': 'Mic', 'house.fill': 'House', 'house': 'House', 'internaldrive.fill': 'HardDrive',
   // editor › Credentials / Guardrails
   'shield.slash': 'ShieldOff', 'cylinder.split.1x2.fill': 'Database', 'cloud.fill': 'Cloud', 'phone.fill': 'Phone', 'line.diagonal': 'Slash',
   'ellipsis.curlybraces': 'Braces', 'cat.fill': 'Cat', 'fox.fill': 'Squirrel', 'cube.box.fill': 'Box', 'key.radiowaves.forward': 'KeySquare',
