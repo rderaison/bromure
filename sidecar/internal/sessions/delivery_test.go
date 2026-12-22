@@ -505,3 +505,14 @@ func TestResumeWhenTheAgentLeft(t *testing.T) {
 		t.Fatalf("%v %v %v", r, err, p.opened)
 	}
 }
+
+func TestNumberedMessageIsNotAMenu(t *testing.T) {
+	e, p, id := rig(t)
+	r, err := e.sendCommand(id, "1. Fix the login\n2. Add a test")
+	if err != nil || r["delivery"] != "typed" || p.enters != 1 {
+		t.Fatalf("reply %v, %v; %d enters", r, err, p.enters)
+	}
+	if out, _ := e.TypeRoute(at(1), "1. Fix the login\n2. Add a test"); out != markOK {
+		t.Fatalf("/type says %q", out)
+	}
+}

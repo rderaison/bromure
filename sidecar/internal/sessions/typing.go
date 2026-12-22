@@ -87,6 +87,13 @@ func (e *Engine) menuOpen(idx int) bool {
 	return err == nil && MenuOpen(s, e.foregroundAgent(idx))
 }
 
+// menuOver is menuOpen once body was pasted: body itself isn't one.
+func (e *Engine) menuOver(idx int, body string) bool {
+	s, err := e.capture(idx)
+	agent := e.foregroundAgent(idx)
+	return err == nil && MenuOpen(s, agent) && !readsAsOurs(s, agent, body)
+}
+
 // d is a pause or a limit of the typing below, shortened in tests.
 func (e *Engine) d(t time.Duration) time.Duration {
 	if e.hurry > 1 {
@@ -314,7 +321,7 @@ func (e *Engine) typeMessage(id, text string, patience time.Duration, waiting fu
 		if agent == "" {
 			return "The agent left its tab before the message was sent."
 		}
-		if s, err := e.capture(idx); err == nil && MenuOpen(s, agent) {
+		if s, err := e.capture(idx); err == nil && MenuOpen(s, agent) && !readsAsOurs(s, agent, body) {
 			return whyDialog
 		}
 		return ""
@@ -353,6 +360,13 @@ func (e *Engine) typeMessage(id, text string, patience time.Duration, waiting fu
 		}
 	}
 	return fail(leftInBox("The agent didn't react to Enter." + inBox))
+}
+
+// readsAsOurs: what looks like a menu is the message itself in the input
+// box: "1. Fix the login" reads as a menu's first row.
+func readsAsOurs(screen, agent, text string) bool {
+	_, content := inputBox(screen)
+	return !strings.HasPrefix(content, "[Pasted") && boxHolds(screen, text) && MenuOpen("❯ "+text, agent)
 }
 
 // boxHolds: the agent's input box still shows text (or a paste folded

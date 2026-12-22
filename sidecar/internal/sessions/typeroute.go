@@ -343,10 +343,10 @@ func (e *Engine) typeInto(t PaneTarget, text string) typed {
 		}
 		return typed{out: markOK, pasted: true}
 	}
-	if e.menuOpen(idx) {
+	if e.menuOver(idx, body) {
 		return typed{out: markHeld, pasted: true}
 	}
-	out := e.confirmedEnter(t, idx)
+	out := e.confirmedEnter(t, idx, body)
 	return typed{out: out, pasted: true, confirmed: out == markOK && e.confirmTaken(idx)}
 }
 
@@ -371,7 +371,7 @@ func (e *Engine) settle(idx int) {
 
 // confirmedEnter: Enter, confirmed by the screen moving; once more if it
 // didn't (and no menu came up meanwhile).
-func (e *Engine) confirmedEnter(t PaneTarget, idx int) string {
+func (e *Engine) confirmedEnter(t PaneTarget, idx int, body string) string {
 	moved := func(b0 string) bool {
 		for i := 0; i < 8; i++ {
 			e.pause(300 * time.Millisecond)
@@ -388,7 +388,7 @@ func (e *Engine) confirmedEnter(t PaneTarget, idx int) string {
 	if moved(b0) {
 		return markOK
 	}
-	if _, ref := e.guardTarget(t); ref == "" && !e.menuOpen(idx) {
+	if _, ref := e.guardTarget(t); ref == "" && !e.menuOver(idx, body) {
 		b0, _ = e.capture(idx)
 		if e.enter(idx) == nil && moved(b0) {
 			return markOK
