@@ -205,7 +205,7 @@ public final class SecurityTimeline {
                     var merged = Event(time: e.time, engine: e.engine, condition: e.condition,
                                        decision: e.decision, kind: e.kind, profileID: e.profileID,
                                        workspace: e.workspace ?? old.workspace, machine: e.machine,
-                                       count: (old.count ?? 1) + (e.count ?? 1))
+                                       count: saturatingSum(old.count ?? 1, e.count ?? 1))
                     merged.coalesceKey = key
                     merged.rowID = old.stableID
                     merged.firewall = e.firewall ?? old.firewall
@@ -392,7 +392,7 @@ public final class SecurityTimeline {
     private func holdRepeat(_ e: Event, key: String) {
         if var h = heldRepeats[key] {
             h.last = e
-            h.count += e.count ?? 1
+            h.count = saturatingSum(h.count, e.count ?? 1)
             heldRepeats[key] = h
         } else {
             heldRepeats[key] = HeldRepeats(last: e, first: e.time, count: e.count ?? 1)
@@ -1209,26 +1209,29 @@ public final class SecurityTimeline {
             let sandbox = NSLocalizedString("Guest sandbox", comment: "Security Timeline engine")
         }
 
+        // Saturating: a row's count can come from a guest (a sentry
+        // denial's), and an overflow here took the whole daemon down.
         mutating func add(_ e: Event, _ engines: Engines) {
             switch e.kind {
-            case .blocked: blocked += e.occurrences
-            case .allowed: allowed += e.occurrences
+            case .blocked: blocked = saturatingSum(blocked, e.occurrences)
+            case .allowed: allowed = saturatingSum(allowed, e.occurrences)
             case .info: break
             }
             // Swaps and values, not rows: a coalesced row carries its count.
-            if e.engine == engines.credential { credential += e.count ?? 1 }
-            else if e.engine == engines.supplyChain { supplyChain += 1 }
-            else if e.engine == engines.pii { pii += e.count ?? 1 }
+            if e.engine == engines.credential { credential = saturatingSum(credential, e.count ?? 1) }
+            else if e.engine == engines.supplyChain { supplyChain = saturatingSum(supplyChain, 1) }
+            else if e.engine == engines.pii { pii = saturatingSum(pii, e.count ?? 1) }
             else if e.engine == engines.sandbox {
                 sandboxSeen = true
-                if e.kind == .blocked { sandbox += e.occurrences }
+                if e.kind == .blocked { sandbox = saturatingSum(sandbox, e.occurrences) }
             }
         }
 
         static func + (a: Self, b: Self) -> Self {
             var t = a
-            t.blocked += b.blocked; t.allowed += b.allowed; t.credential += b.credential
-            t.supplyChain += b.supplyChain; t.pii += b.pii; t.sandbox += b.sandbox
+            t.blocked = saturatingSum(a.blocked, b.blocked); t.allowed = saturatingSum(a.allowed, b.allowed)
+            t.credential = saturatingSum(a.credential, b.credential); t.supplyChain = saturatingSum(a.supplyChain, b.supplyChain)
+            t.pii = saturatingSum(a.pii, b.pii); t.sandbox = saturatingSum(a.sandbox, b.sandbox)
             t.sandboxSeen = a.sandboxSeen || b.sandboxSeen
             return t
         }
@@ -1567,7 +1570,7 @@ public final class SecurityTimeline {
             let isRepeat: Bool = { if case .bool(true)? = d["repeat"] { return true }; return false }()
             // What the row stands for: the guest's own count on a first row,
             // the extra denials on a folded "×N more" row.
-            let denials = max(1, int(d, "count") ?? 1)
+            let denials = min(max(1, int(d, "count") ?? 1), 1_000_000_000)
             if isRepeat {
                 // Folded repeats of a denial already shown.
                 let procs = int(d, "processes") ?? 1
@@ -2090,4 +2093,11 @@ extension SecurityTimeline.Event {
     /// How many occurrences the row counts for in a total: its folded
     /// denials (guest sandbox), else its coalesced repeats, else one.
     var occurrences: Int { denials ?? max(1, repeats ?? 1) }
+}
+
+/// `a + b`, held at Int's bounds instead of trapping: the timeline's counts
+/// are summed, and some come from outside (a guest's sentry).
+func saturatingSum(_ a: Int, _ b: Int) -> Int {
+    let (r, overflow) = a.addingReportingOverflow(b)
+    return overflow ? (b > 0 ? .max : .min) : r
 }

@@ -540,7 +540,9 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
         for (k, v) in frame where !["type", "seq", "t", "kind", "dropped", "rate_limited"].contains(k) {
             switch v {
             case let s as String: data[k] = .string(String(s.prefix(512)))
-            case let n as NSNumber where !n.isJSONBoolean: data[k] = .int(n.intValue)
+            // A count is summed downstream (the timeline's totals): kept in
+            // counter()'s range, as the bridge's own counters are.
+            case let n as NSNumber where !n.isJSONBoolean: data[k] = .int(["count", "processes"].contains(k) ? Self.counter(n.intValue) : n.intValue)
             case let b as Bool: data[k] = .bool(b)
             default: break
             }
@@ -626,7 +628,7 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
         flushDenialRepeats(now: now)
         lock.lock(); defer { lock.unlock() }
         if var r = denialRepeats[key] {
-            r.count += n; r.data = data
+            r.count = min(r.count + n, 1_000_000_000); r.data = data
             if r.pids.count < Self.maxTracked { r.pids.insert(pid) }
             denialRepeats[key] = r
             return false
