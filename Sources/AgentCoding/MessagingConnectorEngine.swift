@@ -72,6 +72,8 @@ extension KubeClusterEngine {
         }
     }
 
+    private static func batchKey(_ id: UUID) -> String { "connector.lastBatch.\(id.uuidString)" }
+
     /// Removes the VM and its disk — and with it the linked accounts.
     func deleteConnector(_ id: UUID) async {
         guard let c = store.connector(id) else { return }
@@ -82,6 +84,7 @@ extension KubeClusterEngine {
         runtimes[id] = nil
         watched.remove(id)
         store.removeConnector(id)
+        UserDefaults.standard.removeObject(forKey: Self.batchKey(id))
     }
 
     func setConnectorAutoStart(_ id: UUID, _ on: Bool) {
@@ -218,7 +221,7 @@ extension KubeClusterEngine {
         // dropped over there, so a reply lost on the way comes again. Kept
         // across a relaunch, or that batch would be delivered twice. A
         // connector up since before it knew this takes a plain drain.
-        let key = "connector.lastBatch.\(id.uuidString)"
+        let key = Self.batchKey(id)
         var reply = try? await relay(c, ["drain", UserDefaults.standard.string(forKey: key) ?? "-"], timeout: 20)
         if reply == nil { reply = try? await relay(c, ["drain"], timeout: 20) }
         guard let reply else { return }

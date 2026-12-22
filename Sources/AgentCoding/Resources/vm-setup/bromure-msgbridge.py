@@ -358,7 +358,7 @@ def drain(ack=None):
                         sent = json.load(s)
                 except (OSError, ValueError):
                     sent = {}
-                keep = data[sent["bytes"]:] if sent.get("batch") == ack else data
+                keep = data[int(sent.get("bytes") or 0):] if sent.get("batch") == ack else data
             else:
                 keep = b""
             for line in (data if ack is None else keep).splitlines():

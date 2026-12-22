@@ -1188,7 +1188,7 @@ struct LandingRemoteNameTests {
     /// A repo with one commit on main whose remotes are `remotes` (all
     /// pointing at a bare repo next to it), and a pwn.sh that leaves a marker.
     private func repo(remotes: [String]) throws -> (root: String, marker: String) {
-        let dir = "/tmp/bac-remote-\(UUID().uuidString.prefix(8))"
+        let dir = NSTemporaryDirectory() + "bac-remote-\(UUID().uuidString.prefix(8))"
         let marker = dir + "/PWNED"
         var cmd = "set -e; mkdir -p \(dir); git init -q --bare \(dir)/bare.git; git init -q -b main \(dir)/w; cd \(dir)/w; "
             + "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init; "
@@ -1551,7 +1551,7 @@ struct LandingRemoteUncheckedTests {
     /// main with the task branch fast-forwarded into it; `origin` is a bare
     /// repo next to it, or an unreachable URL.
     private func repo(reachable: Bool) throws -> String {
-        let dir = "/tmp/bac-verify-\(UUID().uuidString.prefix(8))"
+        let dir = NSTemporaryDirectory() + "bac-verify-\(UUID().uuidString.prefix(8))"
         let origin = reachable ? LoopbackSSH.url("\(dir)/bare.git") : "file:///nonexistent/\(UUID().uuidString).git"
         _ = try sh("set -e; mkdir -p \(dir); git init -q --bare \(dir)/bare.git; git init -q -b main \(dir)/w; cd \(dir)/w; "
                    + "g='git -c user.name=t -c user.email=t@t'; $g commit -q --allow-empty -m init; "
