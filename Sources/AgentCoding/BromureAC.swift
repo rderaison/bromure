@@ -270,6 +270,8 @@ struct BromureAC: ParsableCommand {
             case "switchboard":
                 // The real chat over a fixture Switchboard: several sessions at once.
                 (view, size) = SwitchboardThreadsPreview.view()
+            case let w where w.hasPrefix("mod-"):
+                (view, size) = ModGalleryPreview.view(String(w.dropFirst(4)))
             case "agent-update":
                 (view, size) = (AgentUpdatePreview.view, NSSize(width: 560, height: 600))
             case "agent-update-pick":

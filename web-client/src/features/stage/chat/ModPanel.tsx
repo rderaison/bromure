@@ -1,6 +1,7 @@
 import {ModDiagram} from './ModDiagram';
 import {ModChart} from './ModChart';
 import {Spinner} from '../../../ui/kit';
+import {SF} from '../../../ui/icons';
 import {electron,saveFile,openExternal} from '../../../platform';
 import {externalMod,modHash,shortcut} from '../../../app/modLink';
 import {parseMod,heatmapTitle,matrix,type Plot} from './mods';
@@ -31,16 +32,29 @@ function PlotViews({plot,preferHeatmap}:{plot:Plot;preferHeatmap:boolean}) {
   const [selected,setSelected]=useState<'chart'|'table'|'heatmap'>();
   const view=selected??(plot.kind==='table'?'table':plot.kind==='heatmap'||preferHeatmap?'heatmap':'chart');
   const grid=useMemo(()=>view==='chart'?null:[matrix(plot,view)],[plot,view]);
-  return <div style={{minWidth:0}}>
-    <div className="mod-controls">{(['heatmap','table','chart'] as const).map((v,i)=>
-      <button key={v} className="btn small" aria-pressed={view===v} onClick={()=>setSelected(v)}
-        style={view===v?{fontWeight:650,background:'rgba(90,145,230,.2)'}:{}}>{['Heat map','Table','Chart'][i]}</button>)}</div>
-    {grid ? <><strong>{plot.title}{plot.unit?' · '+plot.unit:''}</strong><Widgets widgets={grid}/></>
-      : <ModChart plot={plot.kind==='heatmap'||plot.kind==='table'?{...plot,kind:'bar'}:plot} dashboard/>}
-  </div>;
+  const bars=!['line','area','point'].includes(plot.kind);
+  return <figure className="mod-card">
+    <figcaption className="mod-card-head"><strong>{plot.title}{grid && plot.unit?' · '+plot.unit:''}</strong>
+      <span className="mod-switch">{([['chart','Chart',bars?'chart.bar':'chart.xyaxis.line'],['heatmap','Heat map','square.grid.3x3'],['table','Table','tablecells']] as const).map(([v,name,icon])=>
+        <button key={v} aria-pressed={view===v} aria-label={name} title={name} onClick={()=>setSelected(v)}><SF name={icon} size={12}/></button>)}</span>
+    </figcaption>
+    {grid ? <Widgets widgets={grid}/> : <ModChart plot={plot}/>}
+  </figure>;
 }
 
 export const ModSession = createContext('');
+const toneIcon = {good:'checkmark.circle.fill',warning:'exclamationmark.triangle.fill',bad:'xmark.octagon.fill'} as const;
+function Metric({row:r}:{row:AgentMod['rows'][number]}) {
+  const tone = r.tone && r.tone!=='normal' ? r.tone : undefined;
+  return <div className="mod-metric" data-tone={tone}>
+    <span>{r.label}</span>
+    <b className={[...r.value].length>36?'long':undefined}>{r.value}</b>
+    {tone && <SF name={toneIcon[tone]} size={14}/>}
+    {r.percent != null && <div className="mod-meter" role="progressbar" aria-label={r.label} aria-valuenow={r.percent} aria-valuemin={0} aria-valuemax={100}>
+      <i style={{width:r.percent+'%'}}/></div>}
+  </div>;
+}
+
 export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolean}) {
   const session = useContext(ModSession);
   const [filter, setFilter] = useState('');
@@ -50,27 +64,27 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
   const preferHeatmap = !!(mod.charts?.length===1 && 'series' in mod.charts[0] && !mod.widgets?.length
     && (heatmapTitle(mod.charts[0].title)||mod.media?.some(item=>heatmapTitle(item.title))));
   const details = !!(mod.rows.length || mod.media?.length || mod.files?.length);
-  return <section className={'ac-mod mod-surface'+(charts && details?' split-mod':'')}>
+  return <section className={'ac-mod'+(charts && details?' split-mod':'')}>
     <header><strong title={mod.title}>{mod.title}</strong>
       {dashboard && mod.note && <button className="btn small mod-info" title={mod.note} aria-expanded={detailsOpen}
         onClick={()=>setDetailsOpen(!detailsOpen)}>Details</button>}{!dashboard && <small>Agent mod</small>}</header>
     <div className="mod-actions">{mod.actions?.map((a,i) => <button className="btn small" key={i} onClick={() => setPrompt(a.prompt)}>{a.label}</button>)}</div>
-    {prompt && <div><p>{prompt}</p><button className="btn small" onClick={() => setPrompt('')}>Cancel</button>
-      {session && <button className="btn small" onClick={() => {
+    {prompt && <div className="mod-card mod-draft"><p>{prompt}</p><button className="btn small" onClick={() => setPrompt('')}>Cancel</button>
+      {session && <button className="btn small primary" onClick={() => {
         window.dispatchEvent(new CustomEvent('bromure:mod-draft', {detail: {session,prompt}}));
         setPrompt('');
       }}>Add to draft</button>}</div>}
     {mod.note && <p className={detailsOpen?'mod-note visible':'mod-note'}>{mod.note}</p>}
-    {!!mod.widgets?.length && <Widgets key={mod.id} widgets={mod.widgets}/>}
+    {!!mod.widgets?.length && <div className="mod-card"><Widgets key={mod.id} widgets={mod.widgets}/></div>}
     {charts && <div className="mod-plots">
     {mod.charts?.map((plot,i)=>plot.kind==='gantt'||plot.kind==='sankey'
-      ? <ModDiagram key={i} plot={plot}/> : <PlotViews key={mod.id+i} plot={plot} preferHeatmap={preferHeatmap}/>)}
+      ? <ModDiagram key={i} plot={plot} tall={dashboard}/> : <PlotViews key={mod.id+i} plot={plot} preferHeatmap={preferHeatmap}/>)}
     </div>}
     {details && <div className="mod-details">
-    {mod.rows.length > 4 && <input placeholder="Filter rows" value={filter} onChange={e => setFilter(e.target.value)} />}
-    {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) &&
-      <div className="mod-metric" key={i}><div className="ac-mod-row"><span>{r.label}</span><span data-tone={r.tone}>{r.value}</span></div>
-      {r.percent != null && <progress value={r.percent} max={100} aria-label={r.label}/>}</div>)}
+    {mod.rows.length > 4 ? <div className="mod-card mod-list">
+      <label><SF name="magnifyingglass" size={12}/><input placeholder="Filter metrics" value={filter} onChange={e => setFilter(e.target.value)} /></label>
+      {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) && <Metric key={i} row={r}/>)}
+    </div> : !!mod.rows.length && <div className="mod-tiles">{mod.rows.map((r,i)=><div className="mod-card" key={i}><Metric row={r}/></div>)}</div>}
     {mod.media?.map((item,i)=>preferHeatmap && heatmapTitle(item.title)
       ? <details key={i+item.path}><summary>Original image</summary><ModPreview item={item}/></details>
       : <ModPreview key={i+item.path} item={item}/>)}

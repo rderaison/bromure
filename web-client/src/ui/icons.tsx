@@ -36,7 +36,7 @@ const MAP: Record<string, L> = {
   'square.and.arrow.up': 'Share', 'square.and.arrow.down': 'Download', 'square.and.pencil': 'SquarePen', 'pencil': 'Pencil', 'pencil.line': 'PencilLine',
   'trash': 'Trash', 'trash.fill': 'Trash', 'clock': 'Clock', 'clock.fill': 'Clock', 'clock.arrow.circlepath': 'RotateCcwClock', 'timer': 'Timer',
   'bell': 'Bell', 'bell.fill': 'Bell', 'bell.badge': 'BellDot', 'list.bullet': 'List', 'list.bullet.rectangle': 'ListTodo', 'checklist': 'ListChecks',
-  'list.bullet.indent': 'ListTree', 'square.grid.2x2': 'LayoutGrid', 'square.grid.2x2.fill': 'LayoutGrid', 'rectangle.split.2x2': 'LayoutGrid',
+  'list.bullet.indent': 'ListTree', 'square.grid.2x2': 'LayoutGrid', 'square.grid.3x3': 'Grid3x3', 'tablecells': 'Table2', 'square.grid.2x2.fill': 'LayoutGrid', 'rectangle.split.2x2': 'LayoutGrid',
   'rectangle.3.group': 'LayoutDashboard', 'rectangle.stack': 'Layers', 'square.stack.3d.up': 'Layers', 'square.on.square': 'Copy',
   'desktopcomputer': 'Monitor', 'display': 'Monitor', 'laptopcomputer': 'Laptop', 'server.rack': 'Server', 'externaldrive': 'HardDrive', 'internaldrive': 'HardDrive',
   'antenna.radiowaves.left.and.right': 'RadioTower', 'wifi': 'Wifi', 'wifi.slash': 'WifiOff', 'cloud': 'Cloud', 'icloud': 'Cloud', 'link': 'Link',

@@ -137,8 +137,7 @@ private struct ModDashboard: View {
     private var controls: some View {
         HStack {
             Image(systemName: "rectangle.3.group.fill")
-                .foregroundStyle(.white).padding(7)
-                .background(Color.indigo.gradient, in: RoundedRectangle(cornerRadius: 8))
+                .font(.system(size: 13)).foregroundStyle(Color.accentColor)
             if compact {
                 Text(verbatim: panel.title).font(.system(size: 17, weight: .semibold))
                     .lineLimit(1).help(panel.title)

@@ -233,7 +233,24 @@ enum DisplayMediaCache {
 
 // MARK: The card in the chat
 
+private struct InsideModKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// A card that's part of a Mod: it looks like the Mod's others.
+    var insideMod: Bool {
+        get { self[InsideModKey.self] }
+        set { self[InsideModKey.self] = newValue }
+    }
+}
+
+private struct DisplaySurface: ViewModifier {
+    @Environment(\.insideMod) private var insideMod
+    func body(content: Content) -> some View {
+        if insideMod { content.modCard(0) } else { content.transcriptCard() }
+    }
+}
+
 struct DisplayCard: View {
+    @Environment(\.insideMod) private var insideMod
     let request: DisplayRequest
     /// The tool call behind it: `FileDownloadCard`'s identity.
     var sendID: String? = nil
@@ -253,19 +270,22 @@ struct DisplayCard: View {
     private var visualCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            Divider().opacity(0.4)
+            if !insideMod { Divider().opacity(0.4) }
             content(expanded: false)
-                .padding(8)
+                .padding(.horizontal, isChart || insideMod ? 14 : 8)
+                .padding(.vertical, isChart ? 14 : insideMod ? 4 : 8)
+                .background(isChart ? Color.platformControlBackground : .clear)
             if let c = request.caption {
                 Text(c)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, insideMod ? 14 : 12)
+                    .padding(.top, insideMod ? 4 : 0)
+                    .padding(.bottom, insideMod ? 12 : 8)
                     .textSelection(.enabled)
             }
         }
-        .transcriptCard()
+        .modifier(DisplaySurface())
         #if os(iOS) || os(visionOS)
         .sheet(isPresented: $poppedOut) {
             NavigationStack {
@@ -296,13 +316,15 @@ struct DisplayCard: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+            if !insideMod {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
             Text(request.title ?? kindName)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: insideMod ? 13 : 12, weight: .semibold))
                 .lineLimit(1)
-            if case .media(let path, _, _) = request {
+            if !insideMod, case .media(let path, _, _) = request {
                 Text((path as NSString).lastPathComponent)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.tertiary)
@@ -320,8 +342,8 @@ struct DisplayCard: View {
                   ? NSLocalizedString("Open in its own window (inline, ⌥-scroll zooms the chart)", comment: "display card")
                   : NSLocalizedString("Open in its own window", comment: "display card"))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, insideMod ? 14 : 12)
+        .padding(.top, insideMod ? 12 : 6).padding(.bottom, 6)
     }
 
     private var isChart: Bool { if case .chart = request { return true }; return false }
@@ -507,7 +529,7 @@ struct FileDownloadCard: View {
             }
         }
         .padding(12)
-        .transcriptCard()
+        .modifier(DisplaySurface())
         .task(id: key) {
             if let reader { await downloads.loadSize(key, path: path, reader: reader) }
         }
@@ -724,7 +746,13 @@ struct MediaView: View {
         v.resizable()
             .interpolation(.high)
             .scaledToFit()
-            .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : 420)
+            .clipShape(RoundedRectangle(cornerRadius: expanded ? 0 : 6, style: .continuous))
+            // As tall as the picture is at that width, never taller than 420:
+            // a height left to the parent was padded with empty space.
+            .frame(maxWidth: expanded ? .infinity : 420 * max(0.05, img.size.width / max(1, img.size.height)),
+                   maxHeight: expanded ? .infinity : nil)
+            .fixedSize(horizontal: false, vertical: !expanded)
+            .frame(maxWidth: .infinity, maxHeight: expanded ? .infinity : nil)
     }
 
     private func load() {
@@ -781,6 +809,42 @@ enum VegaBundle {
 }
 
 enum VegaRenderer {
+    /// The card a page sits on (`acCard`), light then dark. iOS's web views
+    /// are clear, and need none.
+    #if os(macOS)
+    static let ground = "#ffffff #191d26"
+    #else
+    static let ground = ""
+    #endif
+
+    /// The charts' own look, as a Mod's (ModStyle). A spec's `config` wins.
+    static let theme = """
+    const theme = dark => {
+      const ink = a => (dark ? 'rgba(255,255,255,' : 'rgba(0,0,0,') + a + ')';
+      const set = dark ? \(json(ModStyle.dark)) : \(json(ModStyle.light));
+      const font = '-apple-system, "SF Pro Text", "Helvetica Neue", sans-serif';
+      return {
+        background: null, font, view: { stroke: null },
+        mark: { color: set[0] },
+        bar: { cornerRadiusEnd: 4 }, scale: { bandPaddingInner: 0.3, offsetBandPaddingInner: 0.08 }, axisQuantitative: { tickCount: 5 },
+        line: { strokeWidth: 2, strokeCap: 'round', strokeJoin: 'round' },
+        area: { fillOpacity: 0.22, line: true }, point: { filled: true, size: 60 }, circle: { size: 60 },
+        axis: { domain: false, ticks: false, gridColor: ink(0.07), labelColor: ink(0.55), titleColor: ink(0.55),
+                labelFontSize: 11, titleFontSize: 11, titleFontWeight: 500, labelPadding: 7, titlePadding: 10 },
+        axisX: { grid: false },
+        legend: { labelColor: ink(0.6), titleColor: ink(0.6), labelFontSize: 11, titleFontSize: 11, titleFontWeight: 500,
+                  symbolType: 'circle', symbolSize: 60 },
+        header: { labelColor: ink(0.6), titleColor: ink(0.6), labelFontSize: 11, titleFontSize: 11 },
+        title: { anchor: 'start', fontSize: 13, fontWeight: 600, color: ink(0.85), subtitleColor: ink(0.55), offset: 12 },
+        range: { category: set, ordinal: { scheme: [dark ? '#242935' : '#e4e7fd', set[0]] },
+                 heatmap: [dark ? '#242935' : '#f3f4f9', set[0]], ramp: [dark ? '#242935' : '#e4e7fd', set[0]] }
+      };
+    };
+    """
+    private static func json(_ set: [Int]) -> String {
+        "[" + set.map { String(format: "'#%06x'", $0) }.joined(separator: ",") + "]"
+    }
+
     /// Renders with vega-embed (tooltips, the spec's own zoom/pan/selection
     /// params), sized to the container, and reports the height back (and
     /// again whenever it changes). `fill`: the chart takes the whole page (a
@@ -794,8 +858,7 @@ enum VegaRenderer {
         if (spec.width === undefined) spec.width = 'container';
         if (window.__fill && spec.height === undefined) spec.height = 'container';
         if (spec.autosize === undefined) spec.autosize = { type: 'fit', contains: 'padding' };
-        const opts = { actions: false, renderer: 'svg', theme: window.__dark ? 'dark' : undefined,
-                       config: { background: null } };
+        const opts = { actions: false, renderer: 'svg', config: theme(window.__dark) };
         const res = await vegaEmbed('#c', spec, opts);
         const report = () => post('vegaSize', Math.ceil(document.getElementById('c').getBoundingClientRect().height) + 4);
         report();
@@ -811,11 +874,13 @@ enum VegaRenderer {
         // Inside <script type="application/json">: only "</" can end it early.
         let safe = spec.replacingOccurrences(of: "</", with: "<\\/")
         let size = fill ? "html, body, #c { height: 100%; }" : ""
+        let grounds = ground.split(separator: " ")
+        let paint = grounds.isEmpty ? "transparent" : String(grounds[dark ? 1 : 0])
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
-          html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
+          html, body { margin: 0; padding: 0; background: \(paint); overflow: hidden;
                        font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
           #c { width: 100%; } \(size)
           #vg-tooltip-element { font-family: -apple-system, sans-serif; }
@@ -823,7 +888,7 @@ enum VegaRenderer {
         <body><div id="c"></div>
         <script type="application/json" id="spec">\(safe)</script>
         <script>window.__dark = \(dark ? "true" : "false"); window.__fill = \(fill ? "true" : "false");</script>
-        <script>\(initScript)</script>
+        <script>\(theme)\(initScript)</script>
         </body></html>
         """
     }
@@ -1118,177 +1183,51 @@ extension EnvironmentValues {
     }
 }
 
-/// A bounded, ordered categorical plot. No agent-supplied scripts or URLs.
-struct ModPlot: View {
-    var dashboard = false
-    let plot: AgentMod.Plot
-    var preferHeatmap = false
-    @State private var mode: String?
-    var plotHeight: CGFloat = 150
-    @State private var selected: String?
-
-    private var index: Int {
-        selected.flatMap { plot.labels.firstIndex(of: $0) } ?? (plot.labels.count - 1)
-    }
-
-    @ChartContentBuilder
-    private func marks(_ line: AgentMod.Plot.Series, _ i: Int) -> some ChartContent {
-        let x = PlottableValue.value("Label", plot.labels[i])
-        let y = PlottableValue.value("Value", line.values[i])
-        let series = PlottableValue.value("Series", line.name)
-        switch plot.kind {
-        case .sankey, .gantt, .bar, .table, .heatmap:
-            BarMark(x: x, y: y).position(by: series).foregroundStyle(by: series)
-        case .area, .line:
-            if plot.kind == .area {
-                if dashboard && plot.series.count == 1 {
-                    AreaMark(x: x, y: y, stacking: .unstacked)
-                        .foregroundStyle(LinearGradient(colors: [palette[0].opacity(0.34), palette[0].opacity(0.01)],
-                                                         startPoint: .top, endPoint: .bottom))
-                } else {
-                    AreaMark(x: x, y: y, stacking: .unstacked).foregroundStyle(by: series).opacity(0.14)
-                }
-            }
-            LineMark(x: x, y: y, series: series).foregroundStyle(by: series)
-                .lineStyle(StrokeStyle(lineWidth: dashboard ? 2.6 : 2, lineJoin: .round))
-            if i == index {
-                PointMark(x: x, y: y).foregroundStyle(by: series).symbolSize(dashboard ? 68 : 30)
-            }
-        case .point:
-            PointMark(x: x, y: y).foregroundStyle(by: series)
-        }
-    }
-
-    private var graph: some View {
-            Chart {
-                ForEach(plot.series, id: \.name) { line in
-                    ForEach(plot.labels.indices, id: \.self) { i in
-                        marks(line, i)
-                    }
-                }
-                if let selected {
-                    RuleMark(x: .value("Selection", selected)).foregroundStyle(.secondary.opacity(0.5))
-                }
-            }
-            .chartXScale(domain: plot.labels)
-            .chartXSelection(value: $selected)
-            .chartLegend(.hidden)
-            .chartForegroundStyleScale(domain: plot.series.map(\.name), range: palette)
-            .frame(height: plotHeight)
-    }
-
-    private var palette: [Color] {
-        #if os(macOS)
-        if dashboard { return DashboardPalette.colors }
-        #endif
-        return Self.colors
-    }
-
-    var body: some View {
-        if plot.kind == .gantt || plot.kind == .sankey {
-            ModDiagram(plot: plot, preferredHeight: plotHeight, dashboard: dashboard)
-        } else {
-            let initial = plot.kind == .table ? "table" : plot.kind == .heatmap || preferHeatmap ? "heatmap" : "chart"
-            let view = mode ?? initial
-            VStack(alignment: .leading, spacing: 8) {
-                Picker("View", selection: Binding(get: { view }, set: { mode = $0 })) {
-                    Text("Heat map").tag("heatmap")
-                    Text("Table").tag("table")
-                    Text("Chart").tag("chart")
-                }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(maxWidth: 280)
-                if view == "chart" {
-                    cartesian
-                } else {
-                    Text(verbatim: plot.title + (plot.unit.map { " · " + $0 } ?? ""))
-                        .font(.headline).fixedSize(horizontal: false, vertical: true)
-                    ModWidgets(widgets: [plot.matrix(heat: view == "heatmap")])
-                }
-            }
-        }
-    }
-
-    @ViewBuilder private var cartesian: some View {
-        #if os(macOS)
-        if dashboard {
-            DashboardGraphStyle(plot: plot, index: index, selection: $selected, graph: graph)
-        } else { compact }
-        #else
-        compact
-        #endif
-    }
-
-    private var compact: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(verbatim: plot.title).fontWeight(.semibold)
-                Spacer()
-                Text(verbatim: plot.labels[index]).foregroundStyle(.secondary)
-            }
-            graph
-            ScrollView(.horizontal) {
-                HStack(spacing: 14) {
-                    ForEach(plot.series.indices, id: \.self) { i in
-                        let s = plot.series[i]
-                        HStack(spacing: 4) {
-                            Circle().fill(Self.colors[i]).frame(width: 8, height: 8)
-                            Text(verbatim: s.name)
-                            Text(verbatim: s.values[index].formatted() + (plot.unit.map { " " + $0 } ?? ""))
-                                .monospacedDigit().fontWeight(.medium)
-                        }
-                    }
-                }
-            }
-            .font(.caption)
-        }
-        .padding(10)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 9))
-        .onChange(of: plot) { _, _ in selected = nil }
-    }
-
-    private static let colors: [Color] = [.blue, .orange, .teal, .pink, .purple, .green]
-}
-
 struct ModActions: View {
     let mod: AgentMod
-    var dashboard = false
     @Environment(\.modDraft) private var draft
     @State private var action: AgentMod.Action?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if let actions = mod.actions, !actions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack {
-                        ForEach(actions.indices, id: \.self) { i in
-                            Button { action = actions[i] } label: {
-                                Text(verbatim: actions[i].label)
-                            }.buttonStyle(.bordered)
-                                .controlSize(dashboard ? .large : .regular)
-                        }
+                let row = HStack(spacing: 6) {
+                    ForEach(actions.indices, id: \.self) { i in
+                        Button { action = actions[i] } label: { Text(verbatim: actions[i].label) }
                     }
+                }
+                ViewThatFits(in: .horizontal) {
+                    row
+                    ScrollView(.horizontal, showsIndicators: false) { row }
                 }
             }
             if let action {
-                Divider()
-                Text(verbatim: action.prompt).textSelection(.enabled)
-                HStack {
-                    Button("Cancel") { self.action = nil }
-                    Spacer()
-                    if let draft {
-                        Button("Add to draft") { draft(action.prompt); self.action = nil }
-                    } else {
-                        Button("Copy prompt") {
-                            #if os(macOS)
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(action.prompt, forType: .string)
-                            #else
-                            UIPasteboard.general.string = action.prompt
-                            #endif
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(verbatim: action.prompt).font(.system(size: 13)).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        Button("Cancel") { self.action = nil }
+                        if let draft {
+                            Button("Add to draft") { draft(action.prompt); self.action = nil }
+                                .buttonStyle(ModButtonStyle(prominent: true))
+                        } else {
+                            Button("Copy prompt") {
+                                #if os(macOS)
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(action.prompt, forType: .string)
+                                #else
+                                UIPasteboard.general.string = action.prompt
+                                #endif
+                            }
+                            .buttonStyle(ModButtonStyle(prominent: true))
                         }
                     }
-                }.buttonStyle(.bordered)
+                }
+                .modCard(12)
             }
         }
+        .buttonStyle(ModButtonStyle())
         .onChange(of: mod.actions) { _, _ in action = nil }
     }
 }
@@ -1307,7 +1246,6 @@ struct ModMediaCard: View {
 struct ModPanel: View {
     let mod: AgentMod
     var plotHeight: CGFloat = 150
-    #if os(macOS)
     @State private var width: CGFloat = 0
 
     var body: some View {
@@ -1317,66 +1255,8 @@ struct ModPanel: View {
                 Color.clear.onAppear { width = proxy.size.width }
                     .onChange(of: proxy.size.width) { _, new in width = new }
             })
-            .padding(12)
-            .background(.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+            .padding(.vertical, 6)
     }
-    #else
-    @State private var query = ""
-
-    private func color(_ tone: String?) -> Color {
-        switch tone {
-        case "good": return .green
-        case "warning": return .orange
-        case "bad": return .red
-        default: return .primary
-        }
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Image(systemName: "rectangle.3.group")
-                Text(verbatim: mod.title).font(.headline)
-                Spacer()
-                Text("Agent mod").font(.caption).foregroundStyle(.secondary)
-            }
-            ModActions(mod: mod)
-            if let note = mod.note { Text(verbatim: note).textSelection(.enabled) }
-            if !mod.widgets.isEmpty { ModWidgets(widgets: mod.widgets) }
-            ForEach(mod.charts.indices, id: \.self) { i in
-                ModPlot(plot: mod.charts[i], preferHeatmap: mod.preferHeatmap, plotHeight: plotHeight)
-            }
-            ForEach(mod.media.indices, id: \.self) { i in
-                let item = mod.media[i]
-                ModMediaCard(item: item, preferHeatmap: mod.preferHeatmap)
-                    .id(item.path)
-            }
-            ForEach(mod.files.indices, id: \.self) { i in
-                let file = mod.files[i]
-                DisplayCard(request: .file(path: file.path, note: file.note), sendID: mod.id)
-                    .id(file.path)
-            }
-            if mod.rows.count > 4 {
-                TextField("Filter rows", text: $query).textFieldStyle(.roundedBorder)
-            }
-            ForEach(mod.rows.indices, id: \.self) { i in
-                let row = mod.rows[i]
-                if query.isEmpty || (row.label + " " + row.value).localizedCaseInsensitiveContains(query) {
-                    Divider()
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(verbatim: row.label)
-                        Spacer()
-                        Text(verbatim: row.value).monospacedDigit().foregroundStyle(color(row.tone))
-                    }
-                    if let p = row.percent { ProgressView(value: Double(p), total: 100) }
-                }
-            }
-        }
-        .font(.callout).padding(12)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
-        .onChange(of: mod.id) { _, _ in query = "" }
-    }
-    #endif
 }
 
 /// Only the user's pin is saved locally. Data stays with the conversation.
@@ -1460,225 +1340,8 @@ struct ModShelf: View {
                     #endif
                 }
             }.padding(.horizontal, 12).padding(.vertical, 4)
+            .buttonStyle(ModButtonStyle())
             Divider()
-        }
-    }
-}
-
-// Native geometry is shared by the transcript, pinned shelf, and dashboard.
-private struct ModDiagram: View {
-    let plot: AgentMod.Plot
-    let preferredHeight: CGFloat
-    let dashboard: Bool
-    @State private var selected: Int?
-    private static let colors: [Color] = [
-        Color(red: 0.39, green: 0.93, blue: 0.80), Color(red: 0.66, green: 0.64, blue: 1),
-        .orange, .cyan, .pink, .yellow
-    ]
-    private var sankey: Bool { plot.kind == .sankey }
-    private var levels: [String:Int] { plot.flowLevels ?? [:] }
-    private var columns: Int { (levels.values.max() ?? 0) + 1 }
-    private var rows: Int { Dictionary(grouping: levels.values, by: { $0 }).values.map(\.count).max() ?? 1 }
-    private var taskSpacing: CGFloat {
-        let count = CGFloat(max(1, plot.tasks.count))
-        return min(72, max(44, (preferredHeight - 38) / count))
-    }
-    private var height: CGFloat {
-        sankey ? max(CGFloat(rows) * 68, min(preferredHeight, 520), 190)
-               : CGFloat(plot.tasks.count) * taskSpacing + 38
-    }
-
-    private func description(_ i: Int) -> String {
-        if sankey, plot.links.indices.contains(i) {
-            let link = plot.links[i]
-            return "\(link.source) → \(link.target)   \(link.value.formatted()) \(plot.unit ?? "")"
-        }
-        if !sankey, plot.tasks.indices.contains(i) {
-            let task = plot.tasks[i]
-            let deps = task.dependsOn ?? []
-            return "\(task.name)   \(task.start) – \(task.end)" + (task.progress.map { "   \($0)%" } ?? "")
-                + (deps.isEmpty ? "" : "   ·   After " + deps.joined(separator: ", "))
-        }
-        return ""
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(verbatim: plot.title).font(.headline)
-                Spacer()
-                Menu {
-                    Button("Show all") { selected = nil }
-                    ForEach(0..<(sankey ? plot.links.count : plot.tasks.count), id: \.self) { i in
-                        Button(description(i)) { selected = i }
-                    }
-                } label: {
-                    Text(sankey ? "\(plot.links.count) flows" : "\(plot.tasks.count) tasks")
-                }.fixedSize()
-            }
-            if let selected { Text(verbatim: description(selected)).font(.callout).monospacedDigit() }
-            GeometryReader { geo in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    let width = max(geo.size.width, sankey ? CGFloat(columns - 1) * 224 + 122 : 580)
-                    if sankey {
-                        flows(width: width).frame(width: width, height: height)
-                    } else {
-                        timeline(width: width).frame(width: width, height: height)
-                    }
-                }
-            }.frame(height: height + 6)
-        }
-        .padding(dashboard ? 18 : 12)
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
-        .background(LinearGradient(colors: [Color(red: 0.105, green: 0.14, blue: 0.20),
-                                              Color(red: 0.055, green: 0.075, blue: 0.12)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 18))
-        .onChange(of: plot) { _, _ in selected = nil }
-    }
-
-    private struct Node {
-        let name: String
-        let rect: CGRect
-        let total: Double
-        let color: Color
-    }
-    private struct Ribbon {
-        let index: Int
-        let path: Path
-        let start, end: Color
-    }
-
-    private func geometry(width: CGFloat) -> ([Node],[Ribbon]) {
-        let depth = levels
-        var names = [String](), incoming = [String:Double](), outgoing = [String:Double]()
-        for link in plot.links {
-            for name in [link.source,link.target] where !names.contains(name) { names.append(name) }
-            incoming[link.target,default:0] += link.value
-            outgoing[link.source,default:0] += link.value
-        }
-        let groups = Dictionary(grouping: names) { depth[$0] ?? 0 }
-        func total(_ name: String) -> Double { max(incoming[name] ?? 0, outgoing[name] ?? 0) }
-        // Same pixels per unit across every column, including uneven splits.
-        let scale: CGFloat = groups.values.map { group -> CGFloat in
-            let units = CGFloat(group.map(total).reduce(0.0, +))
-            return (height - CGFloat(group.count)*48) / units
-        }.min() ?? 0
-        var nodes = [Node](), positions = [String:Node]()
-        let stride = (width-122)/CGFloat(max(1,columns-1))
-        for column in 0..<columns {
-            let group = groups[column] ?? []
-            let units = CGFloat(group.map(total).reduce(0.0, +))
-            let gap = (height - units * scale) / CGFloat(max(1,group.count))
-            var y = gap/2
-            for name in group {
-                let h = CGFloat(total(name))*scale
-                let rect = CGRect(x: CGFloat(column)*stride, y: y, width: 122, height: h)
-                let node = Node(name: name, rect: rect, total: total(name), color: Self.colors[nodes.count % Self.colors.count])
-                nodes.append(node)
-                positions[name] = node
-                y += h+gap
-            }
-        }
-        var ribbons = [Ribbon](), left = [String:CGFloat](), right = [String:CGFloat]()
-        for (i,link) in plot.links.enumerated() {
-            guard let a = positions[link.source], let b = positions[link.target] else { continue }
-            let x = a.rect.maxX, x2 = b.rect.minX, middle = (x+x2)/2
-            let y = a.rect.minY + right[a.name,default:0], y2 = b.rect.minY + left[b.name,default:0]
-            let delta = CGFloat(link.value)*scale
-            right[a.name,default:0] += delta
-            left[b.name,default:0] += delta
-            let thickness = max(1,delta)
-            var path = Path()
-            path.move(to: CGPoint(x:x,y:y))
-            path.addCurve(to: CGPoint(x:x2,y:y2), control1: CGPoint(x:middle,y:y), control2: CGPoint(x:middle,y:y2))
-            path.addLine(to: CGPoint(x:x2,y:y2+thickness))
-            path.addCurve(to: CGPoint(x:x,y:y+thickness), control1: CGPoint(x:middle,y:y2+thickness), control2: CGPoint(x:middle,y:y+thickness))
-            path.closeSubpath()
-            ribbons.append(Ribbon(index: i, path: path, start: a.color, end: b.color))
-        }
-        return (nodes,ribbons)
-    }
-
-    private func flows(width: CGFloat) -> some View {
-        let (nodes, ribbons) = geometry(width: width)
-        return ZStack(alignment: .topLeading) {
-            Color.clear
-            ForEach(ribbons, id: \.index) { ribbon in
-                ribbon.path.fill(LinearGradient(colors:[ribbon.start,ribbon.end], startPoint:.leading, endPoint:.trailing))
-                    .opacity(selected == nil ? 0.58 : (selected == ribbon.index ? 1 : 0.13))
-                    .contentShape(ribbon.path)
-                    .onTapGesture { selected = selected == ribbon.index ? nil : ribbon.index }
-                    .accessibilityLabel(description(ribbon.index))
-            }
-            ForEach(nodes, id: \.name) { node in
-                VStack(spacing: 3) {
-                    Text(verbatim: node.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                    Text(verbatim: node.total.formatted() + (plot.unit.map { " " + $0 } ?? ""))
-                        .font(.caption.monospacedDigit()).foregroundStyle(node.color).lineLimit(1)
-                }
-                .frame(width: node.rect.width, height: max(node.rect.height,42))
-                .background(node.color.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(node.color.opacity(0.6)))
-                .position(x: node.rect.midX, y: node.rect.midY)
-            }
-        }
-    }
-
-    private func timeline(width: CGFloat) -> some View {
-        let tasks = plot.tasks
-        let starts = tasks.map { AgentMod.Plot.day($0.start) ?? 0 }
-        let ends = tasks.map { (AgentMod.Plot.day($0.end) ?? 0) + 1 }
-        let first = starts.min() ?? 0, last = ends.max() ?? 1
-        let step = (width - 228) / CGFloat(max(1,last-first))
-        func x(_ day: Int) -> CGFloat { 162 + CGFloat(day-first)*step }
-        func y(_ row: Int) -> CGFloat { 32 + (CGFloat(row) + 0.5) * taskSpacing }
-        let divisions = max(1,min(last-first,Int((width-228)/110)))
-        return ZStack(alignment: .topLeading) {
-            Color.clear
-            ForEach(0...divisions, id: \.self) { i in
-                let day = first + i * (last-first) / divisions
-                let date = Date(timeIntervalSince1970: Double(day)*86400)
-                Text(verbatim: String(date.ISO8601Format().prefix(10)))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    .position(x:x(day), y:12)
-                Rectangle().fill(.white.opacity(0.09)).frame(width:1,height:height-28)
-                    .position(x:x(day), y:height/2+14)
-            }
-            ForEach(tasks.indices, id: \.self) { i in
-                let task = tasks[i]
-                let start = x(starts[i]), end = x(ends[i])
-                let color = Self.colors[i % Self.colors.count]
-                Path { path in
-                    for name in task.dependsOn ?? [] {
-                        guard let previous = tasks.firstIndex(where: { $0.name == name }) else { continue }
-                        let from = x(ends[previous])
-                        let mid = y(i) + (previous < i ? -21 : 21)
-                        path.move(to: CGPoint(x:from,y:y(previous)))
-                        path.addLine(to: CGPoint(x:from+5,y:mid))
-                        path.addLine(to: CGPoint(x:start-8,y:mid))
-                        path.addLine(to: CGPoint(x:start-8,y:y(i)))
-                        path.addLine(to: CGPoint(x:start,y:y(i)))
-                        path.addLines([CGPoint(x:start-4,y:y(i)-4), CGPoint(x:start,y:y(i)), CGPoint(x:start-4,y:y(i)+4)])
-                    }
-                }.stroke(.white.opacity(0.6),lineWidth:1.3)
-                Text(verbatim: task.name).font(.system(size:13,weight:.medium)).lineLimit(1)
-                    .frame(width:138,alignment:.leading).position(x:69,y:y(i))
-                RoundedRectangle(cornerRadius:6).fill(color.opacity(0.28))
-                    .overlay(alignment:.leading) {
-                        RoundedRectangle(cornerRadius:6).fill(color)
-                            .frame(width:max(1,end-start)*CGFloat(task.progress ?? 100)/100)
-                    }
-                    .frame(width:max(1,end-start),height:22)
-                    .position(x:(start+end)/2,y:y(i))
-                if let percent = task.progress {
-                    Text("\(percent)%").font(.caption.monospacedDigit()).position(x:width-24,y:y(i))
-                }
-                Color.clear.frame(width:width,height:40).contentShape(Rectangle())
-                    .onTapGesture { selected = selected == i ? nil : i }
-                    .accessibilityLabel(description(i)).position(x:width/2,y:y(i))
-            }
         }
     }
 }
@@ -1753,7 +1416,12 @@ private struct WidgetSurface: WidgetRepresentable {
             const root = document.getElementById('widgets');
             const notify = x => window.webkit.messageHandlers.panel.postMessage(x);
             const read = s => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0))));
-            window.updatePanel = (s, dark) => mountWidgets(root, read(s), dark, notify);
+            // On a Mac a web view paints white under a clear page: it paints the card it's on.
+            const ground = root.dataset.ground;
+            window.updatePanel = (s, dark) => {
+              if (ground) document.body.style.background = ground.split(' ')[dark ? 1 : 0];
+              mountWidgets(root, read(s), dark, notify);
+            };
             updatePanel(root.dataset.spec, root.dataset.dark === 'true');
             new ResizeObserver(() => notify(Math.ceil(root.getBoundingClientRect().height))).observe(root);
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
@@ -1784,7 +1452,7 @@ private struct WidgetSurface: WidgetRepresentable {
         web.loadHTMLString("""
         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-        <body style="margin:0"><div id="widgets" data-spec="\(encoded)" data-dark="\(dark)">Widget renderer unavailable</div></body>
+        <body style="margin:0"><div id="widgets" data-spec="\(encoded)" data-dark="\(dark)" data-ground="\(VegaRenderer.ground)">Widget renderer unavailable</div></body>
         """, baseURL: nil)
     }
 

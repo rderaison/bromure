@@ -2,6 +2,7 @@ import {createContext, useContext, useEffect, useState} from 'react';
 import {chunkedDownload, chunkFromReply} from '../../../core/remote/chunkedDownload';
 import {openSaveSink, type SaveSink} from '../../../platform';
 import {b64ToBytes} from '../../machines/util';
+import {SF} from '../../../ui/icons';
 import type {ModMedia, ModFile} from './mods';
 
 type ReadOp = (op:Record<string,unknown>)=>Promise<any>;
@@ -65,7 +66,7 @@ export function ModPreview({item}:{item:ModMedia}) {
   },[read,item.path,load,isVideo]);
   const title = item.title ?? item.path.split('/').pop();
   const failed = ()=>setError('This client could not decode the media.');
-  return <figure className="mod-media">
+  return <figure className="mod-card mod-media">
     <figcaption>{title}</figcaption>
     {!read ? 'Open this session to view its media.' :
       error ? <span role="status">{error}</span> :
@@ -97,6 +98,7 @@ export function ModDownload({item}:{item:ModFile}) {
       setStatus(e.message || 'Save failed');
     }
   }
-  return <div><button className="btn small" disabled={!read || status==='Saving…'} onClick={save}>Save {name}</button>
-    <span role="status">{status}</span> {item.note}</div>;
+  return <div className="mod-card mod-file"><SF name="doc" size={20}/>
+    <div><strong title={item.path}>{name}</strong>{(status || item.note) && <small role="status">{status || item.note}</small>}</div>
+    <button className="btn small" disabled={!read || status==='Saving…'} aria-label={'Save '+name} onClick={save}>Save</button></div>;
 }

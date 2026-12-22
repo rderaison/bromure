@@ -10,7 +10,6 @@ private struct ModGallery: View {
     @State private var kind = "line"
     @State private var run = 0
     @State private var prompt = ""
-    private let kinds = ["line", "bar", "area", "point", "widgets"]
 
     static func open() {
         let window = NSWindow(contentViewController: NSHostingController(rootView: ModGallery()))
@@ -22,67 +21,15 @@ private struct ModGallery: View {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private var panel: AgentMod? {
-        if kind == "widgets" {
-            let demo = #"""
-            {"id":"fleet-demo","title":"Incident explorer · Sample data","widgets":[
-                {"kind":"tabs","id":"view","options":["Severity","History","Details"]},
-                {"kind":"heatmap","when":"view=Severity","label":"Incidents by OS version","color":"#DF673A",
-                 "columns":["Low","Medium","High","Critical"],"labels":["Ubuntu 22.04","Ubuntu 24.04","macOS 15.2","macOS 15.3"],
-                 "values":[6,9,2,0,4,3,1,0,2,8,11,3,0,3,2,1]},
-                {"kind":"markdown","when":"view=Severity","text":"**Tip** · Select a cell for the exact count."},
-                {"kind":"raster","when":"view=History","label":"Daily volume","columns":["M","T","W","T","F","S","S"],
-                 "labels":["A","B","C"],"values":[4,6,2,5,6,3,1,1,2,5,8,0,1,5,5,1,2,1,3,2,6]},
-                {"kind":"box","id":"filters","layout":"row","when":"view=Details"},
-                {"kind":"input","parent":"filters","id":"owner","label":"Team","value":"Platform"},
-                {"kind":"select","parent":"filters","id":"severity","label":"Severity","options":["Critical","High"]},
-                {"kind":"text","when":"view=Details","text":"{{owner}} · {{severity}}","style":"heading"},
-                {"kind":"diff","when":"view=Details","text":"- 5 open\n+ 3 open"}]}
-            """#
-            return AgentMod.parse("show_mod", demo)
-        }
-        let labels = (0..<9).map { "#\(112 + $0 + run)" }
-        let mac = [61, 48, 52, 58, 43, 47, 36, 34, 28, 32, 26, 30, 25, 29, 27, 24]
-        let linux = [36, 33, 38, 32, 30, 33, 27, 24, 19, 21, 18, 19, 21, 18, 20, 16]
-        let series: [[String: Any]] = [
-            ["name": "macOS", "values": Array(mac[run..<(run+9)])],
-            ["name": "Linux", "values": Array(linux[run..<(run+9)])],
-        ]
-        let chart: [String: Any] = ["title": "Build time", "kind": kind, "unit": "s",
-                                    "labels": labels, "series": series]
-        let payload: [String: Any] = [
-            "id": "builds", "title": "Release checks · Run #\(120 + run)",
-            "charts": [chart],
-            "media": [["title": "Test history", "path": "/sample/checks-\(run).png",
-                       "caption": "Each column is one run. Amber checks needed a retry."]],
-            "rows": [["label": "Checks", "value": "48 passed", "tone": "good"],
-                     ["label": "Release branch", "value": "main"]],
-            "actions": [["label": "Inspect retries", "prompt": "Which tests needed a retry in the latest run? Summarize the failures."],
-                        ["label": "Compare builds", "prompt": "Compare the last two build times by platform and explain what changed."]]
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
-        return AgentMod.parse("show_mod", String(decoding: data, as: UTF8.self))
-    }
-
-    private var reader: DisplayFileReader {
-        let number = run
-        return DisplayFileReader(read: { path, _ in
-            guard path == "/sample/checks-\(number).png" else { return nil }
-            return await MainActor.run {
-                let image = ImageRenderer(content: TestHistory(run: number))
-                image.scale = 2
-                guard let cg = image.cgImage else { return nil }
-                return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
-            }
-        }, scope: "mod-gallery")
-    }
+    private var panel: AgentMod? { ModSamples.panel(kind, run: run) }
+    private var reader: DisplayFileReader { ModSamples.reader(run: run) }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Picker("Chart", selection: $kind) {
-                    ForEach(kinds, id: \.self) { Text($0.capitalized).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 340)
+                    ForEach(ModSamples.kinds, id: \.self) { Text(verbatim: $0.capitalized).tag($0) }
+                }.labelsHidden().fixedSize()
                 Spacer()
                 Button("Next run", systemImage: "arrow.clockwise") { run = (run + 1) % 8 }
                     .buttonStyle(.borderedProminent)
@@ -110,6 +57,82 @@ private struct ModGallery: View {
             Text("Sample data · Select a chart point to inspect it. Actions preview a prompt and never send it.")
                 .font(.callout).foregroundStyle(.secondary).padding(10)
         }.frame(minWidth: 510, idealWidth: 680, maxWidth: .infinity, minHeight: 400, idealHeight: 760, maxHeight: .infinity)
+    }
+}
+
+/// The gallery's sample panels, one per kind of chart and one of widgets.
+enum ModSamples {
+    static let kinds = ["line", "area", "bar", "point", "heatmap", "table", "sankey", "gantt", "widgets"]
+
+    static func panel(_ kind: String, run: Int) -> AgentMod? {
+        if kind == "widgets" {
+            let demo = #"""
+            {"id":"fleet-demo","title":"Incident explorer · Sample data","widgets":[
+                {"kind":"tabs","id":"view","options":["Severity","History","Details"]},
+                {"kind":"heatmap","when":"view=Severity","label":"Incidents by OS version","color":"#DF673A",
+                 "columns":["Low","Medium","High","Critical"],"labels":["Ubuntu 22.04","Ubuntu 24.04","macOS 15.2","macOS 15.3"],
+                 "values":[6,9,2,0,4,3,1,0,2,8,11,3,0,3,2,1]},
+                {"kind":"markdown","when":"view=Severity","text":"**Tip** · Select a cell for the exact count."},
+                {"kind":"raster","when":"view=History","label":"Daily volume","columns":["M","T","W","T","F","S","S"],
+                 "labels":["A","B","C"],"values":[4,6,2,5,6,3,1,1,2,5,8,0,1,5,5,1,2,1,3,2,6]},
+                {"kind":"box","id":"filters","layout":"row","when":"view=Details"},
+                {"kind":"input","parent":"filters","id":"owner","label":"Team","value":"Platform"},
+                {"kind":"select","parent":"filters","id":"severity","label":"Severity","options":["Critical","High"]},
+                {"kind":"text","when":"view=Details","text":"{{owner}} · {{severity}}","style":"heading"},
+                {"kind":"diff","when":"view=Details","text":"- 5 open\n+ 3 open"}]}
+            """#
+            return AgentMod.parse("show_mod", demo)
+        }
+        let chart: [String: Any]
+        switch kind {
+        case "sankey":
+            let links: [(String, String, Double)] = [
+                ("Search", "Signed up", 420), ("Referral", "Signed up", 260), ("Ads", "Signed up", 180), ("Ads", "Left", 140),
+                ("Signed up", "Trial", 610), ("Signed up", "Left", 250), ("Trial", "Paid", 340), ("Trial", "Left", 270)]
+            chart = ["title": "Where customers come from", "kind": "sankey", "unit": "people",
+                     "links": links.map { ["source": $0.0, "target": $0.1, "value": $0.2 + Double(run * 5)] as [String: Any] }]
+        case "gantt":
+            chart = ["title": "Release plan", "kind": "gantt", "tasks": [
+                ["name": "Design", "start": "2027-03-01", "end": "2027-03-08", "progress": 100],
+                ["name": "Server", "start": "2027-03-06", "end": "2027-03-19", "progress": 70, "dependsOn": ["Design"]],
+                ["name": "Mac app", "start": "2027-03-09", "end": "2027-03-24", "progress": 45, "dependsOn": ["Design"]],
+                ["name": "Testing", "start": "2027-03-22", "end": "2027-03-30", "progress": 10, "dependsOn": ["Server", "Mac app"]],
+                ["name": "Release", "start": "2027-03-31", "end": "2027-04-02", "progress": 0, "dependsOn": ["Testing"]]] as [[String: Any]]]
+        default:
+            let labels = (0..<9).map { "#\(112 + $0 + run)" }
+            let mac = [61, 48, 52, 58, 43, 47, 36, 34, 28, 32, 26, 30, 25, 29, 27, 24]
+            let linux = [36, 33, 38, 32, 30, 33, 27, 24, 19, 21, 18, 19, 21, 18, 20, 16]
+            let series: [[String: Any]] = [
+                ["name": "macOS", "values": Array(mac[run..<(run+9)])],
+                ["name": "Linux", "values": Array(linux[run..<(run+9)])],
+            ]
+            chart = ["title": "Build time", "kind": kind, "unit": "s", "labels": labels, "series": series]
+        }
+        let payload: [String: Any] = [
+            "id": "builds", "title": "Release checks · Run #\(120 + run)",
+            "charts": [chart],
+            "media": [["title": "Test history", "path": "/sample/checks-\(run).png",
+                       "caption": "Each column is one run. Amber checks needed a retry."]],
+            "rows": [["label": "Checks", "value": "48 passed", "tone": "good"],
+                     ["label": "Release branch", "value": "main"]],
+            "actions": [["label": "Inspect retries", "prompt": "Which tests needed a retry in the latest run? Summarize the failures."],
+                        ["label": "Compare builds", "prompt": "Compare the last two build times by platform and explain what changed."]]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        return AgentMod.parse("show_mod", String(decoding: data, as: UTF8.self))
+    }
+
+    static func reader(run: Int) -> DisplayFileReader {
+        let number = run
+        return DisplayFileReader(read: { path, _ in
+            guard path == "/sample/checks-\(number).png" else { return nil }
+            return await MainActor.run {
+                let image = ImageRenderer(content: TestHistory(run: number))
+                image.scale = 2
+                guard let cg = image.cgImage else { return nil }
+                return NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])
+            }
+        }, scope: "mod-gallery")
     }
 }
 
@@ -155,4 +178,23 @@ final class ModGalleryApp: NSObject, NSApplicationDelegate {
         ModGallery.open()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+/// `bromure-ac __shot-ui mod-<sample>[-window]`: a sample as the chat draws it,
+/// or as its own window does.
+@MainActor
+enum ModGalleryPreview {
+    static func view(_ which: String) -> (AnyView, NSSize) {
+        let window = which.hasSuffix("-window")
+        let kind = window ? String(which.dropLast(7)) : which
+        guard let mod = ModSamples.panel(kind, run: 0) else { return (AnyView(Text(verbatim: "No sample \(kind)")), NSSize(width: 400, height: 80)) }
+        let reader = ModSamples.reader(run: 0)
+        if window {
+            return (AnyView(DashboardLayout(mod: mod, compact: false).environment(\.displayFileReader, reader)),
+                    NSSize(width: 1120, height: 780))
+        }
+        return (AnyView(VStack { ModPanel(mod: mod).environment(\.displayFileReader, reader); Spacer(minLength: 0) }.padding(20)
+                    .background(Color.platformWindowBackground)),
+                NSSize(width: 680, height: 760))
+    }
 }

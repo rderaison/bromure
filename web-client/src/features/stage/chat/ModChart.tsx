@@ -1,34 +1,84 @@
-import {useState,useId} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {Plot} from './mods';
 
-const standard = ['#3989ed','#de8a23','#159e97','#e15980','#985acc','#47a246'];
-const format = new Intl.NumberFormat(undefined,{maximumSignificantDigits:5});
-const axis = new Intl.NumberFormat(undefined,{notation:'compact',maximumSignificantDigits:3});
+// A Mod's chart, as the Mac draws it (ModCharts.swift, ModPlot): the same
+// colours in the same order, 2 px smoothed lines, bars of at most 24 px, a
+// hairline grid. The colours are chat.css's --mod-1…6, one set per appearance.
 
-export function ModChart({plot,dashboard=false}: {plot:Plot;dashboard?:boolean}) {
-  const gradient = useId();
-  const palette = dashboard ? ['#63edcc','#aaa4ff','#ffa951','#71d9fa','#fa82a5','#f3dc59'] : standard;
-  const [cursor,setCursor] = useState<number>();
-  const n = plot.labels.length, active = Math.min(cursor ?? n-1,n-1);
-  const values = plot.series.flatMap(s=>s.values);
-  const zero = plot.kind === 'bar' || plot.kind === 'area';
-  let min = Math.min(...values), max = Math.max(...values);
-  if (zero) { min = Math.min(0,min); max = Math.max(0,max); }
-  if (min === max) {
-    const pad = Math.max(1,Math.abs(min)*0.1);
-    min -= pad; max += pad;
+/** The i-th series' colour; past the sixth, a neutral one: never cycled. */
+export const modColor = (i:number) => i<6 ? `var(--mod-${i+1})` : 'var(--mod-neutral)';
+
+const format = new Intl.NumberFormat(undefined,{maximumSignificantDigits:5});
+const plain = new Intl.NumberFormat(undefined,{maximumSignificantDigits:4});
+const compact = new Intl.NumberFormat(undefined,{notation:'compact',maximumSignificantDigits:4});
+const tick = (v:number) => (Math.abs(v)<10000?plain:compact).format(v);
+
+/** Round values to put grid lines at, about four, covering lo…hi. */
+export function niceTicks(lo:number,hi:number,count=3):number[] {
+  if (lo===hi) { const pad = Math.max(1,Math.abs(lo)*0.1); lo -= pad; hi += pad; }
+  const raw = (hi-lo)/count, size = 10**Math.floor(Math.log10(raw));
+  const step = [1,2,2.5,5,10].map(m=>m*size).find(s=>s>=raw*0.999)!;
+  const from = Math.floor(lo/step+1e-9), to = Math.ceil(hi/step-1e-9);
+  return Array.from({length:to-from+1},(_,i)=>Number(((from+i)*step).toPrecision(12)));
+}
+
+/** A smooth path through the points that never goes past them (monotone
+ *  cubic, as Swift Charts' .monotone). `p`: x strictly rising. */
+export function smoothPath(p:[number,number][]):string {
+  const n = p.length;
+  if (!n) return '';
+  const slope = p.slice(1).map((q,i)=>(q[1]-p[i][1])/(q[0]-p[i][0]));
+  const tangent = p.map((_,i)=>{
+    if (i===0) return slope[0]??0;
+    if (i===n-1) return slope[n-2];
+    const a=slope[i-1], b=slope[i];
+    return a*b<=0 ? 0 : Math.sign(a)*Math.min(Math.abs(a+b)/2,3*Math.abs(a),3*Math.abs(b));
+  });
+  let d = `M${p[0][0]} ${p[0][1]}`;
+  for (let i=1;i<n;i++) {
+    const h=(p[i][0]-p[i-1][0])/3;
+    d += ` C${p[i-1][0]+h} ${p[i-1][1]+tangent[i-1]*h} ${p[i][0]-h} ${p[i][1]-tangent[i]*h} ${p[i][0]} ${p[i][1]}`;
   }
-  const x = (i:number) => dashboard && plot.kind !== 'bar' && n>1
-    ? i*100/(n-1) : (i+.5)*100/n;
+  return d;
+}
+
+export function ModChart({plot}: {plot:Plot}) {
+  const [cursor,setCursor] = useState<number>();
+  const [width,setWidth] = useState(560);
+  const canvas = useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const el = canvas.current;
+    if (!el) return;
+    const watch = new ResizeObserver(()=>{ if (el.clientWidth) setWidth(el.clientWidth); });
+    watch.observe(el);
+    return ()=>watch.disconnect();
+  },[]);
+  const n = plot.labels.length, k = plot.series.length, active = Math.min(cursor ?? n-1,n-1);
+  const bars = plot.kind!=='line' && plot.kind!=='area' && plot.kind!=='point';
+  const values = plot.series.flatMap(s=>s.values);
+  let lo = Math.min(...values), hi = Math.max(...values);
+  // From zero, unless a line's values are all far from it.
+  if (bars || plot.kind==='area' || (lo>0 && lo<hi*0.7) || (hi<0 && hi>lo*0.7)) { lo = Math.min(0,lo); hi = Math.max(0,hi); }
+  const ticks = niceTicks(lo,hi), min = ticks[0], max = ticks[ticks.length-1];
+  const x = (i:number) => (i+.5)*100/n;
   const y = (v:number) => 100*(max-v)/(max-min);
-  const ticks = [max,min+(max-min)/2,min];
-  const width = 78/n/plot.series.length;
+  const zero = y(Math.min(max,Math.max(min,0)));
+  const step = Math.max(1,Math.ceil(n/Math.max(2,width/84)));
+  const bar = `max(1px, min(24px, ${72/n/k}% - 2px))`;
   const description = [plot.labels[active],...plot.series.map(s=>s.name+' '+format.format(s.values[active])+' '+(plot.unit??''))].join(', ');
-  return <figure className="mod-chart">
-    <figcaption><strong>{plot.title}</strong><span className="secondary">{plot.labels[active]}</span></figcaption>
+  return <div className="mod-chart">
+    <div className="mod-legend">
+      {plot.series.map((s,j)=><div key={j}>
+        <span>{k>1 && <i style={{background:modColor(j)}}/>}{s.name}</span>
+        <b>{format.format(s.values[active])}{plot.unit && <small>{plot.unit}</small>}</b>
+      </div>)}
+      <em>{plot.labels[active]}</em>
+    </div>
     <div className="mod-chart-grid">
-      <div className="mod-axis">{ticks.map((v,i)=><span key={i}>{axis.format(v)}</span>)}</div>
-      <div className="mod-canvas" role="slider" tabIndex={0} aria-label={plot.title} aria-valuemin={1}
+      <div className="mod-axis">{ticks.map(v=><span key={v} style={{top:y(v)+'%'}}>{tick(v)}</span>)}
+        {/* Holds the column as wide as its widest number. */}
+        {ticks.map(v=><b key={v}>{tick(v)}</b>)}</div>
+      <div className="mod-canvas" ref={canvas} role="slider" tabIndex={0} aria-label={plot.title} aria-valuemin={1}
         aria-valuemax={n} aria-valuenow={active+1} aria-valuetext={description}
         onKeyDown={e=>{
           const to = {ArrowLeft:active-1,ArrowDown:active-1,ArrowRight:active+1,ArrowUp:active+1,Home:0,End:n-1}[e.key];
@@ -39,30 +89,28 @@ export function ModChart({plot,dashboard=false}: {plot:Plot;dashboard?:boolean})
           const r=e.currentTarget.getBoundingClientRect();
           if (r.width) setCursor(Math.max(0,Math.min(n-1,Math.floor((e.clientX-r.left)*n/r.width))));
         }}>
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
-          {dashboard && <defs><linearGradient id={gradient} x2="0" y2="1">
-            <stop stopColor={palette[0]} stopOpacity=".34"/><stop offset="1" stopColor={palette[0]} stopOpacity=".01"/>
-          </linearGradient></defs>}
-          {ticks.map((v,i)=><line key={i} x1="0" x2="100" y1={y(v)} y2={y(v)} stroke="currentColor" opacity=".14" vectorEffect="non-scaling-stroke"/>)}
-          {zero && <line x1="0" x2="100" y1={y(0)} y2={y(0)} stroke="currentColor" opacity=".3" vectorEffect="non-scaling-stroke"/>}
+        {ticks.map(v=><hr key={v} className={v===0 && min<0?'zero':undefined} style={{top:y(v)+'%'}}/>)}
+        {!bars && cursor!=null && <hr className="cursor" style={{left:x(active)+'%'}}/>}
+        {bars && plot.series.map((s,j)=>s.values.map((v,i)=>
+          <u key={j+'-'+i} className={v<0?'down':undefined} style={{
+            background:modColor(j), opacity:cursor!=null && i!==active ? .35 : 1, width:bar,
+            left:`calc(${x(i)}% + (${bar} + 2px) * ${j-(k-1)/2})`,
+            top:Math.min(y(v),zero)+'%', height:Math.abs(y(v)-zero)+'%'}}/>))}
+        {(plot.kind==='line'||plot.kind==='area') && <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
           {plot.series.map((s,j)=>{
-            const points = s.values.map((v,i)=>x(i)+','+y(v)).join(' ');
-            return <g key={j} fill={palette[j]}>
-              {plot.kind==='area' && <polygon points={x(0)+','+y(0)+' '+points+' '+x(n-1)+','+y(0)} fill={dashboard && plot.series.length===1 ? "url(#"+gradient+")" : palette[j]} opacity={dashboard && plot.series.length===1 ? 1 : .14}/>}
-              {(plot.kind==='line'||plot.kind==='area') && <polyline points={points} fill="none" stroke={palette[j]} strokeWidth={dashboard?2.6:2} vectorEffect="non-scaling-stroke"/>}
-              {plot.kind==='bar' && s.values.map((v,i)=><rect key={i} x={x(i)-39/n+j*width} y={Math.min(y(v),y(0))}
-                width={width*.93} height={Math.abs(y(v)-y(0))} opacity={active===i?1:.72}/>)}
+            const line = smoothPath(s.values.map((v,i)=>[x(i),y(v)]));
+            return <g key={j} style={{color:modColor(j)}}>
+              {plot.kind==='area' && <path d={`${line} L${x(n-1)} ${zero} L${x(0)} ${zero} Z`} fill="currentColor" opacity={k===1?.16:.09}/>}
+              <path d={line} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>
             </g>;
           })}
-          <line x1={x(active)} x2={x(active)} y1="0" y2="100" stroke="currentColor" opacity=".26" vectorEffect="non-scaling-stroke"/>
-        </svg>
-        {plot.kind!=='bar' && plot.series.map((s,j)=>
-          s.values.map((v,i)=> (plot.kind==='point'||i===active) &&
-            <i key={j+'-'+i} style={{left:x(i)+'%',top:y(v)+'%',background:palette[j]}}/>))}
+        </svg>}
+        {!bars && plot.series.map((s,j)=>s.values.map((v,i)=>(plot.kind==='point'||i===active) &&
+          <i key={j+'-'+i} style={{left:x(i)+'%',top:y(v)+'%',background:modColor(j),
+            opacity:plot.kind==='point' && cursor!=null && i!==active ? .35 : 1}}/>))}
       </div>
-      <div className="mod-axis-x"><span>{plot.labels[0]}</span>{n>1 && <span>{plot.labels[n-1]}</span>}</div>
+      <div className="mod-axis-x">{plot.labels.map((l,i)=>i%step===(n-1)%step
+        && <span key={i} style={{left:x(i)+'%',maxWidth:Math.max(40,width*step/n-6)}}>{l}</span>)}</div>
     </div>
-    <div className="mod-legend">{plot.series.map((s,j)=><span key={j}><i style={{background:palette[j]}}/>
-      {s.name} <b>{format.format(s.values[active])} {plot.unit}</b></span>)}</div>
-  </figure>;
+  </div>;
 }
