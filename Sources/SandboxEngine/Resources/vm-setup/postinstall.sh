@@ -67,7 +67,33 @@ case "$ALPINE_REPO_BASE" in
 esac
 
 log() { printf '[browser-postinstall] %s\n' "$*"; }
-fail() { printf 'SANDBOX_POSTINSTALL_FAILED: %s\n' "$*"; exit 1; }
+fail() { trap - EXIT; printf 'SANDBOX_POSTINSTALL_FAILED: %s\n' "$*"; exit 1; }
+# `set -e` ends the script at any failing command. Without a marker the
+# host would wait out its whole timeout on a dead script.
+trap 'rc=$?; [ "$rc" -eq 0 ] || printf "SANDBOX_POSTINSTALL_FAILED: stopped unexpectedly (exit %s)\n" "$rc"' EXIT
+
+# The initramfs asks for a DHCP lease once, at early boot, and the
+# self-contained provisioner never asks again (the Alpine netboot did):
+# without that lease there is no address, no route and no resolv.conf.
+ensure_network() {
+    nic=""
+    for d in /sys/class/net/e*; do
+        [ -e "$d" ] && { nic="${d##*/}"; break; }
+    done
+    [ -n "$nic" ] || fail "no network interface in the postinstall VM"
+    for i in 1 2 3; do
+        ip -4 addr show dev "$nic" | grep -q 'inet ' && break
+        log "no network lease on $nic, asking again ($i/3)"
+        ip link set dev "$nic" up || true
+        udhcpc -i "$nic" -q -n -t 5 -T 2 || true
+    done
+    ip -4 addr show dev "$nic" | grep -q 'inet ' \
+        || fail "no network lease in the postinstall VM; check VPN/firewall settings and retry"
+    # Public DNS as a fallback, as in setup.sh.
+    if ! grep -q '1\.1\.1\.1' /etc/resolv.conf 2>/dev/null; then
+        printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\n' >> /etc/resolv.conf
+    fi
+}
 
 # e2fsprogs for the final integrity check below — the published
 # provisioner initramfs ships it, the netboot fallback doesn't.
@@ -166,7 +192,10 @@ fi
 # vmnet gateway) and restore the static file afterwards, so no build-time
 # network detail leaks into the image.
 cp /mnt/etc/resolv.conf /tmp/resolv.conf.image 2>/dev/null || true
-cp /etc/resolv.conf /mnt/etc/resolv.conf
+if [ "$STEP_COUNT" -gt 0 ]; then
+    ensure_network
+    cp /etc/resolv.conf /mnt/etc/resolv.conf
+fi
 
 # Route the chroot's apt through the proxy for the duration of the
 # steps (the env vars exported above cover wget/curl; apt gets an
