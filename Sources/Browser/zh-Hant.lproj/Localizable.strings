@@ -45,6 +45,7 @@
 "Try Again" = "重試";
 "Not enough disk space (%llu MB available). Free up space and try again." = "磁碟空間不足（可用 %llu MB）。請釋放空間後重試。";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "無法設定網路。網路變更時 Bromure 會自動重試，你也可以按一下「重試」。";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "此設定檔的瀏覽資料已加密，但其金鑰不在這台 Mac 的鑰匙圈中。請還原金鑰，或刪除該設定檔的瀏覽資料以重新開始。";
 
 /* ProfileSettingsView — Categories */
 "General" = "一般";

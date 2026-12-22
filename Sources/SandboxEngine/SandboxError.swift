@@ -20,6 +20,7 @@ public enum SandboxError: LocalizedError {
     case networkFilterFailed
     case diskFull(availableMB: UInt64, path: String)
     case macPoolExhausted
+    case profileKeyMissing
 
     public var errorDescription: String? {
         switch self {
@@ -45,6 +46,8 @@ public enum SandboxError: LocalizedError {
                 comment: "Host disk is nearly full"), path, availableMB)
         case .macPoolExhausted:
             return "Too many browser sessions. Close some windows and try again."
+        case .profileKeyMissing:
+            return "This profile's browsing data is encrypted, and its key isn't in this Mac's Keychain. Restore the key, or delete the profile's browsing data to start over."
         }
     }
 }

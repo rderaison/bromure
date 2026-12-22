@@ -163,21 +163,18 @@ struct ProfileLaunchesTests {
 struct ProfileDiskUnmountTests {
     @Test("The echoed command can't be taken for its own completion")
     func markerNotInCommand() throws {
-        for encrypted in [false, true] {
-            let command = ProfileDisk.unmountCommand(profileID: UUID(), encrypted: encrypted)
-            #expect(!command.contains(ProfileDisk.unmountedMarker))
-            #expect(command.contains("cryptsetup") == encrypted)
-            // The shell prints the marker even though nothing is mounted here.
-            let shell = Process()
-            shell.executableURL = URL(fileURLWithPath: "/bin/sh")
-            shell.arguments = ["-c", "sync() { :; }; umount() { false; }; " + command]
-            let output = Pipe()
-            shell.standardOutput = output
-            try shell.run()
-            shell.waitUntilExit()
-            #expect(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                == ProfileDisk.unmountedMarker + "\n")
-        }
+        let command = ProfileDisk.unmountCommand(profileID: UUID())
+        #expect(!command.contains(ProfileDisk.unmountedMarker))
+        // The shell prints the marker even though nothing is mounted here.
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "sync() { :; }; umount() { false; }; " + command]
+        let output = Pipe()
+        shell.standardOutput = output
+        try shell.run()
+        shell.waitUntilExit()
+        #expect(String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            == ProfileDisk.unmountedMarker + "\n")
     }
 }
 

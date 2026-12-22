@@ -212,6 +212,14 @@ final class AppState: @unchecked Sendable {
         profileVersion &+= 1
     }
 
+    /// Delete a profile the caller checked is neither managed nor in use.
+    func deleteProfile(id: UUID) {
+        profileManager.deleteProfile(id: id)
+        if selectedProfileID == id { selectedProfileID = profileManager.allProfiles.first?.id }
+        if launchProfileID == id { launchProfileID = nil }  // back to the last-used profile
+        profileVersion &+= 1
+    }
+
     /// Remove a single enrollment. Other enrollments are untouched.
     func unenrollManagedProfile(installId: String) {
         ManagedProfileSync.shared.unenroll(installId: installId)
@@ -616,6 +624,11 @@ final class AppState: @unchecked Sendable {
                         comment: "Error shown when the host disk is nearly full"
                     ),
                     mb
+                )
+            case .profileKeyMissing:
+                return NSLocalizedString(
+                    "This profile\u{2019}s browsing data is encrypted, and its key isn\u{2019}t in this Mac\u{2019}s Keychain. Restore the key, or delete the profile\u{2019}s browsing data to start over.",
+                    comment: "Error shown when an encrypted profile can't be unlocked"
                 )
             case .networkFilterFailed:
                 return NSLocalizedString(

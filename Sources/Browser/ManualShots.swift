@@ -152,7 +152,7 @@ enum ManualShots {
                 draft.settings.userExtensions = [CuratedExtensions.all[0]]
             }
             let view = ProfileSettingsView(draft: draft, profileDiskExists: false,
-                                           onSave: { _ in }, onCancel: {}, initialCategory: category)
+                                           onSave: { _ in true }, onCancel: {}, initialCategory: category)
             let title = String(format: NSLocalizedString("Profile Settings \u{2014} %@", comment: ""), "Work")
             return window(hosting(view), title: title,
                           style: [.titled, .closable, .resizable], size: NSSize(width: 680, height: 560))

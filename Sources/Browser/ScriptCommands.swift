@@ -10,6 +10,15 @@ private func onMain<T>(_ body: @MainActor () -> T) -> T {
     MainActor.assumeIsolated { body() }
 }
 
+private extension NSScriptCommand {
+    /// Report an error to the script.
+    func fail(_ message: String) -> Any? {
+        scriptErrorNumber = errOSAScriptError
+        scriptErrorString = message
+        return nil
+    }
+}
+
 /// Find a profile by name (case-insensitive) or UUID string.
 private func findProfile(_ nameOrID: String) -> Profile? {
     onMain {
@@ -89,14 +98,17 @@ private func readSetting(_ s: ProfileSettings, key: String) -> String? {
     }
 }
 
+private enum SettingWrite { case written, unknownKey, invalidValue }
+
 /// Write a value to ProfileSettings by key name.
-@discardableResult
-private func writeSetting(_ s: inout ProfileSettings, key: String, value: String) -> Bool {
+private func writeSetting(_ s: inout ProfileSettings, key: String, value: String) -> SettingWrite {
     let b = (value == "true" || value == "1" || value == "yes")
     switch key {
     case "homePage":        s.homePage = value
     case "userAgent":       s.userAgent = value
-    case "browser":         s.browser = BrowserChoice(rawValue: value) ?? s.browser
+    case "browser":
+        guard let browser = BrowserChoice(rawValue: value) else { return .invalidValue }
+        s.browser = browser
     case "chromeEnrollmentToken": s.chromeEnrollmentToken = value
     case "persistent":      s.persistent = b
     case "encryptOnDisk":   s.encryptOnDisk = b
@@ -107,7 +119,9 @@ private func writeSetting(_ s: inout ProfileSettings, key: String, value: String
     case "hardwareVideoDecode": s.hardwareVideoDecode = b
     case "smoothScrolling": s.enableSmoothScrolling = b
     case "audio":           s.enableAudio = b
-    case "audioVolume":     s.audioVolume = Int(value) ?? s.audioVolume
+    case "audioVolume":
+        guard let number = Int(value) else { return .invalidValue }
+        s.audioVolume = number
     case "webcam":          s.enableWebcam = b
     case "microphone":      s.enableMicrophone = b
     case "canUpload":       s.canUpload = b
@@ -126,17 +140,23 @@ private func writeSetting(_ s: inout ProfileSettings, key: String, value: String
     case "restrictPorts":   s.restrictPorts = b
     case "allowedPorts":    s.allowedPorts = value
     case "proxyHost":       s.proxyHost = value
-    case "proxyPort":       s.proxyPort = Int(value) ?? s.proxyPort
+    case "proxyPort":
+        guard let number = Int(value) else { return .invalidValue }
+        s.proxyPort = number
     case "proxyUsername":   s.proxyUsername = value
     case "proxyPassword":   s.proxyPassword = value
     case "ikev2Server":         s.ikev2Server = value
     case "ikev2RemoteID":       s.ikev2RemoteID = value
-    case "ikev2AuthMethod":     s.ikev2AuthMethod = IKEv2AuthMethod(rawValue: value) ?? .eap
+    case "ikev2AuthMethod":
+        guard let method = IKEv2AuthMethod(rawValue: value) else { return .invalidValue }
+        s.ikev2AuthMethod = method
     case "ikev2Username":       s.ikev2Username = value
     case "ikev2UseDNS":         s.ikev2UseDNS = b
     case "ikev2AutoConnect":    s.ikev2AutoConnect = b
     case "ikev2ProxyHost":      s.ikev2ProxyHost = value
-    case "ikev2ProxyPort":      s.ikev2ProxyPort = Int(value) ?? s.ikev2ProxyPort
+    case "ikev2ProxyPort":
+        guard let number = Int(value) else { return .invalidValue }
+        s.ikev2ProxyPort = number
     case "ikev2ProxyUsername":  s.ikev2ProxyUsername = value
     case "ikev2ProxyPassword":  s.ikev2ProxyPassword = value
     case "wireGuardConfig":      s.wireGuardConfig = value
@@ -145,9 +165,12 @@ private func writeSetting(_ s: inout ProfileSettings, key: String, value: String
     case "openvpnUsername":      s.openVPNUsername = value
     case "openvpnAutoConnect":   s.openVPNAutoConnect = b
     case "vpnMode":
-        if let mode = VPNMode(rawValue: value) { s.vpnMode = mode }
+        guard let mode = VPNMode(rawValue: value) else { return .invalidValue }
+        s.vpnMode = mode
     case "allowAutomation": s.allowAutomation = b
-    case "traceLevel":      s.traceLevel = TraceLevel(rawValue: Int(value) ?? 0) ?? .disabled
+    case "traceLevel":
+        guard let level = Int(value).flatMap(TraceLevel.init(rawValue:)) else { return .invalidValue }
+        s.traceLevel = level
     case "traceAutoStart":  s.traceAutoStart = b
     case "matchKeyboardLayout": s.matchKeyboardLayout = b
     case "networkInterface": s.networkInterface = value
@@ -155,9 +178,9 @@ private func writeSetting(_ s: inout ProfileSettings, key: String, value: String
     case "webcamDeviceID":  s.webcamDeviceID = value.isEmpty ? nil : value
     case "microphoneDeviceID": s.microphoneDeviceID = value.isEmpty ? nil : value
     case "speakerDeviceID": s.speakerDeviceID = value.isEmpty ? nil : value
-    default:                return false
+    default:                return .unknownKey
     }
-    return true
+    return .written
 }
 
 // MARK: - Profile Management Commands
@@ -185,6 +208,7 @@ final class CreateProfileCommand: NSScriptCommand {
             let profile = delegate.state.profileManager.createProfile(
                 name: name, comments: comments, color: color, settings: settings
             )
+            delegate.state.profileVersion &+= 1
             return profile.id.uuidString as Any
         }
     }
@@ -197,11 +221,15 @@ final class DeleteProfileCommand: NSScriptCommand {
             guard let delegate = NSApp.delegate as? GUIAppDelegate else { return nil }
             let nameOrID = directParameter as? String ?? ""
             guard let profile = findProfile(nameOrID) else {
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Profile not found: \(nameOrID)"
-                return nil
+                return fail("Profile not found: \(nameOrID)")
             }
-            delegate.state.profileManager.deleteProfile(id: profile.id)
+            guard !delegate.state.profileManager.isManaged(profile.id) else {
+                return fail("Managed profile: \(profile.name)")
+            }
+            guard !delegate.hasProfileResourcesInUse(profile.id) else {
+                return fail("Close the windows of \(profile.name) first")
+            }
+            delegate.state.deleteProfile(id: profile.id)
             return nil
         }
     }
@@ -237,9 +265,7 @@ final class GetProfileSettingCommand: NSScriptCommand {
         let nameOrID = directParameter as? String ?? ""
         let key = evaluatedArguments?["key"] as? String ?? ""
         guard let profile = findProfile(nameOrID) else {
-            scriptErrorNumber = errOSAScriptError
-            scriptErrorString = "Profile not found: \(nameOrID)"
-            return nil
+            return fail("Profile not found: \(nameOrID)")
         }
         switch key {
         case "name": return profile.name
@@ -248,9 +274,7 @@ final class GetProfileSettingCommand: NSScriptCommand {
         default: break
         }
         guard let value = readSetting(profile.settings, key: key) else {
-            scriptErrorNumber = errOSAScriptError
-            scriptErrorString = "Unknown setting key: \(key)"
-            return nil
+            return fail("Unknown setting key: \(key)")
         }
         return value
     }
@@ -265,17 +289,23 @@ final class SetProfileSettingCommand: NSScriptCommand {
             let key = evaluatedArguments?["key"] as? String ?? ""
             let value = evaluatedArguments?["toValue"] as? String ?? ""
             guard var profile = findProfile(nameOrID) else {
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Profile not found: \(nameOrID)"
-                return nil
+                return fail("Profile not found: \(nameOrID)")
             }
+            guard !delegate.state.profileManager.isManaged(profile.id) else {
+                return fail("Managed profile: \(profile.name)")
+            }
+            defer { delegate.state.profileVersion &+= 1 }
             switch key {
             case "name":
                 profile.name = value
                 delegate.state.profileManager.updateProfile(profile)
                 return nil
             case "color":
-                profile.color = (value == "none" || value.isEmpty) ? nil : ProfileColor(rawValue: value)
+                let color = ProfileColor(rawValue: value)
+                guard color != nil || value == "none" || value.isEmpty else {
+                    return fail("Invalid value for color: \(value)")
+                }
+                profile.color = color
                 delegate.state.profileManager.updateProfile(profile)
                 return nil
             case "comments":
@@ -307,10 +337,16 @@ final class SetProfileSettingCommand: NSScriptCommand {
                 return nil
             default: break
             }
-            guard writeSetting(&profile.settings, key: key, value: value) else {
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Unknown setting key: \(key)"
-                return nil
+            let wasEncrypted = profile.settings.encryptOnDisk
+            switch writeSetting(&profile.settings, key: key, value: value) {
+            case .written: break
+            case .unknownKey: return fail("Unknown setting key: \(key)")
+            case .invalidValue: return fail("Invalid value for \(key): \(value)")
+            }
+            // Settings asks before it deletes the data for this; a script can't.
+            if profile.settings.encryptOnDisk != wasEncrypted,
+               ProfileDisk.diskExists(at: delegate.state.profileManager.profileDiskURL(for: profile.id)) {
+                return fail("Delete the browsing data of \(profile.name) before changing its encryption")
             }
             delegate.state.profileManager.updateProfile(profile)
             return nil
@@ -345,9 +381,7 @@ final class GetAppSettingCommand: NSScriptCommand {
         case "phishingAnalysis.serverURL": return d.string(forKey: key) ?? PhishingAnalysisBridge.defaultServerBaseURL.absoluteString
         case AppState.launchProfileKey: return d.string(forKey: key) ?? ""
         default:
-            scriptErrorNumber = errOSAScriptError
-            scriptErrorString = "Unknown app setting: \(key)"
-            return nil
+            return fail("Unknown app setting: \(key)")
         }
     }
 }
@@ -387,14 +421,10 @@ final class SetAppSettingCommand: NSScriptCommand {
                             .first(where: { $0.id.uuidString == value || $0.name == value }) {
                     d.set(profile.id.uuidString, forKey: key)
                 } else {
-                    scriptErrorNumber = errOSAScriptError
-                    scriptErrorString = "Profile not found: \(value)"
-                    return nil
+                    return fail("Profile not found: \(value)")
                 }
             default:
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Unknown app setting: \(key)"
-                return nil
+                return fail("Unknown app setting: \(key)")
             }
 
             // Only restart the pool for settings that affect VM hardware config.
@@ -446,9 +476,7 @@ final class ToggleWarpCommand: NSScriptCommand {
             guard let delegate = NSApp.delegate as? GUIAppDelegate else { return nil }
             let sessionID = directParameter as? String ?? ""
             guard let session = delegate.sessions.first(where: { $0.id.uuidString == sessionID }) else {
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Session not found: \(sessionID)"
-                return nil
+                return fail("Session not found: \(sessionID)")
             }
             session.toggleWarp()
             return nil
@@ -465,9 +493,7 @@ final class OpenProfileSettingsCommand: NSScriptCommand {
             guard let delegate = NSApp.delegate as? GUIAppDelegate else { return nil }
             let nameOrID = directParameter as? String ?? ""
             guard let profile = findProfile(nameOrID) else {
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Profile not found: \(nameOrID)"
-                return nil
+                return fail("Profile not found: \(nameOrID)")
             }
             let category = evaluatedArguments?["category"] as? String
             delegate.state.onOpenProfileSettings?(profile.id, category)
@@ -485,9 +511,7 @@ final class ToggleTraceCommand: NSScriptCommand {
             guard let delegate = NSApp.delegate as? GUIAppDelegate else { return nil }
             let sessionID = directParameter as? String ?? ""
             guard let session = delegate.sessions.first(where: { $0.id.uuidString == sessionID }) else {
-                scriptErrorNumber = errOSAScriptError
-                scriptErrorString = "Session not found: \(sessionID)"
-                return nil
+                return fail("Session not found: \(sessionID)")
             }
             session.toggleTraceRecording()
             return nil

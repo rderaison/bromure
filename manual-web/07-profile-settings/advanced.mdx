@@ -50,8 +50,9 @@ The two detailed levels capture sensitive data in clear text, and the category s
 
 Encryption protects a persistent profile's disk: bookmarks, history, cookies and passwords are unreadable without the key, which Bromure Web Browser generates and keeps in your macOS Keychain. If the key is lost, the data can't be recovered.
 
-- With **Retain Browsing Data** off ([General](general.mdx)), the category shows **Encryption** with "Turn on “Retain Browsing Data” in General to access disk encryption options." Turning **Retain Browsing Data** off also turns encryption off.
-- A profile's disk is either encrypted or not from the moment it's created. If the profile already has saved data, turning encryption on or off asks **Enable encryption?** or **Disable encryption?** — "Changing the encryption setting will delete all existing browsing data for this profile. This cannot be undone." **Delete data and continue** deletes the data immediately (clicking **Cancel** in the settings window afterwards doesn't bring it back); **Cancel** keeps everything as it was.
+- With **Retain Browsing Data** off ([General](general.mdx)), the category shows **Encryption** with "Turn on “Retain Browsing Data” in General to access disk encryption options." Turning **Retain Browsing Data** off and on again keeps the encryption choice.
+- A profile's disk is either encrypted or not from the moment it's created. If the profile already has saved data, turning encryption on or off asks **Enable encryption?** or **Disable encryption?** — "Changing the encryption setting will delete all existing browsing data for this profile. This cannot be undone." After **Delete data and continue**, the data is deleted when you click **Save**; clicking **Cancel** in the settings window keeps everything as it was. The setting can't be changed while the profile has a window open.
+- If the key of an encrypted profile is missing from your Keychain, the profile doesn't open. Restore the key, or use **Delete Browsing Data…** to start over.
 
 Turn encryption on when you create a persistent profile, before its first session, to avoid losing data later.
 

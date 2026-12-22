@@ -73,12 +73,7 @@ final class ProfileEditorController {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         // Recheck ownership after the confirmation's nested run loop.
         guard profiles.allSatisfy({ !state.profileManager.isManaged($0.id) && !delegate.hasProfileResourcesInUse($0.id) }) else { return }
-        for profile in profiles { state.profileManager.deleteProfile(id: profile.id) }
-        if let selected = state.selectedProfileID, ids.contains(selected) {
-            state.selectedProfileID = state.profileManager.allProfiles.first?.id
-        }
-        if let launch = state.launchProfileID, ids.contains(launch) { state.launchProfileID = nil }
-        state.profileVersion += 1
+        for profile in profiles { state.deleteProfile(id: profile.id) }
     }
 
     // MARK: - New profile
@@ -168,21 +163,20 @@ final class ProfileEditorController {
         default: initialCat = .general
         }
 
-        let hasActiveSession = delegate.sessions.contains { $0.profile?.id == profile.id }
+        let diskURL = state.profileManager.profileDiskURL(for: profile.id)
         let isManaged = state.profileManager.isManaged(profile.id)
         let settingsView = ProfileSettingsView(
             draft: profile,
-            profileDiskExists: ProfileDisk.diskExists(
-                at: state.profileManager.profileDiskURL(for: profile.id)
-            ),
-            hasActiveSession: hasActiveSession,
+            profileDiskExists: ProfileDisk.diskExists(at: diskURL),
+            hasActiveSession: delegate.hasProfileResourcesInUse(profile.id),
             isReadOnly: isManaged,
-            onDeleteProfileDisk: { [state] in
-                let diskURL = state.profileManager.profileDiskURL(for: profile.id)
-                try? FileManager.default.removeItem(at: diskURL)
-            },
+            onDeleteProfileDisk: { [weak self] in self?.deleteBrowsingData(of: profile) ?? false },
             onSave: { [weak self] updated in
-                guard let self else { return }
+                guard let self else { return false }
+                // The disk is encrypted (or not) when it is first used, so
+                // changing that starts over with a new one.
+                if updated.settings.encryptOnDisk != originalProfile.settings.encryptOnDisk,
+                   ProfileDisk.diskExists(at: diskURL), !self.deleteBrowsingData(of: profile) { return false }
                 let hasChanges = updated.settings != originalProfile.settings
                 self.state.profileManager.updateProfile(updated)
                 self.state.profileVersion += 1
@@ -190,6 +184,7 @@ final class ProfileEditorController {
                 if hasChanges {
                     self.offerSessionRestart(for: updated)
                 }
+                return true
             },
             onCancel: { [weak self] in
                 self?.closeSettingsPanel()
@@ -232,6 +227,21 @@ final class ProfileEditorController {
 
         window.makeKeyAndOrderFront(nil)
         settingsPanel = window
+    }
+
+    /// Delete a profile's disk, unless a window is using it (one may have
+    /// opened since the settings did). False, and says why, when it is.
+    private func deleteBrowsingData(of profile: Profile) -> Bool {
+        guard !delegate.hasProfileResourcesInUse(profile.id) else {
+            let alert = NSAlert()
+            alert.messageText = String(format: NSLocalizedString("\u{201C}%@\u{201D} is open", comment: "Delete-profile refusal title"), profile.name)
+            alert.informativeText = NSLocalizedString("Close the session before deleting browsing data", comment: "")
+            alert.addButton(withTitle: NSLocalizedString("OK", comment: ""))
+            alert.runModal()
+            return false
+        }
+        ProfileDisk.deleteDisk(profileID: profile.id, at: state.profileManager.profileDiskURL(for: profile.id))
+        return true
     }
 
     private func closeSettingsPanel() {
@@ -292,14 +302,7 @@ final class ProfileEditorController {
         guard alert.runModal() == .alertFirstButtonReturn else { return }
 
         guard !state.profileManager.isManaged(id), !delegate.hasProfileResourcesInUse(id) else { return }
-        state.profileManager.deleteProfile(id: id)
-        if state.selectedProfileID == id {
-            state.selectedProfileID = state.profileManager.allProfiles.first?.id
-        }
-        if state.launchProfileID == id {
-            state.launchProfileID = nil  // back to the last-used profile
-        }
-        state.profileVersion += 1
+        state.deleteProfile(id: id)
     }
 }
 

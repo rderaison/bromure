@@ -1873,24 +1873,19 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         var isNew = false
     }
 
-    /// Find or create the disk a persistent profile keeps its data on.
-    @MainActor private func diskAccess(for profile: Profile) -> ProfileDiskAccess {
+    /// Find or create the disk a persistent profile keeps its data on. Throws
+    /// rather than open the profile without it: what the user does there would
+    /// be gone at close.
+    @MainActor private func diskAccess(for profile: Profile) throws -> ProfileDiskAccess {
         var access = ProfileDiskAccess()
         guard profile.isPersistent else { return access }
         let diskURL = state.profileManager.profileDiskURL(for: profile.id)
         if !ProfileDisk.diskExists(at: diskURL) {
             access.isNew = true
-            do {
-                try ProfileDisk.createDisk(profileID: profile.id, at: diskURL)
-                print("[Profile] Created persistent disk for '\(profile.name)' at \(diskURL.path)")
-            } catch {
-                print("[Profile] Failed to create persistent disk: \(error)")
-            }
+            try ProfileDisk.createDisk(profileID: profile.id, at: diskURL)
         }
-        if ProfileDisk.diskExists(at: diskURL) {
-            access.imageDir = state.profileManager.profileImageDir(for: profile.id)
-            if profile.isEncrypted { access.key = try? ProfileDisk.keyForProfile(id: profile.id) }
-        }
+        access.imageDir = state.profileManager.profileImageDir(for: profile.id)
+        access.key = try ProfileDisk.unlockKey(profileID: profile.id, at: diskURL, encrypted: profile.isEncrypted)
         return access
     }
 
@@ -1949,7 +1944,12 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         guard launches.begin(profile.id, exclusive: takesOneVM(profile, config), link: initialURL) else { return }
         let vtKey = profile.settings.virusTotalEnabled ? profile.settings.virusTotalAPIKey : nil
 
-        let disk = diskAccess(for: profile)
+        let disk: ProfileDiskAccess
+        do { disk = try diskAccess(for: profile) } catch {
+            _ = launches.end(profile.id)
+            showSessionError(error, launch: launch) {}
+            return
+        }
 
         // Ask whether to restore previous tabs for persistent profiles with existing data.
         // Prior remembered decision (via "Remember my decision" checkbox) skips the prompt.
@@ -2423,7 +2423,13 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
         guard launches.begin(profile.id, exclusive: oneVM, link: nil) else { return nil }
         var error: Error?
-        guard let warm = await claimVM(config: config, profile: profile, disk: diskAccess(for: profile),
+        let disk: ProfileDiskAccess
+        do { disk = try diskAccess(for: profile) } catch {
+            _ = launches.end(profile.id)
+            print("[Automation] No disk for '\(profile.name)': \(error)")
+            return nil
+        }
+        guard let warm = await claimVM(config: config, profile: profile, disk: disk,
                                        restoreSession: restore, error: &error) else {
             _ = launches.end(profile.id)
             print("[Automation] Failed to claim VM: \(error.map { "\($0)" } ?? "no VM")")
@@ -5285,7 +5291,7 @@ final class BrowserSession {
     /// destroy its disk clone.
     @MainActor private func releaseVM() async {
         if let warm = warmVM, let profile, profile.isPersistent, warm.vm.state == .running,
-           serialWrite(ProfileDisk.unmountCommand(profileID: profile.id, encrypted: profile.isEncrypted)) {
+           serialWrite(ProfileDisk.unmountCommand(profileID: profile.id)) {
             _ = await warm.serialWaiter.probe(for: ProfileDisk.unmountedMarker, timeout: 5)
         }
         // Disconnect the delegate so VZ doesn't call back into us

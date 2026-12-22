@@ -45,6 +45,7 @@
 "Try Again" = "Try Again";
 "Not enough disk space (%llu MB available). Free up space and try again." = "Not enough disk space (%llu MB available). Free up space and try again.";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again.";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over.";
 
 /* ProfileSettingsView — Categories */
 "General" = "General";

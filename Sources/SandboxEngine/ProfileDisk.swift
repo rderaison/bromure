@@ -61,18 +61,47 @@ public final class ProfileDisk {
         FileManager.default.fileExists(atPath: url.path)
     }
 
+    // MARK: - Encryption
+
+    public enum Format: Equatable { case blank, plain, luks }
+
+    /// What a disk image holds. The profile's setting can't tell: it may have
+    /// changed since the guest formatted the disk.
+    public static func format(at url: URL) throws -> Format {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        // Both a LUKS header and an ext4 superblock are well within this.
+        let start = try handle.read(upToCount: 64 * 1024) ?? Data()
+        if start.starts(with: Data("LUKS".utf8) + [0xBA, 0xBE]) { return .luks }
+        return start.allSatisfy { $0 == 0 } ? .blank : .plain
+    }
+
+    /// The key to hand the guest for a profile's existing disk, nil for none.
+    /// The guest formats a disk it gets a key for and that has no LUKS header,
+    /// so a plain disk never gets one; and without its key an encrypted disk
+    /// can't be mounted, which would leave the data on the disposable disk.
+    public static func unlockKey(profileID: UUID, at url: URL, encrypted: Bool) throws -> String? {
+        switch try format(at: url) {
+        case .plain: return nil
+        case .blank: return encrypted ? try keyForProfile(id: profileID) : nil
+        case .luks:
+            guard let key = readKey(for: profileID) else { throw SandboxError.profileKeyMissing }
+            return key
+        }
+    }
+
     // MARK: - Unmount
 
-    /// Printed on the guest's console when ``unmountCommand(profileID:encrypted:)`` is done.
+    /// Printed on the guest's console when ``unmountCommand(profileID:)`` is done.
     public static let unmountedMarker = "BROMURE_UNMOUNTED"
 
     /// Root shell command that flushes a profile's disk and lets go of it.
     /// The marker is written in two halves: the console echoes the command
     /// itself, which must not pass for its result.
-    public static func unmountCommand(profileID: UUID, encrypted: Bool) -> String {
-        var command = "sync; umount /home/chrome/.\(profileID.uuidString) 2>/dev/null"
-        if encrypted { command += " && cryptsetup close profile_data 2>/dev/null" }
-        return command + "; printf '%s%s\\n' BROMURE_ UNMOUNTED"
+    public static func unmountCommand(profileID: UUID) -> String {
+        "sync; umount /home/chrome/.\(profileID.uuidString) 2>/dev/null"
+            + " && cryptsetup close profile_data 2>/dev/null"
+            + "; printf '%s%s\\n' BROMURE_ UNMOUNTED"
     }
 
     // MARK: - Keychain

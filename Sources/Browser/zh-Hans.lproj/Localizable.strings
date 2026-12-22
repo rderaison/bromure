@@ -45,6 +45,7 @@
 "Try Again" = "\U91cd\U8bd5";
 "Not enough disk space (%llu MB available). Free up space and try again." = "\U78c1\U76d8\U7a7a\U95f4\U4e0d\U8db3\Uff08\U53ef\U7528 %llu MB\Uff09\U3002\U8bf7\U91ca\U653e\U7a7a\U95f4\U540e\U91cd\U8bd5\U3002";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "无法设置网络。网络变化时 Bromure 会自动重试，你也可以点按“重试”。";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "此配置文件的浏览数据已加密，但其密钥不在这台 Mac 的钥匙串中。请恢复密钥，或删除该配置文件的浏览数据以重新开始。";
 
 /* ProfileSettingsView — Categories */
 "General" = "\U901a\U7528";

@@ -45,6 +45,7 @@
 "Try Again" = "Tentar Novamente";
 "Not enough disk space (%llu MB available). Free up space and try again." = "Espa\U00E7o em disco insuficiente (%llu MB dispon\U00EDveis). Libere espa\U00E7o e tente novamente.";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "Não foi possível configurar a rede. O Bromure tenta de novo quando sua rede muda, ou clique em Tentar novamente.";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "Os dados de navegação deste perfil estão criptografados e a chave não está nas Chaves deste Mac. Restaure a chave ou apague os dados de navegação do perfil para começar do zero.";
 
 /* ProfileSettingsView — Categories */
 "General" = "Geral";

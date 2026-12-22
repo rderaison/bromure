@@ -155,7 +155,8 @@ public final class ProfileManager {
         // Remove metadata
         let metaDir = metadataDir(for: id)
         try? FileManager.default.removeItem(at: metaDir)
-        // Remove local disk image
+        ProfileDisk.deleteDisk(profileID: id, at: profileDiskURL(for: id))
+        VPNKeychain.deleteAll(profileID: id)
         let diskDir = localProfileDir(for: id)
         try? FileManager.default.removeItem(at: diskDir)
         ProfilePrefs.clear(for: id)
