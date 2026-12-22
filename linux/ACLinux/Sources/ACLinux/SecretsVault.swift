@@ -214,8 +214,10 @@ public enum SecretsVault {
             }
             var key = try fileFallbackKey(directory: dir)
             defer { wipe(&key) }
+            let why = env["BROMURE_VAULT_KEY_SOURCE"] == "file" ? "BROMURE_VAULT_KEY_SOURCE=file"
+                : creds.available ? "systemd-creds couldn't seal it" : "systemd-creds unavailable"
             FileHandle.standardError.write(Data(
-                "[secrets] systemd-creds unavailable — using file-backed master key (secret encryption is local-key only)\n".utf8))
+                "[secrets] \(why) — using file-backed master key (secret encryption is local-key only)\n".utf8))
             return install(&s, key, .fileFallback)
         }
     }
