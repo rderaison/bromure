@@ -4623,3 +4623,16 @@
 
 /* session rest: only the last page came */
 "Earlier messages couldn't be loaded." = "以前のメッセージを読み込めませんでした。";
+
+// Update Agents
+"Update Agents in All Workspaces" = "すべてのワークスペースのエージェントを更新";
+"Update Agents" = "エージェントを更新";
+"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "すべてのワークスペースに最新のエージェントが入ります。実行中のものは、手が空きしだい会話を保ったまま再起動します。";
+"%d of %d workspaces" = "%d / %d ワークスペース";
+"Finish the agent being installed, then stop." = "インストール中のエージェントを終えてから停止します。";
+"Waiting" = "待機中";
+"Updating…" = "更新中…";
+"Restarts when idle: %d" = "手が空きしだい再起動: %d";
+"Restarted: %d" = "再起動済み: %d";
+"Open in another copy of Bromure." = "別の Bromure で開かれています。";
+"The workspace stopped answering." = "ワークスペースが応答しなくなりました。";

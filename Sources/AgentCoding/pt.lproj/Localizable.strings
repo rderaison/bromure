@@ -4623,3 +4623,16 @@
 
 /* session rest: only the last page came */
 "Earlier messages couldn't be loaded." = "Não foi possível carregar as mensagens anteriores.";
+
+// Update Agents
+"Update Agents in All Workspaces" = "Atualizar os agentes de todos os espaços de trabalho";
+"Update Agents" = "Atualizar agentes";
+"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "Cada espaço de trabalho recebe os agentes mais recentes. Os que estão em execução reiniciam com a conversa assim que ficam inativos.";
+"%d of %d workspaces" = "%d de %d espaços de trabalho";
+"Finish the agent being installed, then stop." = "Concluir o agente que está sendo instalado e parar.";
+"Waiting" = "Aguardando";
+"Updating…" = "Atualizando…";
+"Restarts when idle: %d" = "Reiniciam quando inativos: %d";
+"Restarted: %d" = "Reiniciados: %d";
+"Open in another copy of Bromure." = "Aberto em outra cópia do Bromure.";
+"The workspace stopped answering." = "O espaço de trabalho parou de responder.";

@@ -4657,3 +4657,16 @@
 
 /* session rest: only the last page came */
 "Earlier messages couldn't be loaded." = "Earlier messages couldn't be loaded.";
+
+// Update Agents
+"Update Agents in All Workspaces" = "Update Agents in All Workspaces";
+"Update Agents" = "Update Agents";
+"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle.";
+"%d of %d workspaces" = "%d of %d workspaces";
+"Finish the agent being installed, then stop." = "Finish the agent being installed, then stop.";
+"Waiting" = "Waiting";
+"Updating…" = "Updating…";
+"Restarts when idle: %d" = "Restarts when idle: %d";
+"Restarted: %d" = "Restarted: %d";
+"Open in another copy of Bromure." = "Open in another copy of Bromure.";
+"The workspace stopped answering." = "The workspace stopped answering.";

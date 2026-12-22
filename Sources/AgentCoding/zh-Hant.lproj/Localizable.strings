@@ -4626,3 +4626,16 @@
 
 /* session rest: only the last page came */
 "Earlier messages couldn't be loaded." = "無法載入較早的訊息。";
+
+// Update Agents
+"Update Agents in All Workspaces" = "更新所有工作區的代理";
+"Update Agents" = "更新代理";
+"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "每個工作區都會取得最新的代理。執行中的代理會在閒置後重新啟動，並保留對話。";
+"%d of %d workspaces" = "%d / %d 個工作區";
+"Finish the agent being installed, then stop." = "裝完目前的代理後停止。";
+"Waiting" = "等待中";
+"Updating…" = "正在更新…";
+"Restarts when idle: %d" = "閒置後重新啟動：%d";
+"Restarted: %d" = "已重新啟動：%d";
+"Open in another copy of Bromure." = "已在另一個 Bromure 中開啟。";
+"The workspace stopped answering." = "工作區已停止回應。";

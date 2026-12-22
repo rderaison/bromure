@@ -266,6 +266,8 @@ struct BromureAC: ParsableCommand {
             case "switchboard":
                 // The real chat over a fixture Switchboard: several sessions at once.
                 (view, size) = SwitchboardThreadsPreview.view()
+            case "agent-update":
+                (view, size) = (AgentUpdatePreview.view, NSSize(width: 560, height: 600))
             case "machine-signin":
                 size = NSSize(width: 640, height: 640)
                 view = AnyView(ZStack { Color(nsColor: .windowBackgroundColor)
@@ -1122,6 +1124,11 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                    keyEquivalent: "")
     baseImageItem.target = delegate
     wsMenu.addItem(baseImageItem)
+    let updateAgentsItem = NSMenuItem(title: L("Update Agents in All Workspaces"),
+                                      action: #selector(ACAppDelegate.updateAgentsAction(_:)),
+                                      keyEquivalent: "")
+    updateAgentsItem.target = delegate
+    wsMenu.addItem(updateAgentsItem)
 
     // Infrastructure: the shared machines next to the workspaces — a
     // Kubernetes cluster of node VMs, a container registry.
@@ -3504,6 +3511,9 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// model/credential change diffs against it to decide which agents to
     /// restart in place (LiveModelRefresh.swift).
     var lastStagedProfiles: [UUID: Profile] = [:]
+    /// Workspaces > Update Agents in All Workspaces.
+    lazy var agentUpdater = AgentUpdater(app: self)
+    var agentUpdateWindow: AgentUpdateWindow?
     /// Per workspace, at its last launch/restage: each subscription agent's
     /// verdict (signed in / needs sign-in / running on the API key). The
     /// session header, the workspace's Models settings and `/state` read it so
@@ -4260,6 +4270,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         migrateLegacyOmpWorkspaces()
         migrateLegacyLocalEngineWorkspaces()
         installLiveModelRefresh()
+        _ = agentUpdater   // restarts still owed from before a quit
         // B46: release the ONNX classifiers no running workspace needs.
         ClassifierLifecycle.start(running: { [weak self] in
             guard let self else { return [] }
@@ -5131,6 +5142,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     guard LocalMachineHost.shared.state == .running else { return ["error": "This Mac isn't running"] }
                     self.showMachineAgents(nil)
                     window = MachineAgentsWindow.current
+                case "agent-update": window = self.agentUpdateWindow?.window
                 case "editor": window = self.editorWindow
                 case "preferences":
                     // Bromure → Preferences… as currently open (E2E hook for

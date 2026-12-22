@@ -4623,3 +4623,16 @@
 
 /* session rest: only the last page came */
 "Earlier messages couldn't be loaded." = "无法加载更早的消息。";
+
+// Update Agents
+"Update Agents in All Workspaces" = "更新所有工作区的智能体";
+"Update Agents" = "更新智能体";
+"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "每个工作区都会获得最新的智能体。运行中的智能体会在空闲后重启，并保留对话。";
+"%d of %d workspaces" = "%d / %d 个工作区";
+"Finish the agent being installed, then stop." = "装完当前的智能体后停止。";
+"Waiting" = "等待中";
+"Updating…" = "正在更新…";
+"Restarts when idle: %d" = "空闲后重启：%d";
+"Restarted: %d" = "已重启：%d";
+"Open in another copy of Bromure." = "已在另一个 Bromure 中打开。";
+"The workspace stopped answering." = "工作区已停止响应。";
