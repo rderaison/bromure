@@ -102,7 +102,12 @@ struct ComposerImagePasteTests {
         let pb = board()
         pb.setData(pngBytes(), forType: .png)
         let (tv, got) = view(pb, accepts: false)
-        #expect(!pasteEnabled(tv))
+        // AppKit's own answer, which reads the general pasteboard: whatever
+        // was last copied on this Mac.
+        let plain = NSTextView(frame: .zero)
+        plain.isRichText = false
+        let item = NSMenuItem(title: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        #expect(pasteEnabled(tv) == plain.validateUserInterfaceItem(item))
         tv.paste(nil)
         #expect(got().isEmpty)
     }

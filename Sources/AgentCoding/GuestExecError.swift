@@ -9,18 +9,39 @@ enum GuestExecError: LocalizedError {
     /// The workspace is suspended (RAM saved to disk) — resume it first.
     case vmSuspended
     case connectionFailed
+    /// The machine is there, but every connection to it stayed in use.
+    case busy
     case commandFailed(exitCode: Int, stderr: String)
     var errorDescription: String? {
         switch self {
         case .vmNotRunning: "The VM isn't running"
         case .vmOff: "The VM is off"
         case .vmSuspended: "The VM is suspended"
-        case .connectionFailed: "Couldn't reach the VM's shell agent"
+        case .connectionFailed: "The VM's shell agent didn't answer"
+        case .busy: "The VM is up but busy: no free connection to it in time. Try again in a moment"
         case .commandFailed(let code, let stderr):
             stderr.isEmpty ? "Command failed (exit \(code))"
                            : stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
+}
+
+/// Who gets a guest's next free connection first, when several wait for one.
+/// Set around the work (`GuestPriority.$current.withValue(.user) { … }`):
+/// every guest command run inside takes it.
+enum GuestPriority: Int, Sendable {
+    /// Reads nobody is looking at (a chat kept warm, the Inbox's previews).
+    case background = 0
+    case normal = 1
+    /// What the user just did: a message typed, an answer, a key.
+    case user = 2
+
+    @TaskLocal static var current: GuestPriority = .normal
+
+    /// How long to wait for a connection to a machine that's up.
+    static let wait: TimeInterval = 15
+    /// To one still starting: its callers ask again themselves.
+    static let bootWait: TimeInterval = 3
 }
 
 /// How a send's trouble is written to the app's log (`SendTrace`, and the

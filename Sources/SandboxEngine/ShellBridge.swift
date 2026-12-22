@@ -22,10 +22,16 @@ public final class ShellBridge: @unchecked Sendable {
 
     private weak var socketDevice: VZVirtioSocketDevice?
     private var listenerDelegate: ShellListenerDelegate?
-    private var vsockPool: [VZVirtioSocketConnection] = []
+    private let pool = ConnectionQueue<VZVirtioSocketConnection> { conn in
+        // Its other end gone (a previous boot's shell agent)?
+        var p = pollfd(fd: conn.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        guard poll(&p, 1, 0) > 0 else { return true }
+        var byte: UInt8 = 0
+        return p.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0
+            && recv(conn.fileDescriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) > 0
+    }
 
     public private(set) var isReady = false
-    private static let minPoolSize = 1
 
     public var onReady: (() -> Void)?
 
@@ -47,15 +53,20 @@ public final class ShellBridge: @unchecked Sendable {
         if shellDebug { print("[ShellBridge] stopping") }
         socketDevice?.removeSocketListener(forPort: Self.shellVsockPort)
         listenerDelegate = nil
-        vsockPool.removeAll()
+        pool.close()
     }
 
     /// Take a vsock connection from the pool. Returns nil if none available.
     public func dequeueConnection() -> VZVirtioSocketConnection? {
-        guard !vsockPool.isEmpty else { return nil }
-        let conn = vsockPool.removeFirst()
-        if shellDebug { print("[ShellBridge] dequeued vsock (pool: \(vsockPool.count) remaining)") }
+        let conn = pool.take()
+        if shellDebug, conn != nil { print("[ShellBridge] dequeued vsock (pool: \(pool.idleCount) remaining)") }
         return conn
+    }
+
+    /// One, waiting in line for the guest to open the next when there's
+    /// none: the highest `priority` first. nil after `seconds`.
+    public func connection(priority: Int = 0, within seconds: TimeInterval) async -> VZVirtioSocketConnection? {
+        await pool.take(priority: priority, within: seconds)
     }
 
     /// Drop every queued connection. Called when the guest reboots in place:
@@ -63,22 +74,21 @@ public final class ShellBridge: @unchecked Sendable {
     /// dead — an exec that dequeues one fails instantly. The fresh boot's
     /// agent refills the pool within seconds of coming up.
     public func flushPool() {
-        guard !vsockPool.isEmpty else { return }
-        if shellDebug { print("[ShellBridge] flushing \(vsockPool.count) pooled connections") }
-        for conn in vsockPool { conn.close() }
-        vsockPool.removeAll()
+        let stale = pool.drain()
+        if shellDebug, !stale.isEmpty { print("[ShellBridge] flushing \(stale.count) pooled connections") }
+        for conn in stale { conn.close() }
     }
 
     /// Number of connections available in the pool.
-    public var poolSize: Int { vsockPool.count }
+    public var poolSize: Int { pool.idleCount }
 
     // MARK: - Private
 
     private func handleVsockConnection(_ conn: VZVirtioSocketConnection) {
-        vsockPool.append(conn)
-        if shellDebug { print("[ShellBridge] guest vsock connected (fd=\(conn.fileDescriptor)), pool: \(vsockPool.count))") }
+        pool.offer(conn)
+        if shellDebug { print("[ShellBridge] guest vsock connected (fd=\(conn.fileDescriptor)), pool: \(pool.idleCount))") }
 
-        if !isReady, vsockPool.count >= Self.minPoolSize {
+        if !isReady {
             isReady = true
             onReady?()
         }

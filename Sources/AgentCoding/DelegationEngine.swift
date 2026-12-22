@@ -2010,7 +2010,7 @@ final class DelegationEngine {
         return status == nil || status == .done
     }
 
-    private func tabStatus(_ s: AgentSession) -> AgentStatus? {
+    func tabStatus(_ s: AgentSession) -> AgentStatus? {
         guard let w = s.windowIndex else { return nil }
         if let h = sessions.host(for: s.profileID) { return h.hostTabStatus(window: w) }
         guard let delegate else { return nil }

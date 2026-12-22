@@ -90,7 +90,7 @@ export class RemoteInboxHost implements DecisionInboxHost {
   lastReply(): string | undefined { return undefined; }
 
   async transcript(s: AgentSession): Promise<TranscriptItem[]> {
-    const text = await fetchSessionTranscript(this.host, s);
+    const text = await fetchSessionTranscript(this.host, s, true);
     if (!text) return [];
     return this.parsed.items(s.id, text, s.tool);
   }

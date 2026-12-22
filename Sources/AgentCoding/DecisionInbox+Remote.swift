@@ -38,7 +38,10 @@ final class RemoteInboxHost: DecisionInboxHost {
     func inboxLastReply(_ id: UUID) -> String? { nil }
 
     func inboxTranscript(_ s: AgentSession) async -> [TranscriptItem] {
-        guard let c, let data = await c.fetchSessionTranscript(s.id) ?? c.cachedTranscript(s.id) else { return [] }
+        // The last page holds the turns an Inbox message shows: never the
+        // whole conversation (each was downloaded in full on connecting).
+        guard let c, let data = await c.fetchSessionTranscriptTail(s.id, background: true)?.data
+                ?? c.cachedTranscript(s.id) else { return [] }
         return await parsed.items(s.id, data, agent: s.tool.rawValue)
     }
 
@@ -47,7 +50,9 @@ final class RemoteInboxHost: DecisionInboxHost {
 
     func inboxScreen(_ s: AgentSession) async -> String? {
         guard let c else { return nil }
-        return await SessionScreenOps.screen(s, exec: exec(c, s))
+        return await GuestPriority.$current.withValue(.background) {
+            await SessionScreenOps.screen(s, exec: exec(c, s))
+        }
     }
 
     func inboxSend(_ s: AgentSession, _ text: String) async throws {

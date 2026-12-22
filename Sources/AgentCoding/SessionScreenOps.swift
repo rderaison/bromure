@@ -183,6 +183,10 @@ enum SessionScreenOps {
     /// its id and checked to still be its agent's, never whatever took its
     /// index.
     static func press(_ s: AgentSession, _ keys: [String], target: PaneTarget, exec: Exec) async throws {
+        try await GuestPriority.$current.withValue(.user) { try await pressNow(s, keys, target: target, exec: exec) }
+    }
+
+    private static func pressNow(_ s: AgentSession, _ keys: [String], target: PaneTarget, exec: Exec) async throws {
         guard s.windowIndex != nil, !s.hasEnded else {
             throw SessionActError.refused("That session has no live tab to type into.")
         }
@@ -202,6 +206,10 @@ enum SessionScreenOps {
     /// there: keys sent after it closed land in the agent's input and
     /// interrupt it, which reads as declining.
     static func answerQuestions(_ s: AgentSession, keys: [String], target: PaneTarget?, exec: Exec) async throws {
+        try await GuestPriority.$current.withValue(.user) { try await answerNow(s, keys: keys, target: target, exec: exec) }
+    }
+
+    private static func answerNow(_ s: AgentSession, keys: [String], target: PaneTarget?, exec: Exec) async throws {
         guard let w = s.windowIndex, !s.hasEnded else {
             throw SessionActError.refused(NSLocalizedString("That session has no live tab to answer in.", comment: "inbox error"))
         }

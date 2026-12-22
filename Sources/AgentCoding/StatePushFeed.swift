@@ -39,6 +39,7 @@ final class StatePushFeed: @unchecked Sendable {
     private var feedSnapshot: [String: Any]?
     private var feedSnapshotSeq = 0
     private var feedWhole: (seq: Int, frame: Data)?
+    private var feedCompactWhole: (seq: Int, frame: Data)?
     /// Each section's comparable value in the latest build.
     private var feedSections: [String: NSObject] = [:]
     /// When the cached whole frame was built: a keepalive older than this is
@@ -80,6 +81,7 @@ final class StatePushFeed: @unchecked Sendable {
                 feedSnapshot = nil
                 feedSnapshotSeq = 0
                 feedWhole = nil
+                feedCompactWhole = nil
                 feedSections = [:]
                 feedDeltas = []
                 feedCondition.unlock()
@@ -89,6 +91,7 @@ final class StatePushFeed: @unchecked Sendable {
             let old = compactSubscribers > 0 ? feedSnapshot : nil
             let first = feedSnapshotSeq == 0
             let onlyCompact = compactSubscribers == feedSubscribers
+            let compactAny = compactSubscribers > 0
             feedCondition.unlock()
             let generation = signal.current
             autoreleasepool {
@@ -99,16 +102,20 @@ final class StatePushFeed: @unchecked Sendable {
                 var frame: Data?
                 var compact: Data?
                 if changed {
-                    if let old, let patch = StatePatch.encode(previous: old, current: snapshot, set: set, unset: unset) {
+                    let brief = Self.syncBody(snapshot)
+                    let briefSet = set.filter { brief[$0] != nil }
+                    if let old, let patch = StatePatch.encode(previous: Self.syncBody(old), current: brief,
+                                                              set: briefSet, unset: unset) {
                         compact = Self.frame(patch, delta: true)
+                    }
+                    if compactAny, (compact?.count ?? .max) > 256 {
+                        let sections = Self.deltaFrame(snapshot: brief, set: briefSet, unset: unset)
+                        if (compact?.count ?? .max) >= sections.count { compact = sections }
                     }
                     // Avoid encoding a whole list for a small edit when nobody
                     // needs v1. A legacy subscriber joining mid-build can
                     // always recover with a whole frame.
-                    if !onlyCompact || (compact?.count ?? .max) > 256 {
-                        frame = Self.deltaFrame(snapshot: snapshot, set: set, unset: unset)
-                        if let frame, (compact?.count ?? 0) >= frame.count { compact = nil }
-                    }
+                    if !onlyCompact { frame = Self.deltaFrame(snapshot: snapshot, set: set, unset: unset) }
                 }
                 // Publish snapshot and both representations in one critical section.
                 feedCondition.lock()
@@ -118,6 +125,7 @@ final class StatePushFeed: @unchecked Sendable {
                     feedSeq += 1
                     feedSnapshotSeq = feedSeq
                     feedWhole = nil
+                    feedCompactWhole = nil
                     feedDeltas.append((feedSnapshotSeq, frame, compact))
                     if feedDeltas.count > Self.feedDeltasKept { feedDeltas.removeFirst(feedDeltas.count - Self.feedDeltasKept) }
                     feedCondition.broadcast()
@@ -153,12 +161,13 @@ final class StatePushFeed: @unchecked Sendable {
         defer { feedCondition.unlock() }
         let wanted = feedDeltas.filter { $0.seq > seq && $0.seq <= end }
         guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == end else { return nil }
-        let frames = wanted.compactMap { compact ? ($0.compact ?? $0.frame) : $0.frame }
+        let frames = wanted.compactMap { compact ? $0.compact : $0.frame }
         return frames.count == wanted.count ? frames : nil
     }
 
     /// The whole frame of the latest build, and the change it's at.
-    private func feedWholeFrame() -> (seq: Int, frame: Data)? {
+    private func feedWholeFrame(compact: Bool) -> (seq: Int, frame: Data)? {
+        if compact { return feedCompactWholeFrame() }
         feedCondition.lock()
         // Built once per change and shared, and again for a keepalive only
         // when it's older than one (a VM's uptime moves on in it).
@@ -173,6 +182,31 @@ final class StatePushFeed: @unchecked Sendable {
         if feedSnapshotSeq == seq { feedWhole = (seq, frame); feedWholeAt = Date() }
         feedCondition.unlock()
         return (seq, frame)
+    }
+
+    /// The same for a Sync 2 client (`syncBody`). Sent to start from, or to
+    /// one that fell behind; its keepalive is a heartbeat.
+    private func feedCompactWholeFrame() -> (seq: Int, frame: Data)? {
+        feedCondition.lock()
+        if let w = feedCompactWhole, w.seq == feedSnapshotSeq { feedCondition.unlock(); return w }
+        guard let snapshot = feedSnapshot else { feedCondition.unlock(); return nil }
+        let seq = feedSnapshotSeq
+        feedCondition.unlock()
+        let frame = Self.wholeFrame(Self.syncBody(snapshot))
+        feedCondition.lock()
+        if feedSnapshotSeq == seq { feedCompactWhole = (seq, frame) }
+        feedCondition.unlock()
+        return (seq, frame)
+    }
+
+    /// The state as a Sync 2 client gets it: without the security rows, which
+    /// it fetches by itself from `securityTimelineHead` (750 rows sent on
+    /// every connect, and ignored).
+    nonisolated static func syncBody(_ snapshot: [String: Any]) -> [String: Any] {
+        guard snapshot["securityTimelineHead"] is [String: Any] else { return snapshot }
+        var d = snapshot
+        d["securityTimeline"] = nil
+        return d
     }
 
     /// Each top-level section as it's compared (`pushComparable`). Compared
@@ -236,7 +270,7 @@ final class StatePushFeed: @unchecked Sendable {
         var seen = -1
         var lastSentAt = Date.distantPast
         func sendWhole() -> Bool {
-            guard let w = feedWholeFrame() else { return true }
+            guard let w = feedWholeFrame(compact: compact) else { return true }
             guard Self.writeAllStreaming(fd, w.frame) else { return false }
             seen = w.seq
             lastSentAt = Date()

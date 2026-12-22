@@ -28,7 +28,7 @@ public actor GuestShell {
 
     public nonisolated let cid: UInt32
     private var pool: [VsockConnection] = []
-    private var waiters: [Int: CheckedContinuation<VsockConnection?, Never>] = [:]
+    private var waiters: [Int: (priority: Int, resume: CheckedContinuation<VsockConnection?, Never>)] = [:]
     private var nextWaiter = 0
     private var feed: Task<Void, Never>?
     public private(set) var isReady = false
@@ -48,7 +48,7 @@ public actor GuestShell {
         feed?.cancel()
         feed = nil
         flushPool()
-        for w in waiters.values { w.resume(returning: nil) }
+        for w in waiters.values { w.resume.resume(returning: nil) }
         waiters = [:]
     }
 
@@ -76,9 +76,12 @@ public actor GuestShell {
 
     // @port ShellBridge.handleVsockConnection(_: VZVirtioSocketConnection) h=18e39e8b6fc21087 @fd4de5b5
     private func handleVsockConnection(_ conn: VsockConnection) {
-        if let (id, w) = waiters.min(by: { $0.key < $1.key }) {
+        // The highest priority first, then who came first (macOS: ConnectionQueue).
+        if let (id, w) = waiters.min(by: {
+            $0.value.priority != $1.value.priority ? $0.value.priority > $1.value.priority : $0.key < $1.key
+        }) {
             waiters.removeValue(forKey: id)
-            w.resume(returning: conn)
+            w.resume.resume(returning: conn)
         } else {
             pool.append(conn)
         }
@@ -95,11 +98,12 @@ public actor GuestShell {
             try? await Task.sleep(for: timeout)
             await self?.expire(id)
         }
-        return await withCheckedContinuation { waiters[id] = $0 }
+        let priority = GuestPriority.current.rawValue
+        return await withCheckedContinuation { waiters[id] = (priority, $0) }
     }
 
     // @port-skip linux-only: async wait for the pool
-    private func expire(_ id: Int) { waiters.removeValue(forKey: id)?.resume(returning: nil) }
+    private func expire(_ id: Int) { waiters.removeValue(forKey: id)?.resume.resume(returning: nil) }
 
     /// Runs `cmd` in the guest. A connection that turns out dead *before* the
     /// request is written (agentd recycled it) is skipped for the next one; once

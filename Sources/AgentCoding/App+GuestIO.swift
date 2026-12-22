@@ -222,15 +222,34 @@ extension ACAppDelegate {
             trace.finish(.of(out))
             return out
         }
+        // First in line and still no connection in `GuestPriority.wait`: the
+        // guest is stuck, and each further step would wait as long again.
+        var stuck: GuestExecError?
         let out = await PaneTypeGuard.runType(target: target, text: text) { [weak self] cmd in
-            await trace.step(cmd) {
+            if stuck != nil { return nil }
+            return await trace.step(cmd) {
                 guard let self else { return .failure(NoAnswer()) }
                 do { return .success(try await self.guestExec(profileID: profileID, command: cmd, timeout: timeout)) }
-                catch { return .failure(error) }
+                catch {
+                    if let e = error as? GuestExecError, case .busy = e { stuck = e }
+                    return .failure(error)
+                }
             }
         }
         trace.finish(.of(out))
         return out
+    }
+
+    /// A connection to the guest's shell agent, in line by the caller's
+    /// `GuestPriority`. Throws what the machine's state is, or `.busy`.
+    private func shellConnection(_ profileID: Profile.ID) async throws -> VZVirtioSocketConnection {
+        guard let bridge = shellBridges[profileID] else { throw guestUnavailableError(profileID) }
+        if let c = await bridge.connection(priority: GuestPriority.current.rawValue,
+                                           within: bridge.isReady ? GuestPriority.wait : GuestPriority.bootWait) { return c }
+        try Task.checkCancellation()
+        // Stopped, or replaced by a new boot's, while waiting.
+        guard shellBridges[profileID] === bridge else { throw guestUnavailableError(profileID) }
+        throw bridge.isReady ? GuestExecError.busy : GuestExecError.vmNotRunning
     }
 
     func guestExec(profileID: Profile.ID, command: String, timeout: Int = 30) async throws -> String {
@@ -239,20 +258,12 @@ extension ACAppDelegate {
         if let m = attachedMachines[profileID] {
             return try await m.hostExec(command, timeout: timeout)
         }
-        // Wait up to ~3s for a pooled connection (covers boot races) without
-        // blocking the main actor.
-        var connection: VZVirtioSocketConnection?
-        for _ in 0..<30 {
-            guard let bridge = shellBridges[profileID] else { throw guestUnavailableError(profileID) }
-            if let c = bridge.dequeueConnection() { connection = c; break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
         // A dequeued connection can be dead without the pool knowing (stale
         // sockets from a previous guest boot). A dead socket fails before the
         // command ever runs, so falling through to the next pooled connection
         // is safe; a mid-stream failure is NOT retried (it may have executed).
-        for attempt in 0..<4 {
-            guard let conn = connection else { throw GuestExecError.connectionFailed }
+        for _ in 0..<4 {
+            let conn = try await shellConnection(profileID)
             let fd = conn.fileDescriptor
             let outcome = await Task.detached(priority: .userInitiated) {
                 ACAutomationServer.executeShellCommand(fd: fd, command: command, timeout: timeout)
@@ -266,7 +277,7 @@ extension ACAppDelegate {
                 }
                 return result.stdout
             case .deadConnection:
-                connection = attempt < 3 ? shellBridges[profileID]?.dequeueConnection() : nil
+                continue
             case .protocolFailure:
                 throw GuestExecError.connectionFailed
             }
@@ -289,14 +300,8 @@ extension ACAppDelegate {
     /// bridge abort…), with `guestExec`'s pooled-connection + stale-retry
     /// dance. Throws `commandFailed` when the guest reports an error.
     func guestJSONRequest(profileID: Profile.ID, request: [String: Any]) async throws -> [String: Any] {
-        var connection: VZVirtioSocketConnection?
-        for _ in 0..<30 {
-            guard let bridge = shellBridges[profileID] else { throw guestUnavailableError(profileID) }
-            if let c = bridge.dequeueConnection() { connection = c; break }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        for attempt in 0..<4 {
-            guard let conn = connection else { throw GuestExecError.connectionFailed }
+        for _ in 0..<4 {
+            let conn = try await shellConnection(profileID)
             let fd = conn.fileDescriptor
             let outcome = await Task.detached(priority: .userInitiated) {
                 ACAutomationServer.exchangeJSON(fd: fd, request: request)
@@ -310,7 +315,7 @@ extension ACAppDelegate {
                 }
                 return obj
             case .deadConnection:
-                connection = attempt < 3 ? shellBridges[profileID]?.dequeueConnection() : nil
+                continue
             case .protocolFailure:
                 throw GuestExecError.connectionFailed
             }

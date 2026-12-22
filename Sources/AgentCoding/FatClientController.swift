@@ -1141,7 +1141,7 @@ final class RemoteHostController {
                 + LinkStats.describe(snap, path: linkPathLabel))
             connected = up
             // A server back from a restart may be a newer build.
-            if up { serverLacksTypeRoute = false }
+            if up { serverLacksTypeRoute = false; serverLacksTranscriptSync = false }
         }
         if slow != linkSlow {
             FatClientLog.log("link: \(slow ? "slow" : "normal") — " + LinkStats.describe(snap, path: linkPathLabel))
@@ -2490,6 +2490,11 @@ final class RemoteHostController {
 
     /// GET /sessions/{id}/transcript — the server's copy (live when it can).
     func fetchSessionTranscript(_ id: UUID) async -> Data? {
+        switch await syncTranscript(id, page: nil) {
+        case .copy(let c): return c.data
+        case .none: return nil
+        case .unsupported: break
+        }
         let host = self.host
         let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/transcript"
         // The server may read the live file in a guest that is still waking
@@ -2514,7 +2519,12 @@ final class RemoteHostController {
     /// screen until then. nil from a server without the route.
     /// Kept only when it is the whole conversation (then no full read is
     /// needed): a copy is the whole conversation.
-    func fetchSessionTranscriptTail(_ id: UUID) async -> (data: Data, whole: Bool)? {
+    func fetchSessionTranscriptTail(_ id: UUID, background: Bool = false) async -> (data: Data, whole: Bool)? {
+        switch await syncTranscript(id, page: SessionTranscriptCache.tailBytes, background: background) {
+        case .copy(let c): return (c.data, c.isWhole)
+        case .none: return nil
+        case .unsupported: break
+        }
         let host = self.host
         let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/transcript-tail"
         let r = await Task.detached(priority: .userInitiated) { () -> (data: Data, whole: Bool)? in
@@ -2530,17 +2540,61 @@ final class RemoteHostController {
         return r
     }
 
-    /// The last few conversations downloaded from the server, by session:
-    /// what a resuming session's launch page and a just-bound chat show
-    /// before their own read comes back over the tunnel.
-    @ObservationIgnored private var transcriptCopies: [UUID: Data] = [:]
-    @ObservationIgnored private var transcriptCopyOrder: [UUID] = []
-    func cachedTranscript(_ id: UUID) -> Data? { transcriptCopies[id] }
+    /// The conversations downloaded from the server: what a resuming
+    /// session's launch page and a just-bound chat show before their own read
+    /// comes back over the tunnel, and what the next read adds to.
+    @ObservationIgnored private var transcriptCopies = TranscriptCopies()
+    /// The whole conversation, when it's held.
+    func cachedTranscript(_ id: UUID) -> Data? { transcriptCopies[id].flatMap { $0.isWhole ? $0.data : nil } }
     private func rememberTranscript(_ id: UUID, _ data: Data) {
-        transcriptCopies[id] = data
-        transcriptCopyOrder.removeAll { $0 == id }
-        transcriptCopyOrder.append(id)
-        while transcriptCopyOrder.count > 8 { transcriptCopies[transcriptCopyOrder.removeFirst()] = nil }
+        transcriptCopies.put(id, TranscriptSync.Copy(start: 0, data: data))
+    }
+
+    private enum SyncedTranscript { case copy(TranscriptSync.Copy), none, unsupported }
+    /// The server has no transcript-sync route (an older one): learned from
+    /// its answer, forgotten on reconnect.
+    @ObservationIgnored var serverLacksTranscriptSync = false
+    @ObservationIgnored private var transcriptSyncs: [UUID: Task<Void, Never>] = [:]
+
+    /// The conversation brought up to date: only what this client hasn't got
+    /// is sent. `page`: its last part will do when none of it is held.
+    private func syncTranscript(_ id: UUID, page: Int?, background: Bool = false) async -> SyncedTranscript {
+        guard !serverLacksTranscriptSync else { return .unsupported }
+        if background { guard (try? await bulkPriority.waitForQuiet()) != nil else { return .none } }
+        // One read of a conversation at a time: the next starts from it.
+        while let running = transcriptSyncs[id] { await running.value }
+        let (done, finish) = AsyncStream<Void>.makeStream()
+        transcriptSyncs[id] = Task { for await _ in done {} }
+        defer { transcriptSyncs[id] = nil; finish.finish() }
+        let host = self.host
+        let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/transcript-sync"
+        var have = transcriptCopies[id]
+        // The whole one is asked for: a held last page doesn't help.
+        if page == nil, have?.isWhole == false { have = nil }
+        let held = have
+        enum Answer: Sendable { case copy(TranscriptSync.Copy), none, unsupported }
+        let r = await Task.detached(priority: background ? .utility : .userInitiated) { () -> Answer in
+            guard let resp = try? RemoteTransport.bulkClient(for: host)
+                .request("POST", path, body: TranscriptSync.request(have: held, page: page, background: background),
+                         recvTimeoutSeconds: 60) else { return .none }
+            guard resp.json["transcriptSync"] as? Bool == true else {
+                return resp.status == 0 || resp.status >= 500 ? .none : .unsupported
+            }
+            guard resp.status == 200, let c = TranscriptSync.apply(resp.json, to: held, inflate: {
+                try? ($0 as NSData).decompressed(using: .zlib) as Data
+            }) else { return .none }
+            return .copy(c)
+        }.value
+        switch r {
+        case .copy(let c):
+            guard !c.data.isEmpty else { return .none }
+            transcriptCopies.put(id, c)
+            return .copy(c)
+        case .none: return .none
+        case .unsupported:
+            serverLacksTranscriptSync = true
+            return .unsupported
+        }
     }
 
     // MARK: Actions (client → remote), routed over the tunnel
@@ -3327,6 +3381,7 @@ final class RemoteHostController {
 
     func guestExec(_ id: Profile.ID, command: String, timeout: Int) async throws -> String {
         try checkGuestReachable(id)
+        let priority = GuestPriority.current.rawValue
         let host = self.host
         let path = "/vms/\(seg(id))/exec"
         // The read budget must cover the command's own (the client's 12s
@@ -3334,8 +3389,8 @@ final class RemoteHostController {
         // over a WAN, say).
         let resp = try await Task.detached(priority: .userInitiated) {
             try RemoteTransport.bulkClient(for: host)
-                .request("POST", path, body: ["command": command, "timeout": timeout],
-                         recvTimeoutSeconds: timeout + 15)
+                .request("POST", path, body: ["command": command, "timeout": timeout, "priority": priority],
+                         recvTimeoutSeconds: timeout + 15 + Int(GuestPriority.wait))
         }.value
         guard resp.status == 200 else {
             throw GuestExecError.commandFailed(
@@ -3995,7 +4050,9 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
             guard (try? await controller.bulkPriority.waitForQuiet()) != nil else { return nil }
             // Brought on stage while it waited: the user's read now.
             if background {
-                return try? await controller.guestExec(workspaceID, command: command, timeout: timeout)
+                return try? await GuestPriority.$current.withValue(.background) {
+                    try await controller.guestExec(workspaceID, command: command, timeout: timeout)
+                }
             }
         }
         return await controller.bulkPriority.foreground {

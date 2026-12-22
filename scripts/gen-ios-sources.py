@@ -123,6 +123,7 @@ SHARED = [
     "TranscriptActivity.swift",
     "ActivitySummary.swift",    # what a run of activity amounts to (TranscriptActivity's model)
     "DisplayRequest.swift",     # a display-MCP call, parsed (DisplayCards' model)
+    "TranscriptSync.swift",     # conversation reads: only what the client hasn't got
     "GuestExecError.swift",     # guestExec's errors (ACAppDelegate keeps a typealias)
     "MermaidFence.swift",
     "DisplayCards.swift",  # display-MCP cards (show_media / show_chart); vega bundled via gen-ios-project.py  # ```mermaid fences; web view is #if AppKit/UIKit, iOS has no bundle → code-fence fallback

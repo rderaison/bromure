@@ -1086,12 +1086,23 @@ extension ACAppDelegate {
             }
         }
 
-        server.onGetShellConnection = { [weak self] idOrName in
-            guard let self else { return nil }
-            guard let uuid = self.resolveRunningSessionID(idOrName) else { return nil }
-            guard let bridge = self.shellBridges[uuid] else { return nil }
-            guard let conn = bridge.dequeueConnection() else { return nil }
-            return ACShellProxyConnection(fd: conn.fileDescriptor, conn: conn)
+        server.onShellConnection = { [weak self] idOrName, priority, seconds in
+            let deadline = Date().addingTimeInterval(seconds)
+            // No bridge yet: a machine coming up. (Off or suspended was
+            // answered before asking for one.)
+            while Date() < deadline {
+                let bridge = await MainActor.run { [weak self] () -> ShellBridge? in
+                    guard let self, let id = self.resolveRunningSessionID(idOrName) else { return nil }
+                    return self.shellBridges[id]
+                }
+                if let bridge {
+                    guard let conn = await bridge.connection(priority: priority.rawValue,
+                                                             within: deadline.timeIntervalSinceNow) else { continue }
+                    return ACShellProxyConnection(fd: conn.fileDescriptor, conn: conn)
+                }
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            return nil
         }
 
         server.onTypeIntoPane = { [weak self] idOrName, target, text in

@@ -276,10 +276,15 @@ final class DelegationMCPServer: MCPLineHandler {
                     ]))
                 }
             }
-            return textResult(jsonString([
+            var out: [String: Any] = [
                 idKey: idValue, "replied": false,
-                "next": "No reply yet — carry on with what you can; wait(delegation_id: \"\(d.id.uuidString)\") or read_inbox later. The other side has been told (and woken if it was asleep).",
-            ]))
+                "next": "No reply yet — carry on with what you can; wait(delegation_id: \"\(d.id.uuidString)\") or read_inbox later.",
+            ]
+            let other = me.id == d.parentSessionID ? d.childSessionID : d.parentSessionID
+            if let s = engine.sessions.session(other) {
+                out["other_side"] = DelegationPeerState.of(s, tab: engine.tabStatus(s)).whileWaiting
+            }
+            return textResult(jsonString(out))
         }
         do {
             switch name {
@@ -447,10 +452,7 @@ final class DelegationMCPServer: MCPLineHandler {
 
             case "list_peers":
                 let peers = engine.reachableSessions(from: me).map { s -> [String: Any] in
-                    let state: String
-                    if s.windowIndex != nil, s.agentAlive != false, !s.hasEnded { state = "live" }
-                    else if s.hasEnded || s.agentAlive == false { state = "ended (a request wakes it)" }
-                    else { state = "asleep (a request wakes it)" }
+                    let state = DelegationPeerState.of(s, tab: engine.tabStatus(s)).listed
                     var o: [String: Any] = [
                         "session_id": s.id.uuidString, "title": s.title,
                         "workspace": engine.workspaceName(s.profileID),
@@ -466,10 +468,7 @@ final class DelegationMCPServer: MCPLineHandler {
                 // the workspace's reach allows other hosts at all.
                 let far = engine.remotePeers(from: me).map { pair -> [String: Any] in
                     let (link, s) = pair
-                    let state: String
-                    if s.windowIndex != nil, s.agentAlive != false, !s.hasEnded { state = "live" }
-                    else if s.hasEnded || s.agentAlive == false { state = "ended (a request wakes it)" }
-                    else { state = "asleep (a request wakes it)" }
+                    let state = DelegationPeerState.of(s, tab: nil).listed
                     var o: [String: Any] = [
                         "session_id": s.id.uuidString, "title": s.title, "host": link.hostName,
                         "workspace": link.remoteWorkspaceName(s.profileID),
@@ -642,5 +641,42 @@ final class DelegationMCPServer: MCPLineHandler {
         guard let data = try? JSONSerialization.data(withJSONObject: msg),
               let s = String(data: data, encoding: .utf8) else { return nil }
         return s
+    }
+}
+
+/// What an agent is doing, for another that asks it something: busy is not
+/// unreachable, and the one who asks should know which it is.
+enum DelegationPeerState: Equatable {
+    case working, asking, free, ended, asleep
+
+    static func of(_ s: AgentSession, tab: AgentStatus?) -> DelegationPeerState {
+        if s.hasEnded || s.agentAlive == false { return .ended }
+        guard s.windowIndex != nil else { return .asleep }
+        switch tab {
+        case .needsInput: return .asking
+        case .working: return .working
+        case .done, nil: return s.transcriptWorking == true ? .working : .free
+        }
+    }
+
+    /// `list_peers`' "state".
+    var listed: String {
+        switch self {
+        case .working: "live, working (busy, not unreachable: it reads a request when its turn ends)"
+        case .asking: "live, waiting for its user to answer something (it reads a request after that)"
+        case .free: "live"
+        case .ended: "ended (a request wakes it)"
+        case .asleep: "asleep (a request wakes it)"
+        }
+    }
+
+    /// With a request that got no reply yet.
+    var whileWaiting: String {
+        switch self {
+        case .working: "Busy with a turn, not unreachable: your message is saved, and it reads it when that turn ends."
+        case .asking: "Waiting for its own user to answer something: your message is saved, and it reads it after that."
+        case .free: "Up. Your message is saved and is being handed to it."
+        case .ended, .asleep: "Not running. Your message is saved, and it is being woken for it."
+        }
     }
 }

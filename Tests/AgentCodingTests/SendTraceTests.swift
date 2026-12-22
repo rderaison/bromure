@@ -25,7 +25,7 @@ struct SendTraceTests {
         let outcome = ChatQueueStore.Outcome.of(out)
         #expect(outcome == .unreachable)
         let line = trace.summary(outcome, seconds: 1.25)
-        #expect(line.hasPrefix("codex chat into tab 3 -> UNREACHABLE"), "\(line)")
+        #expect(line.hasPrefix("codex chat into tab 3 -> NOT TYPED"), "\(line)")
         #expect(line.contains("after 1.2s") || line.contains("after 1.3s"), "\(line)")
         #expect(line.contains("\(secret.count) chars"))
         #expect(line.contains("type ") && line.contains("ERROR exit 1: can't find pane: %3"), "\(line)")

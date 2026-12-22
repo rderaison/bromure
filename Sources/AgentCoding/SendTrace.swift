@@ -72,7 +72,7 @@ final class SendTrace {
         case .typed: "typed"
         case .held: "held (a menu or dialog was up)"
         case .refused(let r): "refused (\(r.rawValue))"
-        case .unreachable: "UNREACHABLE (no answer from the machine)"
+        case .unreachable: "NOT TYPED (the machine didn't take it; the steps say why)"
         case .failed: "FAILED (no marker in the output)"
         case .unconfirmed: "unconfirmed (its Enter never took)"
         case .dropped: "dropped (Enter never took, box empty)"

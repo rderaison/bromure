@@ -45,7 +45,7 @@ struct MachineTypeRouteTests {
     func wiring() throws {
         let app = try AppSource.text()
         let helper = try #require(app.range(of: "func typeIntoPane(profileID: Profile.ID"))
-        let body = app[helper.lowerBound...].prefix(600)
+        let body = app[helper.lowerBound...].prefix(1200)
         let first = try #require(body.range(of: "typeOnMachine("))
         let fallback = try #require(body.range(of: "PaneTypeGuard.runType("))
         #expect(first.lowerBound < fallback.lowerBound)

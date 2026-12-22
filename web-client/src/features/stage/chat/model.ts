@@ -8,6 +8,7 @@
 // the server's copy (GET /agent-sessions/<id>/transcript) — or, in dev with
 // `?fixtures=<base>`, from the demo fixture's JSONL over HTTP.
 
+import { TAIL_BYTES, TranscriptCopies } from '../../../core/remote/transcriptSync';
 import type { RemoteHost } from '../../../core/remote/host';
 import { seg } from '../../../core/remote/host';
 import type { AgentSession, RemoteState } from '../../../core/remote/types';
@@ -88,7 +89,18 @@ function utf8FromB64(b: string): string {
 }
 
 /** The server's copy of a session's conversation (or the dev fixture). */
-export async function fetchSessionTranscript(host: RemoteHost, s: AgentSession): Promise<string | null> {
+const copies = new WeakMap<RemoteHost, TranscriptCopies>();
+
+/** `tail`: its last page will do (the Inbox), read behind what the user does. */
+export async function fetchSessionTranscript(host: RemoteHost, s: AgentSession, tail = false): Promise<string | null> {
+  let held = copies.get(host);
+  if (!held) copies.set(host, held = new TranscriptCopies());
+  try {
+    const c = await held.read(s.id, body => host.request<any>('POST', `/agent-sessions/${seg(s.id)}/transcript-sync`, body, { timeoutMs: 60_000, allowError: true }),
+      tail ? TAIL_BYTES : undefined, tail);
+    if (c) return new TextDecoder().decode(c.data);
+    if (c === null) return fetchFixture(s);
+  } catch { return fetchFixture(s); }
   try {
     const r = await host.request<any>('GET', `/agent-sessions/${seg(s.id)}/transcript`, undefined, { timeoutMs: 60_000, allowError: true });
     if (typeof r?.transcript === 'string' && r.transcript) return utf8FromB64(r.transcript);

@@ -24,6 +24,7 @@ enum StateGeneration {
     static func isMutating(_ method: String, path: String) -> Bool {
         guard method != "GET", method != "HEAD" else { return false }
         let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
-        return !(bare.hasSuffix("/exec") || bare.hasSuffix("/file") || bare.hasSuffix("/type"))
+        return !(bare.hasSuffix("/exec") || bare.hasSuffix("/file") || bare.hasSuffix("/type")
+                 || bare.hasSuffix("/transcript-sync"))
     }
 }

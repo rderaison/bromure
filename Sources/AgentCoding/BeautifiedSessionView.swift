@@ -259,6 +259,11 @@ extension BeautifiedTranscriptProvider {
         return await execGuest("tmux capture-pane -p -J -t bromure:\(idx) 2>/dev/null", timeout: 8)
     }
 
+    /// `execGuest` for what the user just pressed: before other reads.
+    func execForUser(_ command: String, timeout: Int) async -> String? {
+        await GuestPriority.$current.withValue(.user) { await execGuest(command, timeout: timeout) }
+    }
+
     /// Press a sequence of tmux key names into the active tab (e.g. Down, Enter
     /// to pick "Yes, I trust this folder", or a digit to choose a login method).
     /// Named keys only, with a beat so the TUI's debounce doesn't swallow them.
@@ -266,14 +271,14 @@ extension BeautifiedTranscriptProvider {
         guard let idx = activeTabIndex(), !keys.isEmpty else { return }
         let cmd = PaneTypeGuard.keysCommand(target: paneTarget(window: idx), keys: keys)
         guard !cmd.isEmpty else { return }
-        _ = await execGuest(cmd, timeout: 15)
+        _ = await execForUser(cmd, timeout: 15)
     }
 
     /// Type a literal string then Enter into the active tab — for a raw TUI
     /// field like `/login`'s "Paste code here >", not the chat composer.
     func typeText(_ text: String) async {
         guard let idx = activeTabIndex() else { return }
-        _ = await execGuest(
+        _ = await execForUser(
             PaneTypeGuard.prelude(paneTarget(window: idx))
             + "if _bg; then \(PaneTypeGuard.literalSend(text)) && sleep 0.3 && _bg && tmux send-keys -t \"$_bt\" Enter; fi",
             timeout: 15)
@@ -1397,7 +1402,7 @@ final class BeautifiedSessionModel: ObservableObject {
         for keys in steps {
             let safe = keys.filter { k in !k.isEmpty && k.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } }
             guard !safe.isEmpty else { continue }
-            let out = await provider.execGuest(
+            let out = await provider.execForUser(
                 PaneTypeGuard.prelude(target)
                     + "if _bg; then tmux send-keys -t \"$_bt\" \(safe.joined(separator: " ")); fi",
                 timeout: 10) ?? ""

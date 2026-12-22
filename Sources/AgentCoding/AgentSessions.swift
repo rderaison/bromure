@@ -3213,16 +3213,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
     /// record longer than itself starts at that record anyway (the last
     /// whole one must show); the whole transcript when it's no longer.
     nonisolated static func tail(_ data: Data, bytes: Int) -> Data {
-        guard data.count > bytes else { return data }
-        var cut = data.endIndex - bytes
-        // The window's last line is the file's end: a cut there means the
-        // last record is longer than the window — start at its beginning.
-        let lastNL = data[data.startIndex..<(data.endIndex - 1)].lastIndex(of: 0x0A)
-        if let lastNL, lastNL + 1 < cut { cut = lastNL + 1 }
-        else if lastNL == nil { return data }
-        else if cut > data.startIndex, data[cut - 1] != 0x0A,
-                let nl = data[cut...].firstIndex(of: 0x0A) { cut = nl + 1 }
-        return Data(data[cut...])
+        TranscriptSync.tail(data, bytes: bytes)
     }
     /// What `/transcript-tail` sends: a screenful or two of turns.
     nonisolated static let tailBytes = 131_072

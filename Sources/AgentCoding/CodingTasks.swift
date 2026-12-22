@@ -2891,6 +2891,12 @@ enum PaneTypeGuard {
     /// is then confirmed by the input box (`confirmTaken`).
     nonisolated static func runType(target: PaneTarget, text: String,
                                     exec: (String) async -> String?) async -> String? {
+        // A message goes before whatever else waits for the guest.
+        await GuestPriority.$current.withValue(.user) { await typeAndConfirm(target: target, text: text, exec: exec) }
+    }
+
+    private nonisolated static func typeAndConfirm(target: PaneTarget, text: String,
+                                                   exec: (String) async -> String?) async -> String? {
         guard target.foreground == .agent else { return await typeOnce(target: target, text: text, exec: exec) }
         var target = target
         if target.sendID == nil { target.sendID = UUID().uuidString }

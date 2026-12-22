@@ -45,6 +45,8 @@ final class StateFeed: @unchecked Sendable {
         var snapshot: JSONValue?
         var snapshotSeq = 0
         var whole: (seq: Int, frame: Data, at: ContinuousClock.Instant)?
+        /// The same for Sync 2 clients (`syncBody`).
+        var compactWhole: (seq: Int, frame: Data, at: ContinuousClock.Instant)?
         /// Each section's comparable bytes in the latest build.
         var sections: [String: Data] = [:]
         /// The last deltas, by the change they make.
@@ -93,24 +95,27 @@ final class StateFeed: @unchecked Sendable {
             }
             let sections = Daemon.comparableSections(snapshot, enc)
             let (set, unset) = Daemon.changedSections(from: previous, to: sections)
-            let (first, onlyCompact) = state.withLockedValue { ($0.snapshotSeq == 0, $0.compactSubscribers == $0.subscribers) }
+            let (first, onlyCompact, compactAny) = state.withLockedValue {
+                ($0.snapshotSeq == 0, $0.compactSubscribers == $0.subscribers, $0.compactSubscribers > 0)
+            }
             let changed = !set.isEmpty || !unset.isEmpty || first
             var compact: Data?
             if changed, let old = state.withLockedValue({ $0.compactSubscribers > 0 ? $0.snapshot : nil }),
-               case .object(let a) = old, case .object(let b) = snapshot {
+               case .object(let a) = Self.syncBody(old), case .object(let b) = Self.syncBody(snapshot) {
                 // Bridge only changed sections. Histories can be large.
                 let keys = Set(set + ["generation", "epoch"])
                 if let patch = StatePatch.encode(
                     previous: a.filter { keys.contains($0.key) }.mapValues(\.foundationObject),
                     current: b.filter { keys.contains($0.key) }.mapValues(\.foundationObject),
-                    set: set, unset: unset) {
+                    set: set.filter { b[$0] != nil }, unset: unset) {
                     compact = Daemon.frame(patch, delta: true)
                 }
             }
             var delta: Data?
-            if changed && (!onlyCompact || (compact?.count ?? .max) > 256) {
-                delta = Daemon.deltaFrame(snapshot: snapshot, set: set, unset: unset, enc)
-                if let delta, (compact?.count ?? 0) >= delta.count { compact = nil }
+            if changed, !onlyCompact { delta = Daemon.deltaFrame(snapshot: snapshot, set: set, unset: unset, enc) }
+            if changed, compactAny, (compact?.count ?? .max) > 256, case .object(let b) = Self.syncBody(snapshot) {
+                let sections = Daemon.deltaFrame(snapshot: .object(b), set: set.filter { b[$0] != nil }, unset: unset, enc)
+                if (compact?.count ?? .max) >= sections.count { compact = sections }
             }
             state.withLockedValue { s in
                 s.snapshot = snapshot
@@ -119,6 +124,7 @@ final class StateFeed: @unchecked Sendable {
                 s.seq += 1
                 s.snapshotSeq = s.seq
                 s.whole = nil
+                s.compactWhole = nil
                 if delta != nil || compact != nil {
                     s.deltas.append((s.seq, delta, compact))
                     if s.deltas.count > Self.deltasKept { s.deltas.removeFirst(s.deltas.count - Self.deltasKept) }
@@ -156,7 +162,7 @@ final class StateFeed: @unchecked Sendable {
             let end = through ?? s.seq
             let wanted = s.deltas.filter { $0.seq > seq && $0.seq <= end }
             guard let first = wanted.first, first.seq == seq + 1, wanted.last?.seq == end else { return nil }
-            let frames = wanted.compactMap { compact ? ($0.compact ?? $0.frame) : $0.frame }
+            let frames = wanted.compactMap { compact ? $0.compact : $0.frame }
             return frames.count == wanted.count ? frames : nil
         }
     }
@@ -173,19 +179,31 @@ final class StateFeed: @unchecked Sendable {
     /// once per change and shared, and again for a keepalive only when
     /// it's older than one (a VM's uptime moves on in it).
     // @port ACAutomationServer.feedWholeFrame() h=f3b514d0a85cf218 @61818379
-    func wholeFrame() -> (seq: Int, frame: Data)? {
+    func wholeFrame(compact: Bool = false) -> (seq: Int, frame: Data)? {
         let cached: (seq: Int, frame: Data)?? = state.withLockedValue { s in
-            if let w = s.whole, w.seq == s.snapshotSeq, ContinuousClock.now - w.at < .seconds(10) { return .some((w.seq, w.frame)) }
+            if let w = compact ? s.compactWhole : s.whole, w.seq == s.snapshotSeq, ContinuousClock.now - w.at < .seconds(10) { return .some((w.seq, w.frame)) }
             return s.snapshot == nil ? .some(nil) : nil
         }
         if let cached { return cached }
         guard let (snapshot, seq) = state.withLockedValue({ s in s.snapshot.map { ($0, s.snapshotSeq) } }) else { return nil }
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
-        guard let json = try? enc.encode(snapshot) else { return nil }
+        guard let json = try? enc.encode(compact ? Self.syncBody(snapshot) : snapshot) else { return nil }
         let frame = Daemon.frame(json, delta: false)
-        state.withLockedValue { s in if s.snapshotSeq == seq { s.whole = (seq, frame, .now) } }
+        state.withLockedValue { s in
+            guard s.snapshotSeq == seq else { return }
+            if compact { s.compactWhole = (seq, frame, .now) } else { s.whole = (seq, frame, .now) }
+        }
         return (seq, frame)
+    }
+
+    /// The state without the security rows a Sync 2 client fetches by itself
+    /// (macOS: StatePushFeed.syncBody).
+    // @port-skip linux-only: syncBody over JSONValue
+    static func syncBody(_ snapshot: JSONValue) -> JSONValue {
+        guard case .object(var o) = snapshot, case .object = o["securityTimelineHead"] else { return snapshot }
+        o["securityTimeline"] = nil
+        return .object(o)
     }
 
     /// Tests: subscribers counted, and whether the producer runs.

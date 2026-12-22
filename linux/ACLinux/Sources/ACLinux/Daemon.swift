@@ -791,6 +791,10 @@ public actor Daemon {
             guard let id = UUID(uuidString: String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-tail".count))
                 .removingPercentEncoding ?? "") else { return .error(400, "Bad session id") }
             return await agentSessionTranscript(id, tailOnly: true)
+        case ("POST", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript-sync"):
+            guard let id = UUID(uuidString: String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-sync".count))
+                .removingPercentEncoding ?? "") else { return .error(400, "Bad session id") }
+            return await agentSessionTranscriptSync(id, req.body)
         case ("POST", let p) where p.hasPrefix("/agent-sessions/"):
             let parts = p.dropFirst("/agent-sessions/".count).split(separator: "/", maxSplits: 1).map(String.init)
             guard parts.count == 2, let id = UUID(uuidString: parts[0].removingPercentEncoding ?? parts[0]) else {
@@ -912,7 +916,7 @@ public actor Daemon {
             var seen = -1
             var lastSent = ContinuousClock.now - .seconds(60)
             func sendWhole() async -> Bool {
-                guard let w = feed.wholeFrame() else { return true }
+                guard let w = feed.wholeFrame(compact: compact) else { return true }
                 do { try await client.write(ByteBuffer(bytes: w.frame)) } catch { return false }
                 seen = w.seq
                 lastSent = .now

@@ -65,7 +65,8 @@ final class ACAutomationServer {
     static func isMutating(_ method: String, path: String) -> Bool {
         guard method != "GET", method != "HEAD" else { return false }
         let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
-        return !(bare.hasSuffix("/exec") || bare.hasSuffix("/file") || bare.hasSuffix("/type"))
+        return !(bare.hasSuffix("/exec") || bare.hasSuffix("/file") || bare.hasSuffix("/type")
+                 || bare.hasSuffix("/transcript-sync"))
     }
 
     /// `/vms/{id}/type` → the id (percent-decoded), else nil.
@@ -195,7 +196,19 @@ final class ACAutomationServer {
     var onAgentSessionGitState: (@MainActor (_ id: UUID) async -> GitFolderState?)?
     /// Returns a vsock connection wrapping a ShellBridge-dequeued one, or nil
     /// if no shell-agent connection is available for that session.
-    var onGetShellConnection: ((_ profileID: String) -> ACShellProxyConnection?)?
+    /// A connection to the workspace's shell agent, waiting up to `seconds`.
+    var onShellConnection: ((_ profileID: String, _ priority: GuestPriority, _ seconds: TimeInterval) async -> ACShellProxyConnection?)?
+
+    /// `onShellConnection` from a request's own thread.
+    private func waitForShell(_ profileID: String, _ priority: GuestPriority = .normal,
+                              seconds: TimeInterval = GuestPriority.wait) -> ACShellProxyConnection? {
+        guard let get = onShellConnection else { return nil }
+        final class Box: @unchecked Sendable { var conn: ACShellProxyConnection? }
+        let box = Box(), done = DispatchSemaphore(value: 0)
+        Task { box.conn = await get(profileID, priority, seconds); done.signal() }
+        done.wait()
+        return box.conn
+    }
     /// A chat message typed into a pane, guarded and confirmed here, next to
     /// the agent (`PaneTypeGuard.runType`): the guard's output, nil when the
     /// machine couldn't be asked. One request for a remote client instead of
@@ -1405,6 +1418,32 @@ final class ACAutomationServer {
                 sendResponse(fd: fd, status: 404, body: ["error": "No transcript"])
             }
 
+        // Sync 2: only what the client hasn't got (TranscriptSync).
+        case ("POST", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript-sync"):
+            guard debugEnabled || isTrustedLocal else {
+                sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return
+            }
+            let idStr = String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-sync".count))
+                .removingPercentEncoding ?? ""
+            guard let sid = UUID(uuidString: idStr) else {
+                sendResponse(fd: fd, status: 400, body: ["error": "Bad session id"]); return
+            }
+            final class Box: @unchecked Sendable { var data: Data? }
+            let box = Box(), sem = DispatchSemaphore(value: 0)
+            let read = onAgentSessionTranscript
+            Task {
+                box.data = await GuestPriority.$current.withValue(bodyJSON["background"] as? Bool == true ? .background : .normal) {
+                    await read?(sid)
+                }
+                sem.signal()
+            }
+            guard sem.wait(timeout: .now() + 90) == .success, let data = box.data else {
+                sendResponse(fd: fd, status: 404, body: ["error": "No transcript", "transcriptSync": true]); return
+            }
+            var out = TranscriptSync.reply(data, to: bodyJSON) { try? ($0 as NSData).compressed(using: .zlib) as Data }
+            out["transcriptSync"] = true
+            sendResponse(fd: fd, status: out["error"] == nil ? 200 : 500, body: out)
+
         // Delegations across hosts. A fat client's own session asks one of
         // ours: POST /delegations/request {to, text, parent_session,
         // parent_label, parent_host} → {id}; then POST /delegations/{id}/
@@ -2337,16 +2376,11 @@ final class ACAutomationServer {
             return
         }
 
-        // Wait up to 10s for a shell connection (matches the browser's behavior).
-        var shellConn: ACShellProxyConnection?
-        for _ in 0..<100 {
-            shellConn = DispatchQueue.main.sync { self.onGetShellConnection?(profileID) }
-            if shellConn != nil { break }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
+        let priority = (bodyJSON["priority"] as? Int).flatMap(GuestPriority.init(rawValue:)) ?? .normal
+        let shellConn = waitForShell(profileID, priority)
         guard var conn = shellConn else {
             sendResponse(fd: fd, status: 502, body: [
-                "error": "No shell connection for '\(profileID)' after 10s — the VM may not be running, the id/name didn't match, or its shell agent hasn't come up yet.",
+                "error": "No shell connection for '\(profileID)' in \(Int(GuestPriority.wait)) s — it's busy, or its shell agent hasn't come up yet.",
             ])
             return
         }
@@ -2370,7 +2404,7 @@ final class ACAutomationServer {
                 return
             case .deadConnection:
                 guard attempt < 3,
-                      let next = DispatchQueue.main.sync(execute: { self.onGetShellConnection?(profileID) })
+                      let next = waitForShell(profileID)
                 else {
                     sendResponse(fd: fd, status: 502, body: [
                         "error": "Shell command execution failed (stale guest connection — retry in a moment)",
@@ -2390,12 +2424,7 @@ final class ACAutomationServer {
     /// to dequeue a shell connection). Used by `RemoteConsent` to drive a tmux
     /// consent popup over SSH.
     public func vmExec(profileID: String, command: String, timeoutSeconds: Int) -> String? {
-        var shellConn: ACShellProxyConnection?
-        for _ in 0..<100 {
-            shellConn = DispatchQueue.main.sync { self.onGetShellConnection?(profileID) }
-            if shellConn != nil { break }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
+        let shellConn = waitForShell(profileID)
         guard var conn = shellConn else { return nil }
         // Same stale-pool retry as handleExec: a dead pooled socket (previous
         // guest boot) fails before the command runs, so the next one is safe.
@@ -2406,7 +2435,7 @@ final class ACAutomationServer {
             case .protocolFailure: return nil
             case .deadConnection:
                 guard attempt < 3,
-                      let next = DispatchQueue.main.sync(execute: { self.onGetShellConnection?(profileID) })
+                      let next = waitForShell(profileID)
                 else { return nil }
                 conn = next
             }
@@ -2461,15 +2490,10 @@ final class ACAutomationServer {
         let cols = bodyJSON["cols"] as? Int ?? 80
         let rows = bodyJSON["rows"] as? Int ?? 24
 
-        var shellConn: ACShellProxyConnection?
-        for _ in 0..<100 {
-            shellConn = DispatchQueue.main.sync { self.onGetShellConnection?(profileID) }
-            if shellConn != nil { break }
-            Thread.sleep(forTimeInterval: 0.1)
-        }
+        let shellConn = waitForShell(profileID, .user)
         guard let conn = shellConn else {
             sendResponse(fd: clientFD, status: 502, body: [
-                "error": "No shell connection for '\(profileID)' after 10s — the VM may not be running or its shell agent hasn't come up yet.",
+                "error": "No shell connection for '\(profileID)' in \(Int(GuestPriority.wait)) s — it's busy, or its shell agent hasn't come up yet.",
             ])
             return
         }

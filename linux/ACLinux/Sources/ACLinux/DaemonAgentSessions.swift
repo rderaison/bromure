@@ -440,19 +440,35 @@ extension Daemon {
     /// one's `size` — a slow client's first look.
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionTranscript h=2afc6fc0b1ecb35b @9936e30c
     func agentSessionTranscript(_ id: UUID, tailOnly: Bool = false) async -> ControlResponse {
-        let data: Data? = await {
-            guard let (engine, s) = await MainActor.run(body: { () -> (AgentSessionEngine, AgentSession)? in
-                guard let st = SessionStores.shared, let e = st.engine, let s = st.sessions.session(id) else { return nil }
-                return (e, s)
-            }) else { return nil }
-            return await engine.readableTranscript(s)
-        }()
+        let data = await readableTranscript(id)
         guard let data else { return .error(404, "No transcript") }
         if tailOnly {
             let tail = SessionTranscriptCache.tail(data, bytes: SessionTranscriptCache.tailBytes)
             return ControlResponse(200, ["transcript": .string(tail.base64EncodedString()), "size": .number(Double(data.count))])
         }
         return ControlResponse(200, ["transcript": .string(data.base64EncodedString())])
+    }
+
+    // @port-skip linux-only: the read shared by the transcript routes
+    private func readableTranscript(_ id: UUID) async -> Data? {
+        guard let (engine, s) = await MainActor.run(body: { () -> (AgentSessionEngine, AgentSession)? in
+            guard let st = SessionStores.shared, let e = st.engine, let s = st.sessions.session(id) else { return nil }
+            return (e, s)
+        }) else { return nil }
+        return await engine.readableTranscript(s)
+    }
+
+    /// Sync 2: only what the client hasn't got (TranscriptSync).
+    // @port-skip linux-only: daemon route plumbing (macOS: AutomationServer's transcript-sync case)
+    func agentSessionTranscriptSync(_ id: UUID, _ body: JSONValue) async -> ControlResponse {
+        let o = (body.foundationObject as? [String: Any]) ?? [:]
+        let data = await GuestPriority.$current.withValue(o["background"] as? Bool == true ? .background : .normal) {
+            await readableTranscript(id)
+        }
+        guard let data else { return ControlResponse(404, ["error": "No transcript", "transcriptSync": true]) }
+        var out = TranscriptSync.reply(data, to: o) { NPMRegistryTransforms.deflateRaw($0) }
+        out["transcriptSync"] = true
+        return ControlResponse(out["error"] == nil ? 200 : 500, JSONValue(foundation: out) ?? .object([:]))
     }
 
     /// The Linux stand-in for the on-device prompt-injection classifier

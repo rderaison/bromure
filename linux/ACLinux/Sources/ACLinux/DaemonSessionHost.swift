@@ -45,7 +45,13 @@ extension Daemon {
         guard let l = live.first(where: { $0.key.caseInsensitiveCompare(profileID.uuidString) == .orderedSame })?.value else {
             throw guestUnavailableError(profileID)
         }
-        let r = try await l.shell.exec(command, timeout: timeout, wait: .seconds(10))
+        let r: GuestShell.Result
+        do { r = try await l.shell.exec(command, timeout: timeout, wait: .seconds(GuestPriority.wait)) }
+        catch GuestShell.ShellError.notReady {
+            // Up, but every connection stayed in use: not unreachable.
+            guard await l.shell.isReady else { throw GuestShell.ShellError.notReady }
+            throw GuestCommandError.unavailable(GuestExecError.busy.errorDescription ?? "busy")
+        }
         guard r.exitCode == 0 else { throw GuestCommandError.failed(exitCode: r.exitCode, stderr: r.stderr) }
         return r.stdout
     }
