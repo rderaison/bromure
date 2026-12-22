@@ -1229,8 +1229,8 @@ struct TraceSummary: ParsableCommand {
             if (r["swaps"] as? Int ?? 0) > 0 { swapReqs += 1 }
             if leakCount(r) > 0 { leakReqs += 1 }
             if r["conversation"] as? Bool ?? false { convs += 1 }
-            up += r["requestBytes"] as? Int ?? 0
-            down += r["responseBytes"] as? Int ?? 0
+            up = saturatingSum(up, r["requestBytes"] as? Int ?? 0)
+            down = saturatingSum(down, r["responseBytes"] as? Int ?? 0)
         }
         print("\(recs.count) requests across \(byHost.count) hosts  (\(kb(up)) up / \(kb(down)) down)")
         let status = byStatus.sorted { $0.key < $1.key }.map { "\($0.key)xx×\($0.value)" }.joined(separator: "  ")

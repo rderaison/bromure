@@ -131,7 +131,8 @@ public struct DeviceGrantClient: Sendable {
                                 sleep: @Sendable (Int) async throws -> Void = { try await Task.sleep(nanoseconds: UInt64($0) * 1_000_000_000) },
                                 now: @Sendable () -> Date = Date.init) async throws -> String {
         let deadline = now().addingTimeInterval(TimeInterval(grant.expiresIn))
-        var interval = max(1, grant.interval)
+        let step = max(1, boundedCount(grant.interval))
+        var interval = step
         // A network blip while the person approves isn't the end: a few
         // transport failures in a row are.
         var unreachable = 0
@@ -151,8 +152,8 @@ public struct DeviceGrantClient: Sendable {
             case .approved(let code): return code
             case .denied: throw DeviceGrantError.denied
             case .expired: throw DeviceGrantError.expired
-            case .pending(let i): if let i { interval = max(1, i) }
-            case .slowDown(let i): interval = max(1, i ?? interval + max(1, grant.interval))
+            case .pending(let i): if let i { interval = max(1, boundedCount(i)) }
+            case .slowDown(let i): interval = max(1, boundedCount(i ?? interval + step))
             }
             if now() >= deadline { throw DeviceGrantError.expired }
         }
@@ -174,8 +175,8 @@ public struct DeviceGrantClient: Sendable {
 
     // @port-skip linux-only: see DeviceGrant
     static func int(_ v: Any?) -> Int? {
-        if let i = v as? Int { return i }
-        if let d = v as? Double { return Int(exactly: d.rounded()) }
+        if let i = v as? Int { return boundedCount(i) }
+        if let d = v as? Double { return Int(exactly: d.rounded()).map(boundedCount) }
         return nil
     }
 

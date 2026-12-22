@@ -689,10 +689,10 @@ public final class SecurityTimeline {
                       decision: SecretFingerprint.redactLegacy(decision),
                       kind: Decision(wire: d["k"] as? String ?? ""),
                       profileID: (d["p"] as? String).flatMap(UUID.init) ?? UUID(),
-                      workspace: d["w"] as? String, count: d["n"] as? Int,
+                      workspace: d["w"] as? String, count: (d["n"] as? Int).map(boundedCount),
                       eventType: d["y"] as? String, detail: anyJSON(d["x"]))
         e.coalesceKey = (d["ck"] as? String).map(SecretFingerprint.redactLegacy)
-        e.denials = d["dn"] as? Int
+        e.denials = (d["dn"] as? Int).map(boundedCount)
         e.firstTime = (d["t0"] as? Double).map { Date(timeIntervalSince1970: $0) }
         e.firewall = Firewall(wire: d["fw"] as? [String: Any])
         e.package = PackageRef(wire: d["pk"] as? String)

@@ -61,6 +61,22 @@ struct DeviceGrantTests {
         #expect(s.sent.first?.1["capability"] as? String == "server")
     }
 
+    /// Int.max seconds, as an integer in the JSON: the wait's sums and its
+    /// nanoseconds must not overflow (a trap takes the daemon down).
+    @Test func anAbsurdIntervalIsBounded() async throws {
+        let m = Int.max
+        let s = Script([(201, started.replacingOccurrences(of: "\"interval\":5,\"expiresIn\":900", with: "\"interval\":\(m),\"expiresIn\":\(m)")),
+                        (200, "{\"status\":\"slow_down\"}"), (200, "{\"status\":\"pending\",\"interval\":\(m)}"),
+                        (200, "{\"status\":\"approved\",\"code\":\"c\"}")])
+        let c = try #require(DeviceGrantClient(base: "https://bromure.io/api", transport: s.transport))
+        let g = try await c.start(deviceName: "h")
+        #expect(g.interval == 1_000_000_000 && g.expiresIn == 1_000_000_000)
+        let sleeps = Sleeps()
+        _ = try await c.waitForApproval(g, sleep: { sleeps.record($0) })
+        #expect(sleeps.seconds == [1_000_000_000, 1_000_000_000, 1_000_000_000])
+        #expect(sleeps.seconds.allSatisfy { !UInt64($0).multipliedReportingOverflow(by: 1_000_000_000).overflow })
+    }
+
     @Test func noDeviceGrantsThereIsUnavailable() async throws {
         let c = try #require(DeviceGrantClient(base: "https://bromure.io/api", transport: Script([(404, "{}")]).transport))
         await #expect(throws: DeviceGrantError.unavailable) { try await c.start(deviceName: "h") }

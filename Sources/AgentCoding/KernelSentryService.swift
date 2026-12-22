@@ -461,7 +461,7 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
         // Ring-full drops and token-bucket rate limiting: both are events the
         // host didn't see, both reported (never silent).
         let newDrops = Self.counter(frame["dropped"]) + Self.counter(frame["rate_limited"])
-        dropped += newDrops
+        dropped = saturatingSum(dropped, newDrops)
         lock.unlock()
         if let expected, seqNum != expected {
             alarm("tampering", "sentry sequence jumped from \(expected &- 1) to \(seqNum) — frames went missing", weight: 20)
