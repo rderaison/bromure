@@ -15,6 +15,8 @@ final class SysopsSession: @unchecked Sendable {
     private var closed = false
     private var refused = false
     /// The console's certificate isn't trusted here, or isn't the approved one.
+    // partial: from PinnedHTTPS's refusal (UpstreamFailure .untrusted), not a URLSession delegate's
+    // @port SysopsTransport.var refused h=be5087084a7b9663 @11a6db9fb
     var certificateRefused: Bool { lock.withLock { refused } }
 
     init(grant: SysopsGrant) {
