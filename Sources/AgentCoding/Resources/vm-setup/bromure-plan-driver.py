@@ -33,6 +33,7 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -58,6 +59,13 @@ def vsock_connect(port):
             raise
         return vsock_relay_connect(port)
     try:
+        # Up to 10 s: the host takes connections on its main thread, and the
+        # kernel's 2 s ran out while it was starting a workspace.
+        # (SO_VM_SOCKETS_CONNECT_TIMEOUT, a struct timeval.)
+        try:
+            s.setsockopt(getattr(socket, "AF_VSOCK", 40), 6, struct.pack("ll", 10, 0))
+        except OSError:
+            pass
         s.connect((HOST_CID, port))
     except BaseException:
         s.close()

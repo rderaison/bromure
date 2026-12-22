@@ -192,6 +192,7 @@ extension SessionDisk {
     /// `vsock_connect`, as the shims use it: direct, or through agentd's relay
     /// when an OpenShell sandbox refuses AF_VSOCK (bromure-agentd.py §4b).
     static let shimVsockConnect = """
+    import struct
     VSOCK_RELAY = os.environ.get("BROMURE_VSOCK_RELAY") or "/tmp/bromure-vsock.sock"
     def vsock_connect(port):
         # The host's `port` over vsock. Under an OpenShell sandbox the seccomp
@@ -204,6 +205,13 @@ extension SessionDisk {
                 raise
             return vsock_relay_connect(port)
         try:
+            # Up to 10 s: the host takes connections on its main thread, and the
+            # kernel's 2 s ran out while it was starting a workspace.
+            # (SO_VM_SOCKETS_CONNECT_TIMEOUT, a struct timeval.)
+            try:
+                s.setsockopt(getattr(socket, "AF_VSOCK", 40), 6, struct.pack("ll", 10, 0))
+            except OSError:
+                pass
             s.connect((HOST_CID, port))
         except BaseException:
             s.close()

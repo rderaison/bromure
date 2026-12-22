@@ -182,6 +182,9 @@ sub dial {
         return connect_relay() if $!{EPERM} || $!{EACCES} || $!{EAFNOSUPPORT};
         die "socket: $!\n";
     }
+    # Up to 10 s, not the kernel's 2: the host takes connections on its main
+    # thread (SO_VM_SOCKETS_CONNECT_TIMEOUT, a struct timeval).
+    setsockopt($s, $AF_VSOCK, 6, pack('l! l!', 10, 0));
     # struct sockaddr_vm
     connect($s, pack('S S L L x4', $AF_VSOCK, 0, $port, $CID_HOST)) or die "connect: $!\n";
     return $s;

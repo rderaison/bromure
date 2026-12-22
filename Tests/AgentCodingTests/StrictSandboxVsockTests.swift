@@ -215,9 +215,11 @@ struct StrictSandboxVsockTests {
         let out = try harness("""
             real = socket.socket
             calls = []
+            options = []
             class Direct:
                 family = 40
                 def __init__(self, *a, **k): pass
+                def setsockopt(self, *a): options.append(a)
                 def connect(self, addr): calls.append(addr)
                 def close(self): pass
             def allowed(family=-1, *a, **k):
@@ -244,12 +246,16 @@ struct StrictSandboxVsockTests {
                     r[name + "_shell"] = [errno.errorcode.get(e.errno), str(e)]
                 h.socket.socket = real
             r["asked"] = asked
+            import struct
+            r["waits"] = [[o[0], o[1], struct.unpack("ll", o[2])[0]] for o in options]
             print(json.dumps(r))
             """, args: [Self.setup.appendingPathComponent("bromure-plan-driver.py").path,
                         Self.setup.appendingPathComponent("bromure-browser-mcp.py").path])
         let r = try #require(try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: Any])
         #expect(r["plan_direct"] as? [AnyHashable] == ["Direct", [2, 5832]])
         #expect(r["browser_direct"] as? [AnyHashable] == ["Direct", [2, 5830]])
+        // Longer than the kernel's 2 s: a busy host answers late.
+        #expect(r["waits"] as? [[Int]] == [[40, 6, 10], [40, 6, 10]])
         #expect(r["plan_relay"] as? String == "hi\n")
         #expect(r["browser_relay"] as? String == "hi\n")
         for name in ["plan", "browser"] {
