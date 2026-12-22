@@ -657,11 +657,11 @@ final class MitmProxy: @unchecked Sendable {
     }
 
     // partial: TCP_NODELAY channel option; SIGPIPE ignored daemon-wide
-    // @port UpstreamPinning.static prepared(_: Int32) h=c7efcd6348fead01 @578d196d
     /// The longest an upstream's TLS handshake is waited for (a test's
     /// proxy waits less).
     var upstreamHandshakeTimeout: TimeAmount = .seconds(30)
 
+    // @port UpstreamPinning.static prepared(_: Int32) h=c7efcd6348fead01 @578d196d
     private func dialOne(host: String, to target: SocketAddress, tls: Bool, ctx: NIOSSLContext,
                          verify: NIOSSLCustomVerificationCallback? = nil,
                          on loop: EventLoop) -> EventLoopFuture<Channel> {
