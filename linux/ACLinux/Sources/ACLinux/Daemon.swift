@@ -891,7 +891,7 @@ public actor Daemon {
 
     /// `GET /host-folders`: this host's folders, for a client picking one to
     /// share. Never past the home folder of the user the daemon runs as.
-    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where HostFolders.isRoute(p): h=0 @0
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, syncMode: String?, testLoginUser: String?) / case ("GET", let p) where HostFolders.isRoute(p): h=efd791cb4fc2827c @06479732a
     func hostFolders(_ requestPath: String) -> ControlResponse {
         let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
         let r = HostFolders.answer(requestPath, home: home, confined: true)
