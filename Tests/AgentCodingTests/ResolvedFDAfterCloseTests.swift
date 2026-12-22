@@ -17,7 +17,7 @@ struct ResolvedFDAfterCloseTests {
         let fn = try #require(src.range(of: "private func wireResolvedFD(channel: Channel, wantReply: Bool, fd: Int32) {"))
         let body = String(src[fn.upperBound...].prefix(1200))
         let check = try #require(body.range(of: "guard channel.isActive else {\n            LibC.close(fd)\n            return\n        }"))
-        let adopt = try #require(body.range(of: "self.master = fd"))
+        let adopt = try #require(body.range(of: "attach(fd, pid: -1, channel: channel)"))
         #expect(check.upperBound <= adopt.lowerBound, "the check must come before the fd is adopted")
     }
 }

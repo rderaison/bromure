@@ -865,15 +865,12 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         // handler can't dealloc before it runs (the callback releases once fired,
         // so no cycle). teardown is idempotent via `terminated`.
         context.channel.closeFuture.whenComplete { [self] _ in
-            let m = master
-            ioQueue.async { self.teardown(pid: self.childPID, master: m) }
+            ioQueue.async { self.teardown() }
         }
     }
 
     func channelInactive(context: ChannelHandlerContext) {
-        let pid = childPID
-        let m = master
-        ioQueue.async { [weak self] in self?.teardown(pid: pid, master: m) }
+        ioQueue.async { [weak self] in self?.teardown() }
         context.fireChannelInactive()
     }
 
@@ -956,6 +953,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     private func deliverInbound(_ bytes: [UInt8], channel: Channel) {
         // The forward/control fd opens asynchronously; buffer bytes that beat it
         // (up to maxPendingInbound: more is a channel that never asked for one).
+        guard !terminated else { return }
         if master < 0 {
             guard pendingInbound.count + bytes.count <= Self.maxPendingInbound,
                   budget?.reserve(bytes.count) ?? true else {
@@ -972,8 +970,30 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         drainOut()
     }
 
-    /// Move any pre-fd bytes into the write buffer once `master` is up. Called on
-    /// `ioQueue` after a bridge sets `master`.
+    /// Make `fd` (and `pid`, the PTY's child, or -1) what this channel is
+    /// pumped to and from. In one ioQueue block: bytes that came in before
+    /// it go out first, ahead of any chunk queued behind this.
+    private func attach(_ fd: Int32, pid: pid_t, channel: Channel) {
+        // Non-blocking first, so the write path can't block on a full buffer.
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        ioQueue.async { [self] in
+            guard !terminated else {   // the channel closed first
+                LibC.close(fd)
+                if pid > 0 { Self.hangUp(pid) }
+                return
+            }
+            master = fd
+            childPID = pid
+            let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
+            src.setEventHandler { [weak self] in self?.pumpReadable(fd, channel: channel, pid: pid) }
+            readSource = src
+            src.resume()
+            updateReadPump()
+            flushPending()
+        }
+    }
+
+    /// Move any pre-fd bytes into the write buffer once `master` is up (`attach`).
     private func flushPending() {
         defer { forwardEOFIfDrained() }
         guard master >= 0, !pendingInbound.isEmpty else { return }
@@ -1065,17 +1085,8 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
             channel.close(promise: nil)
             return
         }
-        master = masterFD
-        childPID = pid
         if wantReply { channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
-
-        // Non-blocking master + a read pump that forwards PTY output to the client.
-        let flags = fcntl(masterFD, F_GETFL)
-        _ = fcntl(masterFD, F_SETFL, flags | O_NONBLOCK)
-        let src = DispatchSource.makeReadSource(fileDescriptor: masterFD, queue: ioQueue)
-        src.setEventHandler { [weak self] in self?.pumpReadable(masterFD, channel: channel, pid: pid) }
-        readSource = src
-        src.resume()
+        attach(masterFD, pid: pid, channel: channel)
     }
 
     // MARK: Fat-client control bridge
@@ -1181,24 +1192,8 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
                 return
             }
         }
-        master = sockFD
-        // Non-blocking BEFORE the flush so the write path can't block on a full
-        // send buffer. Then flush anything the client pipelined ahead of the
-        // bridge coming up (e.g. an exec immediately followed by an HTTP request
-        // on the same channel) — without this a request that beats the
-        // control-socket connect is stranded in pendingInbound and never sent.
-        let flags = fcntl(sockFD, F_GETFL)
-        _ = fcntl(sockFD, F_SETFL, flags | O_NONBLOCK)
-        ioQueue.async { [weak self] in self?.flushPending() }
-        childPID = -1
         if wantReply { channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
-
-        // Read pump that forwards the fd's output to the client, identical in
-        // shape to the PTY pump.
-        let src = DispatchSource.makeReadSource(fileDescriptor: sockFD, queue: ioQueue)
-        src.setEventHandler { [weak self] in self?.pumpReadable(sockFD, channel: channel, pid: -1) }
-        readSource = src
-        src.resume()
+        attach(sockFD, pid: -1, channel: channel)
     }
 
     /// Bridge the SSH channel to a TCP connection to a guest VM (`ip:port`) on
@@ -1320,23 +1315,13 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
             return
         }
         // The channel may have closed while the resolver dialed: its teardown
-        // already ran (with no fd to close), so nothing would ever close this
-        // one. On the event loop, like channelInactive, so the two can't cross.
+        // already ran (with no fd to close), so nothing would ever close this one.
         guard channel.isActive else {
             LibC.close(fd)
             return
         }
-        self.master = fd
-        self.childPID = -1
-        // Non-blocking before flushing pre-fd bytes, so the write path can't block.
-        let flags = fcntl(fd, F_GETFL)
-        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
         if wantReply { channel.triggerUserOutboundEvent(ChannelSuccessEvent(), promise: nil) }
-        ioQueue.async { [weak self] in self?.flushPending() }
-        let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: self.ioQueue)
-        src.setEventHandler { [weak self] in self?.pumpReadable(fd, channel: channel, pid: -1) }
-        self.readSource = src
-        src.resume()
+        attach(fd, pid: -1, channel: channel)
     }
 
     /// Connect a blocking AF_UNIX stream socket to `path`. Returns -1 on failure.
@@ -1364,17 +1349,19 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     private func applyWinsize() {
-        guard master >= 0 else { return }
-        var w = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
-        _ = ioctl(master, UInt(TIOCSWINSZ), &w)
+        let (rows, cols) = (rows, cols)
+        ioQueue.async { [weak self] in
+            guard let self, self.master >= 0 else { return }
+            var w = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
+            _ = ioctl(self.master, UInt(TIOCSWINSZ), &w)
+        }
     }
 
     /// Child exited (PTY EOF): reap it, report exit status, close the channel.
     private func finish(channel: Channel, pid: pid_t, master: Int32) {
         guard !terminated else { return }
         terminated = true
-        cancelReadSource()
-        LibC.close(master)
+        closeMaster()
         var status: Int32 = 0
         if pid > 0 { waitpid(pid, &status, 0) }
         let code = (status & 0x7f) == 0 ? Int((status >> 8) & 0xff) : 0
@@ -1385,19 +1372,38 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
     }
 
     /// Client disconnected: kill the child and clean up.
-    private func teardown(pid: pid_t, master: Int32) {
+    private func teardown() {
         guard !terminated else { return }
         terminated = true
+        closeMaster()
+        if childPID > 0 { Self.hangUp(childPID) }
+    }
+
+    /// Nothing may use the number once it's closed (ioQueue only): a late
+    /// chunk from the client went to whatever connection got it next.
+    private func closeMaster() {
         budget?.release(pendingInbound.count)
         pendingInbound = []
+        outBuffer = []
         cancelReadSource()
         writeSource?.cancel()
         writeSource = nil
         if master >= 0 { LibC.close(master) }
-        if pid > 0 {
-            kill(pid, SIGHUP)
-            var st: Int32 = 0
-            waitpid(pid, &st, WNOHANG)
+        master = -1
+    }
+
+    /// SIGHUP the menu and reap it once it exits, killing it if it hasn't
+    /// after `grace` seconds.
+    static func hangUp(_ pid: pid_t, grace: Double = 5) {
+        kill(pid, SIGHUP)
+        Thread.detachNewThread {
+            var status: Int32 = 0
+            for _ in 0..<Int(grace * 20) {
+                if waitpid(pid, &status, WNOHANG) != 0 { return }
+                usleep(50_000)
+            }
+            kill(pid, SIGKILL)
+            while waitpid(pid, &status, 0) < 0, errno == EINTR {}
         }
     }
 }
