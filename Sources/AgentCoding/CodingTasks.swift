@@ -2578,7 +2578,7 @@ enum PaneTypeGuard {
     /// the conversation, never a menu: a message starting "1." or an answer
     /// quoting "Esc to cancel" held every later message while it showed.
     nonisolated static var menuFunction: String {
-        "_bm() { tmux capture-pane -p -t \"$_bt\" 2>/dev/null | tail -n 30 | tr '[:upper:]' '[:lower:]' "
+        "_bm() { tmux capture-pane -p -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows) | tr '[:upper:]' '[:lower:]' "
             + "| awk -v ag=\"$_ba\" '\(AgentPhrases.dialogLinesAwk)' "
             + "| grep -qE '\(AgentPhrases.menuOpenRegex)'; }; "
     }
@@ -2713,7 +2713,7 @@ enum PaneTypeGuard {
 
     /// The bottom of "$_bt"'s screen with its escapes, for `AgentInputBox`.
     nonisolated static func boxProbeCommand(_ t: PaneTarget) -> String {
-        resolve(t) + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
+        resolve(t) + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
     }
 
     /// Enter (confirmed, `confirmedEnter`) for text already in the box —

@@ -428,8 +428,18 @@ export function composerRow(lines: string[], agent?: string | null): number {
   if (!agent || !DIALOG_REPLACES_COMPOSER.includes(agent)) return -1;
   let at = lines.length - 1;
   while (at >= 0 && !glyphRow(lines[at])) at--;
-  if (at < 0 || numberedRow(lines[at])) return -1;
-  if (at > 0 && (isRule(lines[at - 1]) || trimWS(lines[at - 1]).startsWith('───'))) return at;
+  if (at < 0) return -1;
+  const ruled = at > 0 && (isRule(lines[at - 1]) || trimWS(lines[at - 1]).startsWith('───'));
+  if (numberedRow(lines[at])) {
+    // Alone between Claude's two rules: a message being typed that starts "1.".
+    if (agent !== 'claude' || !ruled) return -1;
+    for (const l of lines.slice(at + 1, at + 9)) {
+      if (numberedRow(l)) return -1;
+      if (isRule(l)) return at;
+    }
+    return -1;
+  }
+  if (ruled) return at;
   return agent === 'codex' && first(trimWS(unboxed(lines[at]))) === '›' ? at : -1;
 }
 

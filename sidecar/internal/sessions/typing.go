@@ -43,6 +43,18 @@ func dialogLines(lines []string, agent string) []string {
 			continue
 		}
 		if numberedRow.MatchString(m[2]) {
+			// Alone between Claude's two rules: a message being typed
+			// that starts "1.", not a dialog's option.
+			if agent == "claude" && i > 0 && ruleRow.MatchString(lines[i-1]) {
+				for _, l := range lines[i+1 : min(len(lines), i+9)] {
+					if numberedRow.MatchString(strings.TrimLeft(l, " \t")) {
+						break
+					}
+					if ruleRow.MatchString(l) {
+						return lines[i+1:]
+					}
+				}
+			}
 			return lines
 		}
 		if i > 0 && ruleRow.MatchString(lines[i-1]) || agent == "codex" && m[1] == "›" {

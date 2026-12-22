@@ -2298,7 +2298,7 @@ final class BeautifiedSessionModel: ObservableObject {
     private func paneTail() async -> String {
         guard let w = provider.activeTabIndex() else { return "" }
         let probe = PaneTypeGuard.resolve(provider.paneTarget(window: w))
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -t \"$_bt\" 2>/dev/null | tail -n 30"
+            + "[ -n \"$_bt\" ] && tmux capture-pane -p -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
         return await provider.execGuest(probe, timeout: 4) ?? ""
     }
 
@@ -2308,7 +2308,7 @@ final class BeautifiedSessionModel: ObservableObject {
         guard let first = restored.first, let w = provider.activeTabIndex() else { return }
         let target = provider.paneTarget(window: w)
         let probe = PaneTypeGuard.resolve(target)
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
+            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
         func ownInBox() async -> Bool {
             let screen = await provider.execGuest(probe, timeout: 8) ?? ""
             if case .text(let d) = AgentInputBox.content(screen) { return AgentInputBox.isOwn(d, of: first.text) }

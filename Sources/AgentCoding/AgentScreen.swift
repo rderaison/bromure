@@ -78,11 +78,18 @@ enum AgentScreen {
     /// The row of the agent's input box, nil when none shows (a dialog took
     /// its place) or the agent isn't one of `dialogReplacesComposer`. Claude
     /// draws it right under a rule (which may carry the session's name);
-    /// Codex's is the last "›" row. A numbered row is a dialog's option.
+    /// Codex's is the last "›" row. A numbered row is a dialog's option, unless
+    /// it stands alone between Claude's two rules: a message being typed
+    /// that starts "1.".
     static func composerRow(_ lines: [String], agent: String?) -> Int? {
         guard let agent, dialogReplacesComposer.contains(agent),
-              let at = lines.indices.last(where: { glyphRow(lines[$0]) }),
-              numberedRow(lines[at]) == nil else { return nil }
+              let at = lines.indices.last(where: { glyphRow(lines[$0]) }) else { return nil }
+        if numberedRow(lines[at]) != nil {
+            guard agent == "claude", at > lines.startIndex, isRule(lines[at - 1])
+                    || lines[at - 1].trimmingCharacters(in: .whitespaces).hasPrefix("───") else { return nil }
+            let under = lines[(at + 1)...].prefix(8).prefix { numberedRow($0) == nil }
+            return under.contains(where: isRule) ? at : nil
+        }
         if at > lines.startIndex {
             let above = lines[at - 1]
             if isRule(above) || above.trimmingCharacters(in: .whitespaces).hasPrefix("───") { return at }
@@ -1009,17 +1016,31 @@ enum AgentPhrases {
         return (Array(Set(footers)).sorted() + rows).joined(separator: "|")
     }
 
+    /// A captured screen's last 30 rows, for the guest's shell, counted from
+    /// the last one with something on it: at the top of a tall window, an
+    /// agent just started leaves the bottom rows blank.
+    static let tailRows = "awk '{l[NR]=$0;s=$0;gsub(/\\033\\[[0-9;:]*m/,\"\",s);if(s~/[^ \\t\\r]/)n=NR} "
+        + "END{for(i=n>30?n-29:1;i<=n;i++)print l[i]}'"
+    /// The same, of a screen already here.
+    static func lastRows(_ screen: String) -> [String] {
+        var rows = screen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        while let last = rows.last, last.allSatisfy(\.isWhitespace) { rows.removeLast() }
+        return Array(rows.suffix(30))
+    }
+
     /// An awk program for the guest: `AgentScreen.dialogLines` over a
     /// lowercased screen, `ag` being the agent in front.
     static let dialogLinesAwk: String = {
         let nbsp = "\u{00a0}"
         let glyphs = "(❯|›|▶|➤|►|→)"
+        let rules = "gsub(/─|━|═|╭|╮|╰|╯|┌|┐|└|┘|╌|┄/,\"\",q)"
         return "{l[NR]=$0} END{g=0;c=0;for(i=1;i<=NR;i++){s=l[i];sub(/^[ \\t]*(│|┃|\\|)?[ \\t]*/,\"\",s);"
             + "if(s~/^\(glyphs)([ \\t]|\(nbsp)|$)/){g=i;b=s}}"
             + "if(g>0&&(ag==\"claude\"||ag==\"codex\")){t=b;sub(/^\(glyphs)([ \\t]|\(nbsp))*/,\"\",t);"
-            + "if(t!~/^\\[?[0-9]+(\\]|[.)]| \\()/){p=l[g-1];gsub(/[ \\t]/,\"\",p);q=p;"
-            + "gsub(/─|━|═|╭|╮|╰|╯|┌|┐|└|┘|╌|┄/,\"\",q);"
-            + "if((p!=\"\"&&q==\"\")||index(p,\"───\")==1||(ag==\"codex\"&&index(b,\"›\")==1))c=g}}"
+            + "p=l[g-1];gsub(/[ \\t]/,\"\",p);q=p;\(rules);r=(p!=\"\"&&q==\"\")||index(p,\"───\")==1;"
+            + "if(t!~/^\\[?[0-9]+(\\]|[.)]| \\()/){if(r||(ag==\"codex\"&&index(b,\"›\")==1))c=g}"
+            + "else if(r&&ag==\"claude\")for(i=g+1;i<=NR&&i<=g+8;i++){p=l[i];gsub(/[ \\t]/,\"\",p);"
+            + "if(p~/^[0-9]+[.)]/)break;q=p;\(rules);if(p!=\"\"&&q==\"\"){c=g;break}}}"
             + "for(i=c+1;i<=NR;i++)print l[i]}"
     }()
 
@@ -1027,7 +1048,7 @@ enum AgentPhrases {
     /// (`tmux capture-pane -p`): its bottom 30 rows, lowercased. `agent`:
     /// who holds the pane, so its input box is told from a dialog.
     static func menuOpen(_ screen: String, agent: String? = nil) -> Bool {
-        let rows = screen.split(separator: "\n", omittingEmptySubsequences: false).suffix(30).map(String.init)
+        let rows = lastRows(screen)
         let tail = AgentScreen.dialogLines(rows, agent: agent).joined(separator: "\n").lowercased()
         if phrases(.footer, agent: nil).contains(where: { tail.contains($0) }) { return true }
         return tail.range(of: "(❯|▶) *[0-9]+[.)]|[0-9] \\((●|○)\\)", options: .regularExpression) != nil

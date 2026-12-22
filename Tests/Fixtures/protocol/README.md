@@ -6,7 +6,8 @@ Bromure AC. Plain data; each implementation has a test that reads these
 files. A case that is wrong is changed here, for all of them.
 
 Read by `Tests/AgentCodingTests/Sidecar/ProtocolFixtureTests.swift` and by
-`sidecar/internal/{sessions,worktrees}/fixtures_test.go`.
+`sidecar/internal/{sessions,worktrees}/fixtures_test.go`; `menu.json` also by
+`web-client/test/menu-fixtures.test.ts`.
 
 - `menu.json`: a tab's screen as plain text (`tmux capture-pane -p`), the
   agent in it (`null`: not known), and whether a menu or an approval is

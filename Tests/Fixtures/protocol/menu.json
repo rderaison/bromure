@@ -82,5 +82,29 @@
     "agent": "claude",
     "open": false,
     "screen": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  },
+  {
+    "name": "a message starting \"1.\" in Claude's input box",
+    "agent": "claude",
+    "open": false,
+    "screen": "● Done.\n──────────────────────────────────────────────────\n❯ 1. fix the parser\n──────────────────────────────────────────────────\n  ? for shortcuts"
+  },
+  {
+    "name": "numbered options between two rules",
+    "agent": "claude",
+    "open": true,
+    "screen": "──────────────────────────────────────────────────\n❯ 1. Yes\n  2. No\n──────────────────────────────────────────────────"
+  },
+  {
+    "name": "an approval at the top of a tall window",
+    "agent": "claude",
+    "open": true,
+    "screen": " Bash command\n   sleep 90\n   Run sleep\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for sleep commands in /home/ubuntu/qa\n   3. No, and tell Claude what to do differently (esc)\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+  },
+  {
+    "name": "an idle agent at the top of a tall window",
+    "agent": "claude",
+    "open": false,
+    "screen": "● Done.\n\n──────────────────────────────────────────────────\n❯ \n──────────────────────────────────────────────────\n  ? for shortcuts\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
   }
 ]

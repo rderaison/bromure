@@ -252,7 +252,7 @@ extension CodingTaskEngine {
 
     nonisolated static func inputProbeCommand(target: PaneTarget) -> String {
         PaneTypeGuard.resolve(target)
-            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | tail -n 30"
+            + "[ -n \"$_bt\" ] && tmux capture-pane -p -e -t \"$_bt\" 2>/dev/null | \(AgentPhrases.tailRows)"
     }
 
     nonisolated static func cursorProbeCommand(target: PaneTarget) -> String {

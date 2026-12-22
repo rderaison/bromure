@@ -499,7 +499,7 @@ final class SwitchboardEngine {
                 let tool = c.tool.rawValue, pid = c.profileID
                 Task {
                     let screen = (try? await delegate.guestExec(profileID: pid,
-                        command: "tmux capture-pane -p -t bromure:\(w) 2>/dev/null | tail -n 30", timeout: 10)) ?? ""
+                        command: "tmux capture-pane -p -t bromure:\(w) 2>/dev/null | \(AgentPhrases.tailRows)", timeout: 10)) ?? ""
                     let key = AgentInterrupt.key(screen: screen, agent: tool)
                     _ = try? await delegate.guestExec(profileID: pid,
                                                       command: "tmux send-keys -t bromure:\(w) \(key)", timeout: 10)

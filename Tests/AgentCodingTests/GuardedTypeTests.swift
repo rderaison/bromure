@@ -402,6 +402,11 @@ struct GuardedTypeTests {
             ("claude", " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel", true),
             ("codex", "• It says Enter to confirm.\n\n› Ask Codex to do anything\n\n  gpt-5 · 90% left", false),
             ("codex", "› run it\n\n  Would you like to run it?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel", true),
+            ("claude", "● Done.\n\(rule)\n❯ 1. fix the parser\n\(rule)\n  ? for shortcuts", false),
+            ("claude", "\(rule)\n❯ 1. Yes\n  2. No\n\(rule)", true),
+            // Drawn at the top of a tall window, blank below.
+            ("claude", claudePermission + String(repeating: "\n", count: 70), true),
+            ("claude", "● Done." + box + String(repeating: "\n", count: 70), false),
             ("kimi", kimiApproval, true),
             // Its dialogs may sit above a box that stays: held, to be safe.
             ("grok", "● Esc to cancel" + box, true),

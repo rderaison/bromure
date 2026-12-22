@@ -21,6 +21,7 @@ import {
   floorProbeCommand, parseFloorProbe, transcriptChunkCommand, parseTranscriptFetch, isForeignConversation,
   transcriptPinForConversation, kimiUnpinnedPin, paneTargetChat, paneTargetJSON, typeOutcome, keysCommand,
   answerKeysCommand, resolvePaneTarget, FAT_CLIENT_HISTORY_BYTES_HINT, type TranscriptPin, type PaneTarget, type TypeOutcome,
+  TAIL_ROWS,
 } from '../transcript/guestCommands';
 import { builtInCommands, discoveryCommand, parseDiscovery, type SlashCommand } from './slash';
 import { toolDisplayName } from '../sessionState';
@@ -514,7 +515,7 @@ export class ChatModel {
   private async paneTail(): Promise<string> {
     const t = this.target();
     if (!t) return '';
-    try { return await this.exec(resolvePaneTarget(t) + '[ -n "$_bt" ] && tmux capture-pane -p -t "$_bt" 2>/dev/null | tail -n 30', 4); }
+    try { return await this.exec(resolvePaneTarget(t) + '[ -n "$_bt" ] && tmux capture-pane -p -t "$_bt" 2>/dev/null | ' + TAIL_ROWS, 4); }
     catch { return ''; }
   }
 

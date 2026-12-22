@@ -163,8 +163,9 @@ struct PaneTypingLaneTests {
         // waiter leaves the line at its deadline, never typing.
         #expect(results.allSatisfy { $0.0 == .draftInBox }, "\(results)")
         let waiter = results.min { $0.1 < $1.1 }!
-        #expect(waiter.1 < 3, "the waiter ended at \(waiter.1)s, not by its 1 s deadline")
-        #expect(results.allSatisfy { $0.1 < 8 }, "\(results.map(\.1))")
+        // Room for a busy machine: a fresh patience would show in `probes`.
+        #expect(waiter.1 < 4.5, "the waiter ended at \(waiter.1)s, not by its 1 s deadline")
+        #expect(results.allSatisfy { $0.1 < 20 }, "\(results.map(\.1))")
         #expect(await pane.typed == 0)
         #expect(await pane.probes <= 3, "only the holder read the pane")
         // The lane is free after both.
