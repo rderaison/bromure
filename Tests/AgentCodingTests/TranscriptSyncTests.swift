@@ -74,6 +74,19 @@ struct TranscriptSyncTests {
         #expect(inbox.contains("fetchSessionTranscriptTail(s.id, background: true)"))
     }
 
+    @Test("every answer of the route says it's here, refusals too")
+    func alwaysFlagged() throws {
+        let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for (file, end) in [("Sources/AgentCoding/AutomationServer.swift", "// Delegations across hosts."),
+                            ("linux/ACLinux/Sources/ACLinux/Daemon.swift", "return await agentSessionTranscriptSync")] {
+            let s = try String(contentsOf: top.appendingPathComponent(file), encoding: .utf8)
+            let from = try #require(s.range(of: "p.hasSuffix(\"/transcript-sync\"):"))
+            let route = s[from.upperBound...].prefix(upTo: try #require(s.range(of: end, range: from.upperBound..<s.endIndex)).lowerBound)
+            let refusals = route.split(separator: "\n").filter { $0.contains("\"error\": \"") || $0.contains(".error(") }
+            #expect(!refusals.isEmpty && refusals.allSatisfy { $0.contains("\"transcriptSync\": true") }, Comment(rawValue: file))
+        }
+    }
+
     @Test("a Sync 2 client isn't sent the security rows it fetches itself")
     func syncBody() {
         let rows = [["seq": 1]]

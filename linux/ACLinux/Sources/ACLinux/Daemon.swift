@@ -793,7 +793,7 @@ public actor Daemon {
             return await agentSessionTranscript(id, tailOnly: true)
         case ("POST", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript-sync"):
             guard let id = UUID(uuidString: String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-sync".count))
-                .removingPercentEncoding ?? "") else { return .error(400, "Bad session id") }
+                .removingPercentEncoding ?? "") else { return .error(400, "Bad session id", ["transcriptSync": true]) }
             return await agentSessionTranscriptSync(id, req.body)
         case ("POST", let p) where p.hasPrefix("/agent-sessions/"):
             let parts = p.dropFirst("/agent-sessions/".count).split(separator: "/", maxSplits: 1).map(String.init)

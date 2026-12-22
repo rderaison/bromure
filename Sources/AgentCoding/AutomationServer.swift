@@ -1420,13 +1420,15 @@ final class ACAutomationServer {
 
         // Sync 2: only what the client hasn't got (TranscriptSync).
         case ("POST", let p) where p.hasPrefix("/agent-sessions/") && p.hasSuffix("/transcript-sync"):
+            // Every answer says the route is here: without that, a client takes
+            // this for an older server and stops asking.
             guard debugEnabled || isTrustedLocal else {
-                sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return
+                sendResponse(fd: fd, status: 403, body: ["error": "Local only", "transcriptSync": true]); return
             }
             let idStr = String(p.dropFirst("/agent-sessions/".count).dropLast("/transcript-sync".count))
                 .removingPercentEncoding ?? ""
             guard let sid = UUID(uuidString: idStr) else {
-                sendResponse(fd: fd, status: 400, body: ["error": "Bad session id"]); return
+                sendResponse(fd: fd, status: 400, body: ["error": "Bad session id", "transcriptSync": true]); return
             }
             final class Box: @unchecked Sendable { var data: Data? }
             let box = Box(), sem = DispatchSemaphore(value: 0)

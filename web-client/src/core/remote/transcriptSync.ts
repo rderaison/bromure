@@ -43,11 +43,12 @@ type Request = (body: Record<string, unknown>) => Promise<any>;
 
 /** The conversations held for one server, the latest used first to stay. */
 export class TranscriptCopies {
-  /** The server has no such route (an older one). */
-  unsupported = false;
+  /** The server has no such route (an older one): asked again after a
+   *  minute, it may have been updated or the answer was a passing error. */
+  private oldServerUntil = 0;
   private copies = new Map<string, TranscriptCopy>();
   private running = new Map<string, Promise<unknown>>();
-  constructor(private limit = 96 * 1024 * 1024) {}
+  constructor(private limit = 96 * 1024 * 1024, private now = () => Date.now()) {}
 
   /** The conversation up to date (`page`: its last part will do when none is
    *  held); null when it can't be read, undefined when the server can't sync. */
@@ -61,11 +62,11 @@ export class TranscriptCopies {
   }
 
   private async readNow(id: string, request: Request, page?: number, background = false) {
-    if (this.unsupported) return undefined;
+    if (this.now() < this.oldServerUntil) return undefined;
     let have = this.copies.get(id) ?? null;
     if (!page && have && have.start > 0) have = null;   // all of it is asked for
     const reply = await request(await syncRequest(have, page, background));
-    if (reply?.transcriptSync !== true) { this.unsupported = true; return undefined; }
+    if (reply?.transcriptSync !== true) { this.oldServerUntil = this.now() + 60_000; return undefined; }
     const c = reply.error ? null : await applySync(reply, have);
     if (!c?.data.length) return null;
     this.copies.delete(id);

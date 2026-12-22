@@ -46,9 +46,16 @@ describe('conversation sync', () => {
     expect(dec((await good)!.data)).toBe('x\n');
   });
   it('an older server, and an answer that makes no sense', async () => {
-    const c = new TranscriptCopies();
+    let now = 1000;
+    const c = new TranscriptCopies(undefined, () => now), s = server(() => 'x\n');
     expect(await c.read('a', async () => ({ error: 'Not found' }))).toBeUndefined();
-    expect(c.unsupported).toBe(true);
+    expect(await c.read('b', s.request)).toBeUndefined();
+    expect(s.sent).toHaveLength(0);
+    now += 60_001;   // updated meanwhile
+    expect(dec((await c.read('b', s.request))!.data)).toBe('x\n');
+    // A refusal from the route itself says nothing about the next one.
+    expect(await c.read('c', async () => ({ error: 'Bad session id', transcriptSync: true }))).toBeNull();
+    expect(dec((await c.read('d', s.request))!.data)).toBe('x\n');
     expect(await applySync({ size: 9, from: 0, z: z('x') }, null)).toBeNull();
     expect(await applySync({ size: 1, from: 2 }, null)).toBeNull();
   });
