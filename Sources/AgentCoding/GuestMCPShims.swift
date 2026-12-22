@@ -194,6 +194,22 @@ extension SessionDisk {
     static let shimVsockConnect = """
     import struct
     VSOCK_RELAY = os.environ.get("BROMURE_VSOCK_RELAY") or "/tmp/bromure-vsock.sock"
+    def raw_setsockopt(fd, level, option, value):
+        # libc's setsockopt: Python's passes only an int (a u64) on an AF_VSOCK
+        # socket, which SO_VM_SOCKETS_CONNECT_TIMEOUT refuses (EINVAL), and bytes
+        # are a TypeError there.
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)   # the process's own: libc, no ldconfig run
+        return libc.setsockopt(fd, level, option, value, len(value))
+
+    def vsock_wait(s, seconds=10):
+        # SO_VM_SOCKETS_CONNECT_TIMEOUT (6), a struct timeval. Best effort: without
+        # it, the kernel's 2 s.
+        try:
+            raw_setsockopt(s.fileno(), getattr(socket, "AF_VSOCK", 40), 6, struct.pack("ll", seconds, 0))
+        except Exception:
+            pass
+
     def vsock_connect(port):
         # The host's `port` over vsock. Under an OpenShell sandbox the seccomp
         # filter refuses AF_VSOCK (EPERM): then through agentd's relay, which
@@ -207,11 +223,7 @@ extension SessionDisk {
         try:
             # Up to 10 s: the host takes connections on its main thread, and the
             # kernel's 2 s ran out while it was starting a workspace.
-            # (SO_VM_SOCKETS_CONNECT_TIMEOUT, a struct timeval.)
-            try:
-                s.setsockopt(getattr(socket, "AF_VSOCK", 40), 6, struct.pack("ll", 10, 0))
-            except OSError:
-                pass
+            vsock_wait(s)
             s.connect((HOST_CID, port))
         except BaseException:
             s.close()

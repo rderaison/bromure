@@ -219,7 +219,8 @@ struct StrictSandboxVsockTests {
             class Direct:
                 family = 40
                 def __init__(self, *a, **k): pass
-                def setsockopt(self, *a): options.append(a)
+                def fileno(self): return 7
+                def setsockopt(self, *a): raise TypeError("Python's setsockopt takes only an int on AF_VSOCK")
                 def connect(self, addr): calls.append(addr)
                 def close(self): pass
             def allowed(family=-1, *a, **k):
@@ -232,6 +233,7 @@ struct StrictSandboxVsockTests {
             for name, path, port in (("plan", sys.argv[2], 5832), ("browser", sys.argv[3], 5830)):
                 h = load(name, path)
                 h.VSOCK_RELAY = RELAY
+                h.raw_setsockopt = lambda *a: options.append(a) or 0
                 h.socket.socket = allowed
                 d = h.vsock_connect(port)
                 r[name + "_direct"] = [type(d).__name__, list(calls[-1])]
@@ -247,7 +249,7 @@ struct StrictSandboxVsockTests {
                 h.socket.socket = real
             r["asked"] = asked
             import struct
-            r["waits"] = [[o[0], o[1], struct.unpack("ll", o[2])[0]] for o in options]
+            r["waits"] = [[o[0], o[1], o[2]] + list(struct.unpack("ll", o[3])) for o in options]
             print(json.dumps(r))
             """, args: [Self.setup.appendingPathComponent("bromure-plan-driver.py").path,
                         Self.setup.appendingPathComponent("bromure-browser-mcp.py").path])
@@ -255,7 +257,9 @@ struct StrictSandboxVsockTests {
         #expect(r["plan_direct"] as? [AnyHashable] == ["Direct", [2, 5832]])
         #expect(r["browser_direct"] as? [AnyHashable] == ["Direct", [2, 5830]])
         // Longer than the kernel's 2 s: a busy host answers late.
-        #expect(r["waits"] as? [[Int]] == [[40, 6, 10], [40, 6, 10]])
+        // Through libc (raw_setsockopt): Python's own takes only an int on an
+        // AF_VSOCK socket, and this option a struct timeval.
+        #expect(r["waits"] as? [[Int]] == [[7, 40, 6, 10, 0], [7, 40, 6, 10, 0]])
         #expect(r["plan_relay"] as? String == "hi\n")
         #expect(r["browser_relay"] as? String == "hi\n")
         for name in ["plan", "browser"] {
