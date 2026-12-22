@@ -21,7 +21,10 @@ enum HostFolders {
 
     /// The answer to `requestPath`. `confined`: nothing outside `home` is
     /// listed or named, whatever is asked: "..", or a link that leads out.
-    static func answer(_ requestPath: String, home: String, confined: Bool,
+    /// `excluding`: folders never listed, opened or named, as if outside
+    /// the home (a Linux server's own state, data and runtime folders),
+    /// whatever links lead to them.
+    static func answer(_ requestPath: String, home: String, confined: Bool, excluding: [String] = [],
                        limit: Int = limit) -> (status: Int, body: [String: Any]) {
         var asked: String?
         if let query = requestPath.split(separator: "?", maxSplits: 1).dropFirst().first {
@@ -34,17 +37,20 @@ enum HostFolders {
                 asked = v
             }
         }
-        guard let root = resolved(home) else { return refusal(500, "unreadable", "The home folder can't be read.") }
+        // Unreadable (a home ProtectHome hides): said, and nothing else tried.
+        guard let root = resolved(home) else { return refusal(403, "unreadable", "The home folder can't be read.") }
+        let fenced = excluding.compactMap(resolved)
+        func shut(_ p: String) -> Bool { fenced.contains { contains($0, p) } }
         var path = asked.flatMap { $0.isEmpty ? nil : $0 } ?? root
         if path == "~" { path = root } else if path.hasPrefix("~/") { path = root + path.dropFirst() }
         guard isAbsolute(path), !path.contains("\0") else {
             return refusal(400, "invalid", "The folder's path must be a full one.")
         }
         let real = resolved(path)
-        if confined {
-            // The same answer whether or not it exists: what's outside isn't told.
-            let inside = real.map { contains(root, $0) } ?? contains(root, (path as NSString).standardizingPath)
-            guard inside else { return refusal(403, "outside", "Only folders in the home folder can be shared from here.") }
+        // The same answer whether or not it exists: what's outside isn't told.
+        let at = real ?? (path as NSString).standardizingPath
+        guard !confined || contains(root, at), !shut(at) else {
+            return refusal(403, "outside", "Only folders in the home folder can be shared from here.")
         }
         var isDir: ObjCBool = false
         guard let real, FileManager.default.fileExists(atPath: real, isDirectory: &isDir), isDir.boolValue else {
@@ -59,7 +65,9 @@ enum HostFolders {
         for name in names.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
             var dir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: base + name, isDirectory: &dir), dir.boolValue else { continue }
-            if confined, !(resolved(base + name).map { contains(root, $0) } ?? false) { continue }
+            if confined || !fenced.isEmpty {
+                guard let r = resolved(base + name), !confined || contains(root, r), !shut(r) else { continue }
+            }
             if folders.count == limit { truncated = true; break }
             folders.append(["name": name, "path": base + name])
         }
