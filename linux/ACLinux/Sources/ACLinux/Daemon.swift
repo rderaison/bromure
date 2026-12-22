@@ -2034,7 +2034,7 @@ public actor Daemon {
     /// no connection to its shell agent comes free in time (`priority`:
     /// GuestPriority, who gets the next one first).
     // partial: no dead-pool flush-and-retry beyond GuestShell's pre-write skip
-    // @port ACAutomationServer.handleExec(fd: Int32, profileID: String, bodyJSON: [String:Any]) h=009a8b0b81d659a5 @7dd92fdf
+    // @port ACAutomationServer.handleExec(fd: Int32, profileID: String, bodyJSON: [String:Any]) h=e1aad6d13f6b49e7 @3b8ce664
     // partial: exec answers 409 with state off/suspended at once from the VM record
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onVMRunState h=9e3b6637f279cd88 @d3ebbda2
     func exec(_ rec: VMRecord, _ body: JSONValue) async -> ControlResponse {
@@ -2048,18 +2048,32 @@ public actor Daemon {
             let s = rec.state == .stopped ? "off" : rec.state.rawValue
             return .error(409, "VM '\(rec.name)' is \(s)", ["state": .string(s)])
         }
+        return await Self.exec(command, on: l.shell, name: rec.name, body)
+    }
+
+    /// The body's `priority`, GuestPriority's raw value; anything else
+    /// (missing, out of range, not a whole number) is .normal, as on macOS.
+    // @port-skip linux-only: handleExec's `bodyJSON["priority"] as? Int` read, apart for its test
+    static func execPriority(_ body: JSONValue) -> GuestPriority {
+        guard let n = body["priority"]?.numberValue, let i = Int(exactly: n) else { return .normal }
+        return GuestPriority(rawValue: i) ?? .normal
+    }
+
+    /// exec's guest half: `command` over `shell`, with the body's `timeout`
+    /// and `priority` (execPriority).
+    // @port-skip linux-only: exec's guest half, apart so it's testable without a running VM
+    static func exec(_ command: String, on shell: GuestShell, name: String, _ body: JSONValue) async -> ControlResponse {
         let timeout = body["timeout"]?.intValue(in: 0...1_000_000) ?? 30
-        let priority = body["priority"]?.intValue(in: 0...2).flatMap(GuestPriority.init(rawValue:)) ?? .normal
         do {
-            let r = try await GuestPriority.$current.withValue(priority) {
-                try await l.shell.exec(command, timeout: timeout, wait: .seconds(GuestPriority.wait))
+            let r = try await GuestPriority.$current.withValue(execPriority(body)) {
+                try await shell.exec(command, timeout: timeout, wait: .seconds(GuestPriority.wait))
             }
             return ControlResponse(200, ["stdout": .string(r.stdout), "stderr": .string(r.stderr),
                                          "exitCode": .number(Double(r.exitCode))])
         } catch GuestShell.ShellError.noReply(let why) {
-            return .error(502, "The command may have run; no reply from '\(rec.name)' (\(why)). Not retried.")
+            return .error(502, "The command may have run; no reply from '\(name)' (\(why)). Not retried.")
         } catch {
-            return .error(502, "No shell connection for '\(rec.name)' in \(Int(GuestPriority.wait)) s — it's busy, or its shell agent hasn't come up yet.")
+            return .error(502, "No shell connection for '\(name)' in \(Int(GuestPriority.wait)) s — it's busy, or its shell agent hasn't come up yet.")
         }
     }
 
