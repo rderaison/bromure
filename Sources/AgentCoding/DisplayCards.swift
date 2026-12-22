@@ -850,7 +850,13 @@ enum VegaRenderer {
         if (spec.width === undefined) spec.width = 'container';
         if (window.__fill && spec.height === undefined) spec.height = 'container';
         if (spec.autosize === undefined) spec.autosize = { type: 'fit', contains: 'padding' };
-        const opts = { actions: false, renderer: 'svg', config: theme(window.__dark) };
+        // The spec's own embed options would win over these.
+        if (spec.usermeta) delete spec.usermeta.embedOptions;
+        // A chart carries its data: it's drawn on this Mac, outside the
+        // workspace and its network rules, so it loads nothing.
+        const refuse = () => Promise.reject(new Error('Charts load nothing.'));
+        const opts = { actions: false, renderer: 'svg', config: theme(window.__dark), ast: true,
+                       loader: { load: refuse, sanitize: refuse, http: refuse, file: refuse } };
         const res = await vegaEmbed('#c', spec, opts);
         const report = () => post('vegaSize', Math.ceil(document.getElementById('c').getBoundingClientRect().height) + 4);
         report();
@@ -868,6 +874,7 @@ enum VegaRenderer {
         let size = fill ? "html, body, #c { height: 100%; }" : ""
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
           html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;

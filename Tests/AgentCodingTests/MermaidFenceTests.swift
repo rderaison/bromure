@@ -21,6 +21,13 @@ struct MermaidFenceTests {
         #expect(MermaidRenderer.html(source: "x", dark: true).contains("window.__dark = true"))
     }
 
+    @Test("A chart loads nothing from this Mac's network") func chartLoadsNothing() {
+        #expect(VegaRenderer.initScript.contains("loader: { load: refuse, sanitize: refuse, http: refuse, file: refuse }"))
+        #expect(VegaRenderer.initScript.contains("delete spec.usermeta.embedOptions"))
+        #expect(VegaRenderer.html(spec: "{}", dark: false, fill: false)
+            .contains("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"))
+    }
+
     @Test("Init script resolves the esbuild namespace and reports size/error") func initScript() {
         let js = MermaidRenderer.initScript
         #expect(js.contains("__esbuild_esm_mermaid_nm"))
