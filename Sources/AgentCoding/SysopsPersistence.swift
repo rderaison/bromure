@@ -51,10 +51,15 @@ struct SysopsVault {
         [kSecClass: kSecClassGenericPassword, kSecUseDataProtectionKeychain: true,
          kSecAttrService: "io.bromure.agentic-coding.sysops.v1", kSecAttrAccount: id.uuidString]
     }
-    private static func check(_ code: OSStatus) throws {
-        guard code == errSecSuccess else {
-            throw SysopsLink.Failure("Couldn’t access the Sysops login in Keychain (\(code)). Unlock your Mac and try again.")
-        }
+    /// After the first unlock since startup, as Bromure's other secrets: a
+    /// server's screen is locked most of the time, and "when unlocked" refused
+    /// every save there (errSecInteractionNotAllowed).
+    static let access = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    static func check(_ code: OSStatus) throws {
+        guard code != errSecSuccess else { return }
+        throw SysopsLink.Failure(code == errSecInteractionNotAllowed
+            ? "Keychain is locked on this Mac (\(code)). Unlock it once, then try again."
+            : "Keychain refused the Sysops login (\(code)).")
     }
     static let local = SysopsVault(read: { id in
         var query = key(id)
@@ -64,6 +69,9 @@ struct SysopsVault {
         let result = SecItemCopyMatching(query as CFDictionary, &item)
         if result == errSecItemNotFound { return nil }
         try check(result)
+        // One saved "when unlocked" by an earlier version: readable with the
+        // screen locked from now on.
+        _ = SecItemUpdate(key(id) as CFDictionary, [kSecAttrAccessible: access] as CFDictionary)
         return item as? Data
     }, write: { id, data in
         var query = key(id)
@@ -72,8 +80,13 @@ struct SysopsVault {
             if result != errSecItemNotFound { try check(result) }
             return
         }
-        let fields: [CFString: Any] = [kSecValueData: data, kSecAttrAccessible: kSecAttrAccessibleWhenUnlockedThisDeviceOnly]
-        let status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        let fields: [CFString: Any] = [kSecValueData: data, kSecAttrAccessible: access]
+        var status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+        // An earlier version's item can't be changed with the screen locked,
+        // only replaced; what it holds is out of date by now.
+        if status == errSecInteractionNotAllowed, SecItemDelete(query as CFDictionary) == errSecSuccess {
+            status = errSecItemNotFound
+        }
         if status == errSecItemNotFound {
             query.merge(fields) { _, new in new }
             try check(SecItemAdd(query as CFDictionary, nil))
@@ -126,7 +139,14 @@ final class SysopsLogins: SysopsLoginStore {
         let task = Task { @MainActor in
             defer { restoring[id] = nil; pending[id] = nil }
             do {
-                guard !Task.isCancelled, let bytes = try vault.read(id) else { return }
+                guard !Task.isCancelled else { return }
+                let saved: Data?
+                do { saved = try vault.read(id) } catch {
+                    // The login itself may be fine: say what kept it from being read.
+                    failures[id] = "Couldn’t read the saved Sysops login: " + SysopsWorkspace.reason(error)
+                    return
+                }
+                guard let bytes = saved else { return }
                 let grant = try JSONDecoder().decode(SysopsGrant.self, from: bytes).checked(for: id)
                 let link = SysopsLink(saved: grant, session: session)
                 pending[id] = link

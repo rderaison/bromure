@@ -59,6 +59,11 @@ enum SysopsWorkspace {
         }
     }
 
+    /// Why the server's own login store refused, as it says it.
+    static func reason(_ error: Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? "\(error)"
+    }
+
     private static var installing = Set<UUID>()
 
     static func handle(_ body: [String: Any], profile: (UUID) -> Profile?,
@@ -72,7 +77,7 @@ enum SysopsWorkspace {
         guard !installing.contains(id) else { return (409, ["error": "A connection is already in progress."]) }
         if action == "forget" {
             do { try logins.forget(id); return (200, ["connected": false]) }
-            catch { return (500, ["error": "Couldn’t remove the login on the server."]) }
+            catch { return (500, ["error": "Couldn’t remove the login on the server: \(reason(error))"]) }
         }
         guard eligible(target) else { return (409, ["error": "This workspace replaces the built-in Infrastructure MCP server."]) }
         switch action {
@@ -111,7 +116,8 @@ enum SysopsWorkspace {
                     else { try logins.forget(id) }
                 } catch {
                     link.disconnect()
-                    return (500, ["error": "The server couldn’t save the login. Check its login store, or turn off “Remember this login on the server”."])
+                    FileHandle.standardError.write(Data("[sysops] couldn't save the login: \(reason(error))\n".utf8))
+                    return (500, ["error": "The server couldn’t save the login: \(reason(error)) You can also turn off “Remember this login on the server”."])
                 }
                 SysopsLink.connections[id] = link
             } catch {

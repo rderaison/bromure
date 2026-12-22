@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import bromure_ac
 
@@ -431,5 +432,37 @@ extension SysopsTests {
         #expect(tools?.contains("fleet_access") == true)
         #expect(try await send("forget", id).status == 200)
         #expect(vault.isEmpty && SysopsLink.connections[id] == nil)
+    }
+
+    @Test("a login store that refuses says why, saves nothing and leaves nothing connected")
+    func refusedLoginStore() async throws {
+        let target = Profile(name: "remote", tool: .claude, authMode: .subscription, apiKey: nil), id = target.id
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let session = URLSession(configuration: config)
+        defer {
+            SysopsLink.connections[id] = nil
+            SysopsFixture.lock.withLock { SysopsFixture.posts = [] }
+        }
+        let logins = SysopsLogins(vault: .init(read: { _ in try SysopsVault.check(errSecInteractionNotAllowed); return nil },
+                                               write: { _, _ in try SysopsVault.check(errSecInteractionNotAllowed) }))
+        let state = MCPOAuthState(clientID: "fixture", authorizationEndpoint: "", tokenEndpoint: "https://lab.invalid/oauth/token",
+                                  accessToken: "fixture-access", refreshToken: "fixture-refresh")
+        let grant = SysopsGrant(workspace: id, endpoint: try SysopsLink.endpoint(for: "https://lab.invalid"), fingerprint: "p", state: state)
+        let body: [String: Any] = ["workspace": id.uuidString, "action": "connect", "remember": true,
+                                   "grant": try JSONEncoder().encode(grant).base64EncodedString()]
+        let r = await SysopsWorkspace.handle(body, profile: { _ in target }, bind: { _ in }, logins: logins, session: session)
+        let said = r.1["error"] as? String ?? ""
+        #expect(r.0 == 500 && said.contains("Keychain is locked") && said.contains("-25308"), "\(r)")
+        #expect(SysopsLink.connections[id] == nil)
+        let status = await SysopsWorkspace.handle(["workspace": id.uuidString, "action": "status"], profile: { _ in target },
+                                                  bind: { _ in }, logins: logins, session: session)
+        #expect((status.1["problem"] as? String ?? "").contains("Keychain is locked"), "\(status)")
+    }
+
+    @Test("the login is readable with the screen locked, as a server's is")
+    func savedForALockedScreen() {
+        #expect(SysopsVault.access as String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+        #expect(BACEnrollmentStore.keychainAccess as String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
     }
 }

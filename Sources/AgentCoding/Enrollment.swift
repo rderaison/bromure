@@ -263,6 +263,11 @@ public enum BACEnrollmentStore {
     // data-protection keychain is app-scoped with no UI (same choice as
     // SecretsVault).
     #if canImport(Security)
+    /// After the first unlock since startup, as SecretsVault: "when unlocked"
+    /// refused reads and saves while the screen is locked, a server's usual
+    /// state -- and a save replaces, so it lost what was there.
+    static let keychainAccess = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
     private static func storeKeychain(account: String, data: Data) throws {
         deleteKeychain(account: account)
         let attrs: [String: Any] = [
@@ -270,7 +275,7 @@ public enum BACEnrollmentStore {
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrAccessible as String: keychainAccess,
             kSecUseDataProtectionKeychain as String: true,
         ]
         let status = SecItemAdd(attrs as CFDictionary, nil)
@@ -285,12 +290,24 @@ public enum BACEnrollmentStore {
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
             kSecReturnData as String: true,
+            kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecUseDataProtectionKeychain as String: true,
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecSuccess, let data = result as? Data { return data }
+        if status == errSecSuccess, let item = result as? [String: Any], let data = item[kSecValueData as String] as? Data {
+            // Saved "when unlocked" by an earlier version: moved over.
+            if item[kSecAttrAccessible as String] as? String != keychainAccess as String {
+                SecItemUpdate([
+                    kSecClass as String: kSecClassGenericPassword,
+                    kSecAttrService as String: keychainService,
+                    kSecAttrAccount as String: account,
+                    kSecUseDataProtectionKeychain as String: true,
+                ] as CFDictionary, [kSecAttrAccessible as String: keychainAccess] as CFDictionary)
+            }
+            return data
+        }
         // Pre-migration installs stored this in the legacy login keychain
         // (ACL-prompting). Read it once, move it over, delete the old item.
         let legacy: [String: Any] = [
