@@ -195,7 +195,14 @@ extension ACAppDelegate {
                isPlanar: false, colorSpaceName: .deviceRGB,
                bytesPerRow: 0, bitsPerPixel: 0) {
             rep.size = bounds.size
+            // A list's selection is a material blended with what's behind
+            // the window: drawn offscreen it's a black block over its label.
+            // Draw the rows unselected and tint them here.
+            let rows = Self.selectedRows(in: content)
+            rows.forEach { $0.isSelected = false }
             content.cacheDisplay(in: bounds, to: rep)
+            rows.forEach { $0.isSelected = true }
+            Self.tint(rows, in: content, on: rep)
             if let data = rep.representation(using: .png, properties: [:]) {
                 try? data.write(to: URL(fileURLWithPath: path))
                 dump["png"] = path
@@ -203,6 +210,25 @@ extension ACAppDelegate {
             }
         }
         return dump
+    }
+
+    private static func selectedRows(in view: NSView) -> [NSTableRowView] {
+        if let row = view as? NSTableRowView { return row.isSelected && !row.isHiddenOrHasHiddenAncestor ? [row] : [] }
+        return view.subviews.flatMap(selectedRows)
+    }
+
+    private static func tint(_ rows: [NSTableRowView], in content: NSView, on rep: NSBitmapImageRep) {
+        guard !rows.isEmpty, let context = NSGraphicsContext(bitmapImageRep: rep) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = context
+        let dark = content.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        (dark ? NSColor.white : .black).withAlphaComponent(dark ? 0.1 : 0.06).setFill()
+        for row in rows {
+            var r = content.convert(row.bounds, from: row).insetBy(dx: 10, dy: 0)
+            if content.isFlipped { r.origin.y = content.bounds.height - r.maxY }
+            NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8).fill()
+        }
     }
 
     /// AppleScript bridge: sessions currently on screen (hosted pane whose

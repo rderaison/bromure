@@ -2300,7 +2300,7 @@ struct ProfileEditorView: View {
                 Text("Git Identity").font(.headline)
                 TextField("user.name", text: $draft.gitUserName, prompt: Text("Your Name"))
                     .textFieldStyle(.roundedBorder)
-                TextField("user.email", text: $draft.gitUserEmail, prompt: Text("you@example.com"))
+                TextField("user.email", text: $draft.gitUserEmail, prompt: Text(verbatim: "you@example.com"))
                     .textFieldStyle(.roundedBorder)
                 Text("Written to ~/.gitconfig in the VM. Leave both blank to keep git's defaults.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -6381,11 +6381,11 @@ private struct MCPServerRow: View {
                 TextField("Arguments", text: Binding(
                     get: { server.arguments.joined(separator: " ") },
                     set: { server.arguments = $0.components(separatedBy: " ").filter { !$0.isEmpty } }
-                ), prompt: Text("-y @upstash/context7-mcp"))
+                ), prompt: Text(verbatim: "-y @upstash/context7-mcp"))
                     .textFieldStyle(.roundedBorder)
             }
         case .http:
-            TextField("URL", text: $server.url, prompt: Text("https://mcp.example.com/mcp"))
+            TextField("URL", text: $server.url, prompt: Text(verbatim: "https://mcp.example.com/mcp"))
                 .textFieldStyle(.roundedBorder)
             DisclosureGroup("Authentication") {
                 VStack(alignment: .leading, spacing: 6) {
