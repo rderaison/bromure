@@ -6334,12 +6334,14 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // machines and tabs, exactly as the local sidebar does).
         server.onListAgentSessions = { [weak self] in
             MainActor.assumeIsolated {
-                // What Squelch saved in each conversation rides along: a
-                // client has no ledger of the host's.
+                // What Squelch saved in each conversation, and its token
+                // use, ride along: a client has no ledger or index of the host's.
                 guard let self else { return [] }
                 return self.encodedRows(self.agentSessionStore.sessions.map { s -> AgentSession in
                     var s = s
                     if let tid = s.agentTranscriptID { s.squelch = SquelchLedger.shared.conversation(s.profileID, tid) }
+                    // And its token use: the client's own index holds none of the host's transcripts.
+                    s.tokens = TranscriptSearchIndex.shared.tokens(for: s).map(\.wire)
                     return s
                 }, "agentSessions")
             }
@@ -8017,10 +8019,16 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             detachSession(saved.id)
         }
 
-        // 5. Wait for the VM to register (first boot can take a while).
+        // 5. Wait for the VM to register (first boot can take a while). A
+        //    question holding the boot (a base-image upgrade, a compromise
+        //    wipe) waits for its answer on every surface, as long as it takes:
+        //    said at once, not a bare failure 60 s later.
         var ready = false
         for _ in 0..<600 {   // up to ~60s
             if runningSessions[saved.id] != nil { ready = true; break }
+            if launchQuestions.isUp(saved.id) {
+                return ["error": Self.startHeldByQuestion(saved.name)]
+            }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         guard ready else { return nil }
@@ -8032,6 +8040,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             "tool": saved.tool.rawValue,
             "detached": detach,
         ]
+    }
+
+    /// `vm run`'s answer for a start held by a question (`launchQuestions`).
+    nonisolated static func startHeldByQuestion(_ name: String) -> String {
+        "“\(name)” is waiting for an answer before it boots (a question in Bromure on this Mac or a "
+            + "connected client: a newer base image, or a compromised disk). It starts once that's answered."
     }
 
     @MainActor private func automationCreateSession(profileNameOrID: String) async -> ACAutomationSessionInfo? {

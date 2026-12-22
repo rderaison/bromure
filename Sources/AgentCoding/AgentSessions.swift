@@ -331,6 +331,15 @@ struct BranchMerge: Codable, Equatable, Sendable {
     var askedBy: UUID?
 }
 
+/// A conversation's token use (input, cache reads, output), as a host sends
+/// it with the session (`AgentSession.tokens`).
+struct SessionTokens: Codable, Equatable, Sendable {
+    var input = 0
+    var cached = 0
+    var output = 0
+    var total: Int { input + cached + output }
+}
+
 struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     var id: UUID
     var profileID: UUID
@@ -529,6 +538,10 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
     /// Only on the wire: a host fills it in for its fat clients (its own
     /// numbers live in `SquelchLedger`); nothing local sets or stores it.
     var squelch: SquelchTally?
+    /// The conversation's token use, as the host's transcript index counted
+    /// it. Only on the wire, like `squelch`: a fat client has no copy of the
+    /// host's transcripts to count (its header showed no tokens at all).
+    var tokens: SessionTokens?
 
     init(id: UUID = UUID(), profileID: UUID, tool: Profile.Tool, title: String,
          cwd: String = "~", cloneURL: String? = nil, openingMessage: String? = nil,

@@ -79,6 +79,8 @@ final class TranscriptSearchIndex {
         var cached = 0
         var output = 0
         var total: Int { input + cached + output }
+        /// As a host sends it to its fat clients (`AgentSession.tokens`).
+        var wire: SessionTokens { SessionTokens(input: input, cached: cached, output: output) }
     }
 
     private(set) var entries: [UUID: Entry] = [:]
@@ -571,6 +573,14 @@ final class TranscriptSearchIndex {
     /// The session's token use, read only from its own conversation.
     func tokens(for s: AgentSession) -> TokenUsage? {
         ownEntry(s).map(\.tokens).flatMap { $0.total > 0 ? $0 : nil }
+    }
+
+    /// What the session header shows: this Mac's own count, else the one
+    /// the session's host sent with it (a fat client's sessions are the
+    /// host's, and their transcripts were never copied here).
+    func shownTokens(for s: AgentSession) -> SessionTokens? {
+        if let own = tokens(for: s) { return own.wire }
+        return s.tokens.flatMap { $0.total > 0 ? $0 : nil }
     }
 
     nonisolated static func model(in data: Data) -> String? { TranscriptModelSniff.model(in: data) }

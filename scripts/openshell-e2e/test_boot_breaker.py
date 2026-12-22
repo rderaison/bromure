@@ -161,5 +161,74 @@ class BootBreakerTests(unittest.TestCase):
             FakeWorkspace("B").start()
         self.assertIn("first: A", str(cm.exception))
 
+class PurgeLeftoversTests(unittest.TestCase):
+    def setUp(self):
+        self.control, self.cli, self.sleep = e2e.control, e2e.cli, e2e.time.sleep
+        self.own = set(e2e.OWN_WORKSPACES)
+        e2e.time.sleep = lambda _: None
+        e2e.OWN_WORKSPACES.clear()
+        for n in ("E2E OpenShell", "E2E OpenShell Creds 1", "E2E validation root", "E2E OpenShell Empty",
+                  "E2E OpenShell Garbled"):
+            e2e.own(n)
+
+    def tearDown(self):
+        e2e.control, e2e.cli, e2e.time.sleep = self.control, self.cli, self.sleep
+        e2e.OWN_WORKSPACES.clear()
+        e2e.OWN_WORKSPACES.update(self.own)
+
+    def run_purge(self, listed, answers, running=()):
+        running, deleted, killed = set(running), [], []
+
+        def control(method, path, body=None, timeout=30):
+            if method == "GET":
+                return {"profiles": [{"name": n} for n in listed]}
+            name = e2e.urllib.parse.unquote(path[len("/profiles/"):])
+            if name in running:
+                return {"ok": False, "error": "running"}
+            deleted.append(name)
+            return answers.get(name, {"ok": True})
+
+        def cli(*args, timeout=120):
+            killed.append(args)
+            running.discard(args[2])
+        e2e.control, e2e.cli = control, cli
+        return e2e.purge_leftovers(), deleted, killed
+
+    def test_only_the_replays_own_names_a_running_one_stopped_first(self):
+        """Finding: workspaces kept from an earlier build were held by the
+        base-image upgrade question; every case on them failed."""
+        gone, deleted, killed = self.run_purge(
+            ["E2E OpenShell", "E2E OpenShell Creds 1", "E2E validation root", "My project", "ACE2E_OpenShell"],
+            {}, running={"E2E OpenShell Creds 1"})
+        self.assertEqual(gone, ["E2E OpenShell", "E2E OpenShell Creds 1", "E2E validation root"])
+        self.assertEqual(deleted, gone)
+        self.assertEqual(killed, [("vm", "kill", "E2E OpenShell Creds 1")])
+
+    def test_a_name_sharing_the_prefix_is_kept(self):
+        """Finding: "Cleanup selects unrelated workspaces sharing the
+        replay's name prefix" -- CI runs in the account's own home."""
+        gone, deleted, _ = self.run_purge(
+            ["E2E OpenShell demo", "E2E OpenShell Creds 2", "E2E validation of mine", "E2E OpenShell"], {})
+        self.assertEqual(deleted, ["E2E OpenShell"])
+        self.assertEqual(gone, ["E2E OpenShell"])
+
+    def test_an_empty_or_garbled_answer_is_no_deletion(self):
+        """Finding: "Empty and malformed deletion responses incorrectly count
+        as successful deletions"."""
+        gone, deleted, killed = self.run_purge(
+            ["E2E OpenShell Empty", "E2E OpenShell Garbled", "E2E OpenShell"],
+            {"E2E OpenShell Empty": {}, "E2E OpenShell Garbled": {"raw": "<html>"}})
+        self.assertEqual(gone, ["E2E OpenShell"])
+        self.assertEqual(killed, [], "only an explicit refusal stops a workspace")
+
+    def test_the_scenarios_register_every_name_they_use(self):
+        import scenarios_rust_a, scenarios_rust_b, scenarios_python  # noqa: F401
+        e2e.OWN_WORKSPACES.update(self.own)
+        for n in ("E2E OpenShell", "E2E OpenShell Creds WebSocket", "E2E OpenShell Creds Egress",
+                  "E2E OpenShell Creds Binding", "E2E OpenShell Advisor", "E2E validation ambiguity",
+                  "E2E validation root user", "E2E validation traversal", "E2E validation broad"):
+            self.assertIn(n, e2e.OWN_WORKSPACES)
+
+
 if __name__ == "__main__":
     unittest.main()
