@@ -222,7 +222,8 @@ final class LinuxSessionHost: AgentSessionHost {
 
     /// What the guest's hooks last said per workspace and window (macOS:
     /// RunningSession.agentStatus).
-    private var agentStatus: [UUID: [Int: AgentStatus]] = [:]
+    // Internal, not private: BootingRosterTests sets and reads it.
+    var agentStatus: [UUID: [Int: AgentStatus]] = [:]
     /// Each running workspace's tool-call logs, by file (the outbox's and
     /// agent/'s same-named logs keep their own offsets).
     private var toolLogs: [UUID: [String: AgentToolLog]] = [:]
