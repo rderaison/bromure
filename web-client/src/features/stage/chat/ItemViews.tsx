@@ -4,8 +4,9 @@ import {parseMod} from './mods';
 // ActivityGroupView / TurnChangesView (TranscriptActivity.swift), the live
 // cues (BeautifiedSessionView.swift ThinkingRow / StreamingCaret).
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useState } from 'react';
 import { SF } from '../../../ui/icons';
+import { QuestionBubble } from '../../../ui/QuestionBubble';
 import { cx, Spinner } from '../../../ui/kit';
 import type { TodoRow, TranscriptItem, TranscriptQuestion } from '../transcript/types';
 import { questionResolved } from '../transcript/types';
@@ -367,7 +368,7 @@ export function QuestionCard({ q }: { q: TranscriptQuestion }) {
   return (
     <div className={cx('chat-qcard', resolved && 'resolved')}>
       <div className="chat-hstack" style={{ gap: 6 }}>
-        <SF name="questionmark.bubble.fill" size={11} color={tint} />
+        <QuestionBubble color={tint} style={EYEBROW_BUBBLE} />
         {q.header && <span className="chat-qheader" style={{ color: tint }}>{q.header}</span>}
         <span className="chat-qeyebrow">{resolved ? 'The agent asked — answered' : 'The agent asked'}</span>
         <span style={{ flex: 1 }} />
@@ -377,6 +378,25 @@ export function QuestionCard({ q }: { q: TranscriptQuestion }) {
       {q.options.map((o, i) => <OptionRow key={i} index={i} label={o.label} description={o.description} multi={q.multiSelect}
                                            picked={picked.has(o.label)} interactive={false} tint={tint} />)}
     </div>
+  );
+}
+
+/** SF's frame is wider than its ink: 1 pt before it, 2.5 after, and it sits
+ *  1 pt lower than the box's middle. */
+const EYEBROW_BUBBLE: React.CSSProperties = { margin: '0 2.5px 0 1px', transform: 'translateY(1px)', verticalAlign: undefined };
+
+/** SF "arrow.up.circle.fill" at the small control size: a disk in the
+ *  label's colour with the arrow cut out of it. */
+function ArrowUpCircleFill() {
+  const id = 'au' + useId().replace(/:/g, '');
+  return (
+    <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden style={{ flexShrink: 0 }}>
+      <mask id={id}>
+        <rect width="11" height="11" fill="#fff" />
+        <path d="M5.5 8.1V3.2M3.4 5.2l2.1-2.1 2.1 2.1" fill="none" stroke="#000" strokeWidth="1.1" strokeLinecap="round" strokeLinejoin="round" />
+      </mask>
+      <circle cx="5.5" cy="5.5" r="5.5" fill="currentColor" mask={`url(#${id})`} />
+    </svg>
   );
 }
 
@@ -430,7 +450,7 @@ export function QuestionBatchCard({ questions, onSubmit, allowsOther = false }: 
   return (
     <div className="chat-qcard live">
       <div className="chat-hstack" style={{ gap: 6 }}>
-        <SF name="questionmark.bubble.fill" size={11} color={BRAND} />
+        <QuestionBubble color={BRAND} style={EYEBROW_BUBBLE} />
         <span className="chat-qeyebrow">{questions.length > 1 ? `The agent is asking ${questions.length} questions — answer them all, then Submit` : 'The agent is asking'}</span>
       </div>
       {questions.length > 1 && (
@@ -464,7 +484,7 @@ export function QuestionBatchCard({ questions, onSubmit, allowsOther = false }: 
           setSending(false);
           ok ? setSent(true) : setFailed(true);
         }}>
-          <SF name={sending ? 'ellipsis.circle' : 'arrow.up.circle.fill'} size={12} />
+          {sending ? <SF name="ellipsis.circle" size={11} /> : <ArrowUpCircleFill />}
           {sending ? 'Sending answers…' : 'Submit'}
         </button>
         {sent ? <span className="chat-qnote">Answers sent to the agent.</span>

@@ -7,6 +7,7 @@ import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
 import type { RemoteState } from '../../core/remote/types';
 import { SF } from '../../ui/icons';
+import { QuestionBubble } from '../../ui/QuestionBubble';
 import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type MenuItem } from '../../ui/kit';
 import { isMod } from '../../platform';
 import { UpDownGlyph, ChevronDownGlyph, BranchGlyph, Switch2Glyph, PersonCircleFillGlyph, Grid2x2FillGlyph } from './glyphs';
@@ -455,7 +456,7 @@ export function TaskAnswerSheet({ host, task, onClose }: { host: RemoteHost; tas
            onDrop={e => { e.preventDefault(); setOver(false); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); }}
            onKeyDown={e => { if (isMod(e as any) && e.key === 'Enter' && !composing(e)) { e.preventDefault(); send(); } }}>
         <div>
-          <div className="bx-as-h1"><SF name="questionmark.bubble.fill" size={15} /> {task.assignment?.label ?? 'The agent'} asks</div>
+          <div className="bx-as-h1"><QuestionBubble size={16} /> {task.assignment?.label ?? 'The agent'} asks</div>
           <div className="bx-as-h2 l2">{task.title}</div>
         </div>
         <div className="bx-ans-q"><Markdown text={task.pendingQuestion ?? ''} /></div>

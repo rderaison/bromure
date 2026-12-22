@@ -210,9 +210,13 @@
   background: color-mix(in srgb, var(--label) 5%, transparent); color: var(--label-secondary); }
 .chat-qtab.done { color: var(--green); }
 .chat-qtab.on { background: color-mix(in srgb, var(--chat-brand) 20%, transparent); color: var(--chat-brand); }
-.chat-qsubmit { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 9px; border-radius: 999px; border: none;
-  font-size: 11px; font-weight: 500; background: var(--chat-brand); color: #fff; }
-.chat-qsubmit:disabled { background: var(--fill); color: var(--label-tertiary); }
+/* Submit: .borderedProminent at .controlSize(.small), tinted the brand: a
+ * 20 pt rounded rectangle (5 round), 11 in; disabled, a faint fill with the
+ * label and its icon in the tertiary label colour. */
+.chat-qsubmit { display: inline-flex; align-items: center; gap: 9px; height: 20px; padding: 0 10px 0 11px; border-radius: 5px; border: none;
+  font-size: 11px; font-weight: 400; background: var(--chat-brand); color: #fff; }
+.chat-qsubmit:disabled { background: rgba(0, 0, 0, .04); color: var(--label-tertiary); }
+:root[data-theme="dark"] .chat-qsubmit:disabled { background: rgba(255, 255, 255, .04); }
 .chat-qnote { font-size: 10.5px; color: var(--label-secondary); }
 .chat-qresolved { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px; border-radius: 8px; border: none; color: inherit; text-align: left;
   background: color-mix(in srgb, var(--label) 3.5%, transparent); min-width: 0; }
