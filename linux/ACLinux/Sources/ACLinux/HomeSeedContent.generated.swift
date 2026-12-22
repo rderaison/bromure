@@ -205,12 +205,7 @@ enum HomeSeedContent {
                 cp /mnt/bromure-meta/mcp/claude.json "$HOME/.claude.json"
             fi
         fi
-        # Grok CLI — same mcpServers JSON shape, merged into its settings.
-        # Best-effort: the exact grok settings path can vary by version.
-        if [ -r /mnt/bromure-meta/mcp/claude.json ]; then
-            mkdir -p "$HOME/.grok"
-            python3 -c "import json,os,sys;p=os.path.expanduser('~/.grok/user-settings.json');e=(json.load(open(p)) if os.path.exists(p) else {});m=json.load(open(sys.argv[1]));e['mcpServers']={**e.get('mcpServers',{}),**m.get('mcpServers',{})};t=p+'.tmp.'+str(os.getpid());json.dump(e,open(t,'w'),indent=2);os.replace(t,p)" /mnt/bromure-meta/mcp/claude.json 2>/dev/null || true
-        fi
+        # Grok reads Claude's (~/.claude.json) by itself.
         # Kimi Code — same mcpServers JSON shape as Claude, merged into
         # ~/.kimi-code/mcp.json (its user-scope MCP declaration file).
         if [ -r /mnt/bromure-meta/mcp/claude.json ]; then
