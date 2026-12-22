@@ -42,7 +42,7 @@ See [Machines](../06f-machines.mdx) for how running, suspended and stopped machi
 A running machine holds its memory even when nothing happens in it. With **Memory saver** on (the default), the app checks each running machine every 10 seconds, and shuts it down once it has been idle for 30 seconds. Idle means all of these:
 
 - every agent session in it is idle: none is starting, working, or waiting for your answer;
-- no other program runs in it beyond the VM's own services, shells at a prompt, and what the agents started for themselves (their MCP servers). A command an agent ran that is still going, such as a background build, keeps it up, as does a server listening on a port, such as a dev server an agent left running, and so does Hermes's gateway, which answers messages from outside the machine;
+- no other program runs in it beyond the VM's own services, shells at a prompt, and what the agents started for themselves (their MCP servers). A command an agent ran that is still going, such as a background build, keeps it up, as does a server listening on a port, such as a dev server an agent left running (the local port Claude Code opens for itself doesn't count), and so does Hermes's gateway, which answers messages from outside the machine;
 - no container runs, and the [Switchboard](../06e-switchboard.mdx) doesn't live in it;
 - its CPU is low, and so is its network traffic (what goes through the proxy included);
 - no window shows it (its sessions, a room holding one, or the Grid); a minimized window or a hidden app doesn't count;

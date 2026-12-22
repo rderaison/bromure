@@ -90,6 +90,20 @@ struct MemorySaverTests {
         #expect(MemorySaver.busyPrograms(MemorySaver.parse(Self.busy)) == ["sleep", "python3"])
     }
 
+    @Test("An agent's own loopback port doesn't keep the VM up; a server does")
+    func agentLoopbackPort() {
+        func busy(_ line: String) -> [String] { MemorySaver.busyPrograms(MemorySaver.parse(line)) }
+        #expect(busy("10\t1\tclaude\t2\tclaude --resume 31491ee5").isEmpty)
+        #expect(busy("10\t1\tnode\t2\tnode /usr/lib/node_modules/@openai/codex/bin/codex.js").isEmpty)
+        // Reachable from outside, or started as a server: up.
+        #expect(busy("10\t1\tclaude\t1\tclaude --resume 31491ee5") == ["claude"])
+        #expect(busy("10\t1\thermes\t2\tpython3 -m hermes_cli.main --profile default gateway run --quiet") == ["hermes"])
+        #expect(busy("10\t1\topencode\t2\topencode serve") == ["opencode"])
+        // What it started and left listening, on any address: up.
+        #expect(busy("10\t1\tclaude\t2\tclaude\n11\t10\tnode\t2\tnode server.js") == ["node"])
+        #expect(busy("10\t1\tnode\t2\tnode claude-demo-server.js") == ["node"])
+    }
+
     @Test("What an agent runs is its own, unless it listens on a port")
     func agentChildren() {
         let lines = [
