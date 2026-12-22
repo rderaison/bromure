@@ -40,7 +40,11 @@ Click **Add folder…** to open a folder picker; you can select several folders 
 
 Each row shows the folder's name and its full path, a **Read-only** switch, and a minus button. The minus button stops sharing it; the folder and its contents on the Mac are never touched.
 
-In the iPhone, iPad and Vision Pro client, **Add folder…** asks for the path instead ("Enter the folder's absolute path on the server; it's mounted into the VM under its own name."), because the folder lives on the Mac that runs the machine.
+When you edit a machine or the Preferences of another server — from the Mac app, or from the iPhone, iPad and Vision Pro client — **Add folder…** shows that server's folders instead of your own, because the folder has to be on the computer that runs the machine. Double-click a folder to open it (tap it on iPhone and iPad), or type a path and press Return. **Add** shares the selected folder, or the open one if none is selected; its path is shown next to the button.
+
+A Mac server shows any folder Bromure can read there. The first time, macOS may ask for access on that Mac's own screen. A Linux server shows only the home folder of the user Bromure runs as, and what's inside it.
+
+A server running an older Bromure can't list its folders: type the folder's full path, or update it.
 
 > **Tip:** You don't have to share a folder to start a session on a project. The new-session screen can also start an agent in a fresh folder or one of your recent folders — see [Starting a Session](../06-new-session.mdx).
 

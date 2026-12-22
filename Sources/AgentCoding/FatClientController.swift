@@ -5547,6 +5547,7 @@ final class RemoteHostWindow: NSWindow {
                 localModelsRemoteAny: modelBackend,
                 modelsPane: .workspace(global: remoteGlobalModels),
                 initialCategory: pane)
+                .withHostFolders(.remote(c.host))
                 .withSubscriptionHealth({ [weak c] provider in provider.subscriptionKey.flatMap { c?.subscriptionStatus[$0]?.loginHealth } }))
             win.makeKeyAndOrderFront(nil)
             // Closed any way but a save: the firewall edits go back, and the
@@ -5922,6 +5923,7 @@ final class RemoteHostWindow: NSWindow {
             localModelsRemoteAny: remoteModelBackend(),
             modelsPane: .workspace(global: remoteGlobalModels),
             newHomeDefaultGB: newHomeDefaultGB)
+                .withHostFolders(.remote(c.host))
                 .withSubscriptionHealth({ [weak controller] provider in provider.subscriptionKey.flatMap { controller?.subscriptionStatus[$0]?.loginHealth } }))
         win.makeKeyAndOrderFront(nil)
         newWorkspaceWindow = win

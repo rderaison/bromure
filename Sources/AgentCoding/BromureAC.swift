@@ -445,6 +445,13 @@ struct BromureAC: ParsableCommand {
                 m.demoServers = (try? JSONDecoder().decode([DeviceInfo].self, from: Data(json.utf8))) ?? []
                 view = AnyView(RemoteConnectView(model: m, onClose: {}))
                 size = NSSize(width: 560, height: 520)
+            case "host-folders":
+                // A remote editor's "Add folder…", offline: a stand-in server.
+                let l = HostFolderListing(["path": "/home/sonya", "home": "/home/sonya", "confined": true,
+                    "folders": ["Documents", "Projects", "dotfiles", "infra", "notes"].map { ["name": $0, "path": "/home/sonya/" + $0] }])
+                view = AnyView(HostFolderPicker(source: HostFolderSource(hostName: "Build server") { _ in throw HostFolderError.noAnswer },
+                                                listing: l, onPick: { _ in }))
+                size = NSSize(width: 520, height: 460)
             case "prefs", "editor-new":
                 // Preferences (template) or a new-workspace editor at a window
                 // size (BROMURE_SHOT_SIZE=WxH, default the editor's ideal) —

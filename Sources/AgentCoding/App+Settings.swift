@@ -276,6 +276,7 @@ extension ACAppDelegate {
                 }
             }
         )
+        .withHostFolders(controller.map { .remote($0.host) })
         .withSubscriptionHealth({ [weak controller] provider in provider.subscriptionKey.flatMap { controller?.subscriptionStatus[$0]?.loginHealth } })
     }
 

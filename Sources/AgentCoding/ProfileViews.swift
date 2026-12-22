@@ -585,12 +585,11 @@ struct ProfileEditorView: View {
     #if os(macOS)
     @State private var discoveredSSOProfiles: [DiscoveredSSOProfile] = []
     @State private var awsFolderGranted: Bool = false
-    #else
-    /// iOS "Add folder…": no open panel to browse the server's disk, so the
-    /// path is typed into a prompt instead.
-    @State private var showFolderPathPrompt = false
-    @State private var newFolderPath = ""
     #endif
+    /// A remote editor's server, whose folders "Add folder…" browses. nil:
+    /// this Mac runs the VMs.
+    var hostFolders: HostFolderSource?
+    @State private var showHostFolders = false
 
     /// The Credentials pane's add/edit sheet — either the type picker or one
     /// type's editor. Nil when nothing is presented.
@@ -2226,23 +2225,9 @@ struct ProfileEditorView: View {
                 .disabled(draft.folderPaths.count >= 8)
             }
         }
-        #if !os(macOS)
-        .alert("Add a shared folder", isPresented: $showFolderPathPrompt) {
-            TextField("/Users/you/Projects/app", text: $newFolderPath)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-            Button("Add") {
-                let path = newFolderPath.trimmingCharacters(in: .whitespaces)
-                if !path.isEmpty, !draft.folderPaths.contains(path),
-                   draft.folderPaths.count < 8 {
-                    draft.folderPaths.append(path)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Enter the folder's absolute path on the server; it's mounted into the VM under its own name.")
+        .sheet(isPresented: $showHostFolders) {
+            if let hostFolders { HostFolderPicker(source: hostFolders, onPick: shareFolder) }
         }
-        #endif
     }
 
     /// Config files carried over whole by the setup wizard. Listed so the user
@@ -5579,9 +5564,9 @@ struct ProfileEditorView: View {
     }
 
     private func addFolder() {
-        // Folder paths live on the machine that runs the VMs. The Mac editor
-        // browses with an open panel; a mobile client types the server path
-        // instead (see the folderPathPrompt alert in foldersSection).
+        // Folder paths live on the machine that runs the VMs: a remote editor
+        // browses that one's disk (HostFolderPicker), not this device's.
+        if hostFolders != nil { showHostFolders = true; return }
         #if os(macOS)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -5589,17 +5574,13 @@ struct ProfileEditorView: View {
         panel.allowsMultipleSelection = true
         panel.prompt = "Add"
         if panel.runModal() == .OK {
-            for url in panel.urls {
-                let path = url.path
-                if !draft.folderPaths.contains(path), draft.folderPaths.count < 8 {
-                    draft.folderPaths.append(path)
-                }
-            }
+            for url in panel.urls { shareFolder(url.path) }
         }
-        #else
-        newFolderPath = ""
-        showFolderPathPrompt = true
         #endif
+    }
+
+    private func shareFolder(_ path: String) {
+        if !draft.folderPaths.contains(path), draft.folderPaths.count < 8 { draft.folderPaths.append(path) }
     }
 
     private var profileDirHint: String {
@@ -7863,6 +7844,15 @@ private struct AutomationDefaultsStore {
 }
 
 #endif
+
+extension ProfileEditorView {
+    /// A remote editor: shared folders are picked on its server.
+    func withHostFolders(_ source: HostFolderSource?) -> ProfileEditorView {
+        var copy = self
+        copy.hostFolders = source
+        return copy
+    }
+}
 
 #if os(macOS)
 extension ProfileEditorView {

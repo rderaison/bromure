@@ -5064,3 +5064,14 @@
 "Valid policy · network rules: %d" = "策略有效 · 网络规则：%d";
 "%@ isn’t answering. Its update carries on." = "%@ 没有响应。更新仍在那里继续。";
 "Update Bromure on %@ first: it can’t update agents from here yet." = "请先更新 %@ 上的 Bromure：目前还无法从这里更新它的智能体。";
+"Choose a folder on %@" = "选择 %@ 上的文件夹";
+"Home folder" = "个人文件夹";
+"Folder path" = "文件夹路径";
+"Only the first %d folders are shown. Type a path to open another." = "仅显示前 %d 个文件夹。输入路径可打开其他文件夹。";
+"Show hidden folders" = "显示隐藏的文件夹";
+"No folders here." = "这里没有文件夹。";
+"The Bromure on %@ can’t list its folders yet. Update it, or type the folder’s full path above." = "%@ 上的 Bromure 还不能列出其文件夹。请更新它，或在上方输入文件夹的完整路径。";
+"%@ only shows folders inside its home folder." = "%@ 仅显示其个人文件夹内的文件夹。";
+"There’s no such folder on %@." = "%@ 上没有这个文件夹。";
+"Bromure isn’t allowed to read this folder on %@." = "Bromure 无权读取 %@ 上的这个文件夹。";
+"%@ didn’t answer. If it’s a Mac, it may be asking on its screen to allow access to this folder." = "%@ 没有响应。如果它是 Mac，可能正在其屏幕上请求允许访问此文件夹。";

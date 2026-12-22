@@ -4678,3 +4678,14 @@
 "The workspace stopped answering." = "The workspace stopped answering.";
 "%@ isn’t answering. Its update carries on." = "%@ isn’t answering. Its update carries on.";
 "Update Bromure on %@ first: it can’t update agents from here yet." = "Update Bromure on %@ first: it can’t update agents from here yet.";
+"Choose a folder on %@" = "Choose a folder on %@";
+"Home folder" = "Home folder";
+"Folder path" = "Folder path";
+"Only the first %d folders are shown. Type a path to open another." = "Only the first %d folders are shown. Type a path to open another.";
+"Show hidden folders" = "Show hidden folders";
+"No folders here." = "No folders here.";
+"The Bromure on %@ can’t list its folders yet. Update it, or type the folder’s full path above." = "The Bromure on %@ can’t list its folders yet. Update it, or type the folder’s full path above.";
+"%@ only shows folders inside its home folder." = "%@ only shows folders inside its home folder.";
+"There’s no such folder on %@." = "There’s no such folder on %@.";
+"Bromure isn’t allowed to read this folder on %@." = "Bromure isn’t allowed to read this folder on %@.";
+"%@ didn’t answer. If it’s a Mac, it may be asking on its screen to allow access to this folder." = "%@ didn’t answer. If it’s a Mac, it may be asking on its screen to allow access to this folder.";

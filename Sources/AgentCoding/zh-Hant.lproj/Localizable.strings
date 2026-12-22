@@ -5067,3 +5067,14 @@
 "Valid policy · network rules: %d" = "政策有效 · 網路規則：%d";
 "%@ isn’t answering. Its update carries on." = "%@ 沒有回應。更新仍在那裡繼續。";
 "Update Bromure on %@ first: it can’t update agents from here yet." = "請先更新 %@ 上的 Bromure：目前還無法從這裡更新它的代理。";
+"Choose a folder on %@" = "選擇 %@ 上的檔案夾";
+"Home folder" = "個人專屬檔案夾";
+"Folder path" = "檔案夾路徑";
+"Only the first %d folders are shown. Type a path to open another." = "僅顯示前 %d 個檔案夾。輸入路徑可打開其他檔案夾。";
+"Show hidden folders" = "顯示隱藏的檔案夾";
+"No folders here." = "這裡沒有檔案夾。";
+"The Bromure on %@ can’t list its folders yet. Update it, or type the folder’s full path above." = "%@ 上的 Bromure 還無法列出其檔案夾。請更新它，或在上方輸入檔案夾的完整路徑。";
+"%@ only shows folders inside its home folder." = "%@ 僅顯示其個人專屬檔案夾內的檔案夾。";
+"There’s no such folder on %@." = "%@ 上沒有這個檔案夾。";
+"Bromure isn’t allowed to read this folder on %@." = "Bromure 無權讀取 %@ 上的這個檔案夾。";
+"%@ didn’t answer. If it’s a Mac, it may be asking on its screen to allow access to this folder." = "%@ 沒有回應。如果它是 Mac，可能正在其螢幕上要求允許取用此檔案夾。";

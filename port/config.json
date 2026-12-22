@@ -79,6 +79,7 @@
     "Sources/AgentCoding/HermesHook.swift",
     "Sources/AgentCoding/HomeImageReader.swift",
     "Sources/AgentCoding/HomeImageSizing.swift",
+    "Sources/AgentCoding/HostFolders.swift",
     "Sources/AgentCoding/Inference/AskArgsNormalizer.swift",
     "Sources/AgentCoding/Inference/CatalogStore.swift",
     "Sources/AgentCoding/Inference/EngineKey.swift",

@@ -738,6 +738,7 @@ public actor Daemon {
         switch (req.method, path) {
         case ("GET", "/health"): return health()
         case ("GET", "/storage/defaults"): return storageDefaults()
+        case ("GET", HostFolders.route): return hostFolders(req.path)
         case ("GET", let p) where p == "/security-timeline": return await securityTimelineHistory(req.path)
         case ("GET", "/state"):
             // Only the fat client stamps its polls: it is connected, and can
@@ -886,6 +887,15 @@ public actor Daemon {
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/storage/defaults"): h=9332e5415b80ee6d @f127f8ab
     func storageDefaults() -> ControlResponse {
         ControlResponse(200, ["homeImageGB": .number(Double(newHomeDefaultGB()))])
+    }
+
+    /// `GET /host-folders`: this host's folders, for a client picking one to
+    /// share. Never past the home folder of the user the daemon runs as.
+    // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", let p) where HostFolders.isRoute(p): h=0 @0
+    func hostFolders(_ requestPath: String) -> ControlResponse {
+        let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        let r = HostFolders.answer(requestPath, home: home, confined: true)
+        return ControlResponse(r.status, JSONValue(foundation: r.body) ?? .object([:]))
     }
 
     /// `/state`: the macOS snapshot's always-present keys this host can fill

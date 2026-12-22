@@ -876,6 +876,16 @@ final class ACAutomationServer {
             }
             sendResponse(fd: fd, status: 200, body: ["homeImageGB": SessionDisk.newHomeDefaultGB()])
 
+        // This Mac's folders, for a client picking one to share. Off the main
+        // thread: reading a protected folder waits for macOS's own question.
+        case ("GET", let p) where HostFolders.isRoute(p):
+            guard debugEnabled || isTrustedLocal else {
+                sendResponse(fd: fd, status: 403, body: ["error": "Control endpoints require the local control socket"])
+                return
+            }
+            let r = HostFolders.answer(p, home: NSHomeDirectory(), confined: false)
+            sendResponse(fd: fd, status: r.status, body: r.body)
+
         case ("PUT", "/preferences"), ("PATCH", "/preferences"):
             guard debugEnabled || isTrustedLocal else {
                 sendResponse(fd: fd, status: 403, body: ["error": "Control endpoints require the local control socket"])

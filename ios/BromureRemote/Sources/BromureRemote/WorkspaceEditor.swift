@@ -135,6 +135,7 @@ struct WorkspaceEditorSheet: View {
             onSave: { edited, generateSSH in save(edited, generateSSH: generateSSH) },
             onCancel: onClose,
             newHomeDefaultGB: state.newHomeDefaultGB)
+            .withHostFolders(.remote(controller.host))
             .disabled(saving)
             .overlay {
                 if saving { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }

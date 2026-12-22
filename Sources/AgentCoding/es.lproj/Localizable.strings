@@ -5066,3 +5066,14 @@
 "Valid policy · network rules: %d" = "Política válida · reglas de red: %d";
 "%@ isn’t answering. Its update carries on." = "%@ no responde. Su actualización continúa.";
 "Update Bromure on %@ first: it can’t update agents from here yet." = "Actualiza primero Bromure en %@: sus agentes aún no se pueden actualizar desde aquí.";
+"Choose a folder on %@" = "Elegir una carpeta en %@";
+"Home folder" = "Carpeta de inicio";
+"Folder path" = "Ruta de la carpeta";
+"Only the first %d folders are shown. Type a path to open another." = "Solo se muestran las primeras %d carpetas. Escribe una ruta para abrir otra.";
+"Show hidden folders" = "Mostrar carpetas ocultas";
+"No folders here." = "No hay carpetas aquí.";
+"The Bromure on %@ can’t list its folders yet. Update it, or type the folder’s full path above." = "El Bromure de %@ aún no puede mostrar sus carpetas. Actualízalo o escribe arriba la ruta completa.";
+"%@ only shows folders inside its home folder." = "%@ solo muestra las carpetas de su carpeta de inicio.";
+"There’s no such folder on %@." = "Esa carpeta no existe en %@.";
+"Bromure isn’t allowed to read this folder on %@." = "Bromure no tiene permiso para leer esta carpeta en %@.";
+"%@ didn’t answer. If it’s a Mac, it may be asking on its screen to allow access to this folder." = "%@ no ha respondido. Si es un Mac, puede que esté pidiendo permiso en su pantalla para acceder a esta carpeta.";

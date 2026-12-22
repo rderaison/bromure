@@ -5064,3 +5064,14 @@
 "Valid policy · network rules: %d" = "有効なポリシー · ネットワークルール: %d";
 "%@ isn’t answering. Its update carries on." = "%@ が応答していません。更新はそのまま続いています。";
 "Update Bromure on %@ first: it can’t update agents from here yet." = "先に %@ の Bromure を更新してください。まだここからエージェントを更新できません。";
+"Choose a folder on %@" = "%@ のフォルダを選択";
+"Home folder" = "ホームフォルダ";
+"Folder path" = "フォルダのパス";
+"Only the first %d folders are shown. Type a path to open another." = "最初の %d 個のフォルダのみ表示しています。ほかのフォルダを開くにはパスを入力してください。";
+"Show hidden folders" = "隠しフォルダを表示";
+"No folders here." = "フォルダがありません。";
+"The Bromure on %@ can’t list its folders yet. Update it, or type the folder’s full path above." = "%@ の Bromure はまだフォルダを一覧表示できません。アップデートするか、上にフォルダのフルパスを入力してください。";
+"%@ only shows folders inside its home folder." = "%@ ではホームフォルダ内のフォルダのみ表示されます。";
+"There’s no such folder on %@." = "%@ にそのフォルダはありません。";
+"Bromure isn’t allowed to read this folder on %@." = "%@ の Bromure にはこのフォルダを読む権限がありません。";
+"%@ didn’t answer. If it’s a Mac, it may be asking on its screen to allow access to this folder." = "%@ から応答がありません。Mac の場合は、このフォルダへのアクセス許可を画面で求めている可能性があります。";
