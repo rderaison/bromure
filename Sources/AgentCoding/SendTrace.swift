@@ -47,7 +47,7 @@ final class SendTrace {
     func finish(_ outcome: ChatQueueStore.Outcome) {
         let seconds = Date().timeIntervalSince(started)
         let line = summary(outcome, seconds: seconds)
-        if Self.worthLogging(outcome, seconds: seconds) { Self.write(line) } else { BACDebug.log("send", line) }
+        if Self.worthLogging(outcome, seconds: seconds) { SendLog.write(line) } else { BACDebug.log("send", line) }
     }
 
     /// The line `finish` writes.
@@ -109,29 +109,8 @@ final class SendTrace {
             return kind == "box probe" ? "\(kind) \(t) \(out.utf8.count)B"
                 : "\(kind) \(t) \(out.utf8.count)B [\(markers(out))]"
         case .failure(let e):
-            return "\(kind) \(t) ERROR \(clip(errorText(e)))"
+            return "\(kind) \(t) ERROR \(SendLog.clip(SendLog.errorText(e)))"
         }
-    }
-
-    nonisolated static func errorText(_ e: Error) -> String {
-        if let g = e as? GuestExecError, case let .commandFailed(code, stderr) = g {
-            let s = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            return "exit \(code)" + (s.isEmpty ? "" : ": " + s)
-        }
-        return (e as? LocalizedError)?.errorDescription ?? String(describing: e)
-    }
-
-    /// One line, at most 300 characters.
-    nonisolated static func clip(_ s: String) -> String {
-        let one = s.replacingOccurrences(of: "\n", with: " | ")
-        return one.count > 300 ? String(one.prefix(300)) + "…" : one
-    }
-
-    /// stderr, which the GUI process tees into its log file (`AppLog`).
-    nonisolated static func write(_ line: String) {
-        let stamp = ISO8601DateFormatter.string(from: Date(), timeZone: .current,
-                                                formatOptions: [.withInternetDateTime, .withFractionalSeconds])
-        FileHandle.standardError.write(Data("[\(stamp)] send \(line)\n".utf8))
     }
 }
 

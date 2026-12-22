@@ -3302,13 +3302,13 @@ final class RemoteHostController {
         }.value
         guard case .success(let resp) = result else {
             if case .failure(let e) = result {
-                SendTrace.write("POST \(path) failed after \(String(format: "%.1f", Date().timeIntervalSince(started)))s: "
-                                + SendTrace.clip(SendTrace.errorText(e)))
+                SendLog.write("POST \(path) failed after \(String(format: "%.1f", Date().timeIntervalSince(started)))s: "
+                                + SendLog.clip(SendLog.errorText(e)))
             }
             return .output(nil)
         }
         if resp.json["unreachable"] as? Bool == true {
-            SendTrace.write("POST \(path): the server couldn't type it (its own log says why) after "
+            SendLog.write("POST \(path): the server couldn't type it (its own log says why) after "
                             + String(format: "%.1f", Date().timeIntervalSince(started)) + "s")
         }
         guard resp.json["typeRoute"] as? Bool == true else {

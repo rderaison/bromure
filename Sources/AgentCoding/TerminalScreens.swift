@@ -472,6 +472,19 @@ enum TerminalState: Equatable {
 
 /// Classifies a terminal snapshot, splitting the tail once for both detectors.
 enum TerminalScan {
+    /// A working agent's own line at the bottom of its screen: Grok's
+    /// "◆ Run … 1m22s ↓20.6k [↓][stop]" (its "[stop]" button), Claude's /
+    /// Kimi's "esc to interrupt", "ctrl+c to interrupt". Never a dialog's
+    /// footer ("Ctrl+c:cancel") or an idle hint.
+    static func showsBusy(_ screen: String) -> Bool {
+        let tail = screen.split(whereSeparator: \.isNewline).suffix(14)
+        return tail.contains { raw in
+            let l = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            return l.hasSuffix("[stop]") || l == "[stop]" || l.contains("esc to interrupt")
+                || l.contains("ctrl+c to interrupt") || l.contains("ctrl-c to interrupt")
+        }
+    }
+
     static func classify(_ screen: String, agent: String? = nil) -> TerminalState? {
         let tail = terminalTail(screen)
         if let p = TerminalPrompt.detect(tail: tail, agent: agent) { return .prompt(p) }
