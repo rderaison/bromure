@@ -44,6 +44,19 @@ struct AgentUpdateTargetLinuxTests {
     }
 }
 
+@Suite("Agent update on a server: following one")
+struct AgentUpdateMutationLinuxTests {
+    @Test("a client polling /agent-update every 2 s leaves the state cache alone")
+    func notAMutation() {
+        // Daemon.handle notes a mutation exactly when this says so.
+        #expect(!StateGeneration.isMutating("POST", path: "/agent-update"))
+        #expect(!StateGeneration.isMutating("POST", path: "/agent-update?x=1"))
+        // Only that path: other routes still count.
+        #expect(StateGeneration.isMutating("POST", path: "/agent-sessions/start"))
+        #expect(StateGeneration.isMutating("POST", path: "/vms/x/agent-update"))
+    }
+}
+
 extension DaemonGlobalSuites {
     @Suite("Agent update on a server: POST /agent-update", .serialized)
     @MainActor
