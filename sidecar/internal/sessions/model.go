@@ -141,6 +141,8 @@ type BranchMerge struct {
 	Phase       string  `json:"phase"` // requested / merging / conflicts / merged / failed
 	Detail      *string `json:"detail,omitempty"`
 	AskedBy     *string `json:"askedBy,omitempty"`
+	// StartTip is the branch's commit as the merge began (worktrees.Landed).
+	StartTip *string `json:"startTip,omitempty"`
 }
 
 // ReviewComment is Bromure AC's ReviewComment, over the wire.

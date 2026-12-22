@@ -310,19 +310,22 @@ func TryMerge(root, branch, into, source string, squash bool) Outcome {
 
 // Landed: has the branch landed in the target (a merge, or a squash's
 // content)?
-func Landed(root, branch, target string, squash bool) bool {
-	if UnsafeBranch(branch, target) != "" {
-		return false
-	}
-	r, b, t := bp(root), Q(branch), Q(target)
-	var check string
-	if squash {
-		check = "[ -z \"$(git -C " + r + " diff " + DiffFlags + " " + t + " " + b + " -- 2>/dev/null)\" ] && echo merged"
-	} else {
-		check = "git -C " + r + " merge-base --is-ancestor " + b + " " + t + " 2>/dev/null && echo merged"
-	}
-	out, _ := sh(check + "; true")
+func Landed(root, branch, target string, squash bool, source, startTip string) bool {
+	m := vpath.Default()
+	out, _ := sh(LandedCheck(m.MapForBash(root), branch, target, squash, m.MapForBash(source), startTip))
 	return strings.Contains(out, "merged")
+}
+
+// Tip is the branch's commit ("" when it can't be read).
+func Tip(root, branch string) string {
+	out, _ := sh(TipCommand(vpath.Default().MapForBash(root), branch))
+	return out
+}
+
+// IsClean: nothing uncommitted in the checkout (or no checkout).
+func IsClean(dir string) bool {
+	out, ok := sh(Uncommitted(vpath.Default().MapForBash(dir)))
+	return ok && out == ""
 }
 
 // IsWorktreeDir: under ~/.bromure/worktrees/ (virtual).

@@ -94,6 +94,8 @@ struct BranchMerge: Codable, Equatable {
     var phase: String
     var detail: String?
     var askedBy: UUID?
+    /// The branch's commit as the merge began (`BranchMergeCommands.landedCheck`).
+    var startTip: String?
 }
 
 /// Bromure AC's ReviewComment, over the wire.
@@ -830,6 +832,8 @@ final class SessionEngine: @unchecked Sendable {
     /// else the session's agent finishes it (watched by the branch loop).
     private func merge(_ s: HostSession) {
         guard let branch = s.worktreeBranch, let root = s.branchRoot, let m = s.branchMerge else { return }
+        let tip = Worktrees.tip(root: root, branch: branch)
+        update(s.id) { $0.branchMerge?.startTip = tip }
         let outcome = Worktrees.tryMerge(root: root, branch: branch, into: m.target, source: s.cwd, squash: m.squash)
         AgentHostLog.log("sessions: merge \(branch) → \(m.target): \(outcome)")
         if outcome == .merged { landed(s.id); return }
@@ -846,6 +850,11 @@ final class SessionEngine: @unchecked Sendable {
             _ = command(asker, "resume", ["message": "'\(s.worktreeBranch ?? "")' (session “\(s.title)”) is merged into '\(m.target)'."])
         }
         guard m.removeAfter, let branch = s.worktreeBranch, let root = s.branchRoot else { return }
+        // Work left uncommitted in the checkout stays, and its agent with it.
+        guard Worktrees.isClean(s.cwd) else {
+            AgentHostLog.log("sessions: \(branch) merged; its checkout has uncommitted work, kept")
+            return
+        }
         if let w = s.windowIndex { Tmux.killWindow(w) }
         Worktrees.remove(root: root, branch: branch)
         update(id) {
@@ -869,7 +878,8 @@ final class SessionEngine: @unchecked Sendable {
                 for s in all {
                     guard let branch = s.worktreeBranch, let root = s.branchRoot, s.deletedAt == nil else { continue }
                     if let m = s.branchMerge, m.phase == "merging" || m.phase == "conflicts" {
-                        if Worktrees.landed(root: root, branch: branch, target: m.target, squash: m.squash) {
+                        if Worktrees.landed(root: root, branch: branch, target: m.target, squash: m.squash,
+                                            source: s.cwd, startTip: m.startTip) {
                             self.landed(s.id)
                         } else if Date().timeIntervalSince(m.startedAt) > 30 * 60 {
                             self.update(s.id) {

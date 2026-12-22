@@ -139,6 +139,10 @@ extension AgentSessionEngine {
             let script = BranchMergeCommands.mergeScript(
                 root: facts.root, branch: branch, into: into,
                 sourceDir: SessionHome.guestPath(s.cwd), squash: squash)
+            let tip = ((try? await delegate.guestExec(
+                profileID: s.profileID, command: BranchMergeCommands.tipCommand(root: facts.root, branch: branch),
+                timeout: 15)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            self.store.mutate(id) { $0.branchMerge?.startTip = tip.isEmpty ? nil : tip }
             let out = ((try? await delegate.guestExec(profileID: s.profileID, command: script, timeout: 60)) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if out.hasSuffix("merged") {
@@ -194,13 +198,10 @@ extension AgentSessionEngine {
                 guard let self, let s = self.store.session(id), let m = s.branchMerge,
                       m.phase == .merging || m.phase == .conflicts,
                       let branch = s.worktreeBranch, let root = s.branchRoot else { return }
-                let r = Self.q(root), b = Self.q(branch), t = Self.q(m.target)
-                // Merged: the branch is in the target. Squashed: the target
-                // holds everything the branch changed.
-                let check = m.squash
-                    ? "[ -z \"$(git -C \(r) diff \(RepoGitPrograms.diffFlags) \(t) \(b) -- 2>/dev/null)\" ] && echo merged"
-                    : "git -C \(r) merge-base --is-ancestor \(b) \(t) 2>/dev/null && echo merged"
-                let out = (try? await delegate.guestExec(profileID: s.profileID, command: check + "; true", timeout: 15)) ?? ""
+                let check = BranchMergeCommands.landedCheck(
+                    root: root, branch: branch, into: m.target, squash: m.squash,
+                    sourceDir: SessionHome.guestPath(s.cwd), startTip: m.startTip)
+                let out = (try? await delegate.guestExec(profileID: s.profileID, command: check, timeout: 30)) ?? ""
                 if out.contains("merged") {
                     self.landed(id)
                     return

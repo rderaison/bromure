@@ -329,6 +329,8 @@ struct BranchMerge: Codable, Equatable, Sendable {
     /// The session whose agent asked for it (worktree_merge) — told how it
     /// went.
     var askedBy: UUID?
+    /// The branch's commit as the merge began (`BranchMergeCommands.landedCheck`).
+    var startTip: String?
 }
 
 /// A conversation's token use (input, cache reads, output), as a host sends

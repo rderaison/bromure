@@ -226,13 +226,21 @@ enum Worktrees {
     }
 
     /// Has the branch landed in the target (a merge, or a squash's content)?
-    static func landed(root: String, branch: String, target: String, squash: Bool) -> Bool {
-        guard BranchMergeCommands.unsafeBranch(branch, target) == nil else { return false }
-        let r = q(root), b = q(branch), t = q(target)
-        let check = squash
-            ? "[ -z \"$(git -C \(r) diff \(RepoGitPrograms.diffFlags) \(t) \(b) -- 2>/dev/null)\" ] && echo merged"
-            : "git -C \(r) merge-base --is-ancestor \(b) \(t) 2>/dev/null && echo merged"
-        return (sh(check + "; true") ?? "").contains("merged")
+    static func landed(root: String, branch: String, target: String, squash: Bool,
+                       source dir: String, startTip: String?) -> Bool {
+        (sh(BranchMergeCommands.landedCheck(root: root, branch: branch, into: target, squash: squash,
+                                            sourceDir: dir, startTip: startTip)) ?? "").contains("merged")
+    }
+
+    /// The branch's commit; nil when it can't be read.
+    static func tip(root: String, branch: String) -> String? {
+        let out = sh(BranchMergeCommands.tipCommand(root: root, branch: branch)) ?? ""
+        return out.isEmpty ? nil : out
+    }
+
+    /// Nothing uncommitted in the checkout (or no checkout).
+    static func isClean(_ dir: String) -> Bool {
+        sh(BranchMergeCommands.uncommitted(dir))?.isEmpty == true
     }
 
     /// What the session's agent is told when the merge needs it (the same

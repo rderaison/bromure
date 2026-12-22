@@ -83,6 +83,42 @@ func MergeScript(root, branch, into, sourceDir string, squash bool) string {
 		"else git -C \"$t\" merge --abort >/dev/null 2>&1; git -C \"$t\" reset -q --merge >/dev/null 2>&1; echo conflict; fi"
 }
 
+// TipCommand prints the branch's commit.
+func TipCommand(root, branch string) string {
+	if !IsSafeBranchName(branch) {
+		return "true"
+	}
+	return "git -C " + Q(root) + " rev-parse -q --verify " + Q("refs/heads/"+branch) + " 2>/dev/null; true"
+}
+
+// Uncommitted prints what the checkout holds uncommitted; nothing when it's
+// clean or gone. A status that can't be read counts as a change.
+func Uncommitted(sourceDir string) string {
+	d := Q(sourceDir)
+	return "if [ -d " + d + " ]; then ( " + Off(d) + "{ git -C " + d + " status --porcelain --ignore-submodules=dirty 2>/dev/null" +
+		StatusFailed + "; " + DirtySubmodules(d, false) + " } ); fi"
+}
+
+// LandedCheck prints merged once a merge the agent finishes has landed. A
+// branch with no commit of its own is in its target from the start: while
+// its checkout holds uncommitted work and its tip is still startTip (""
+// unknown), nothing landed.
+func LandedCheck(root, branch, into string, squash bool, sourceDir, startTip string) string {
+	if !IsSafeBranchName(branch) || !IsSafeBranchName(into) {
+		return "true"
+	}
+	r, b, t := Q(root), Q(branch), Q(into)
+	isIn := "git -C " + r + " merge-base --is-ancestor " + b + " " + t + " 2>/dev/null"
+	if squash {
+		isIn = "_bl=$(git -C " + r + " diff " + DiffFlags + " " + t + " " + b + " -- 2>/dev/null) && [ -z \"$_bl\" ]"
+	}
+	moved := ""
+	if startTip != "" {
+		moved = "[ \"$(" + TipCommand(root, branch) + ")\" != " + Q(startTip) + " ] || "
+	}
+	return "if " + isIn + " && { " + moved + "[ -z \"$(" + Uncommitted(sourceDir) + ")\" ]; }; then echo merged; fi; true"
+}
+
 // Outcome of a merge attempt.
 type Outcome string
 

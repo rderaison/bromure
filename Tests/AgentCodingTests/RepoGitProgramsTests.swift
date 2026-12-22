@@ -279,6 +279,30 @@ struct RepoGitProgramsTests {
                                                    squash: false)).contains("dirty"))
     }
 
+    @Test("A branch whose work is all uncommitted hasn't landed; once its commit is in, it has", arguments: [false, true])
+    nonisolated func landedNeedsMoreThanAnEmptyBranch(squash: Bool) throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgl-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let root = home + "/repo", wt = home + "/wt"
+        _ = sh("set -e; mkdir -p \(root); cd \(root); git init -q -b main; echo a > a; git add a; git commit -qm a; "
+               + "git worktree add -q -b wt/x \(wt)")
+        let tip = sh(BranchMergeCommands.tipCommand(root: root, branch: "wt/x")).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(tip.count == 40)
+        func landed(_ tip: String?) -> Bool {
+            sh(BranchMergeCommands.landedCheck(root: root, branch: "wt/x", into: "main", squash: squash,
+                                               sourceDir: wt, startTip: tip)).contains("merged")
+        }
+        _ = sh("echo work > \(wt)/new")
+        #expect(!landed(tip) && !landed(nil))
+        _ = sh("cd \(wt) && git add new && git commit -qm work")
+        #expect(!landed(tip))
+        _ = sh(squash ? "cd \(root) && git merge -q --squash wt/x && git commit -qm s" : "cd \(root) && git merge -q wt/x")
+        #expect(landed(tip) && landed(nil))
+        // A file left behind doesn't hide the landing (its checkout stays).
+        _ = sh("echo note > \(wt)/note")
+        #expect(landed(tip))
+    }
+
     /// Finding (CWE-116): `core.quotePath=false` still C-quotes a path
     /// holding `"`, `\\`, a tab or a newline, and the quoted text was looked
     /// for on disk — an edit in such a submodule read as no change at all.

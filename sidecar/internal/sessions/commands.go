@@ -786,6 +786,12 @@ func (e *Engine) merge(s Session) {
 		return
 	}
 	m := s.BranchMerge
+	tip := worktrees.Tip(*s.BranchRoot, *s.WorktreeBranch)
+	e.update(s.ID, func(x *Session) {
+		if x.BranchMerge != nil && tip != "" {
+			x.BranchMerge.StartTip = &tip
+		}
+	})
 	outcome := worktrees.TryMerge(*s.BranchRoot, *s.WorktreeBranch, m.Target, s.Cwd, m.Squash)
 	logx.Printf("sessions: merge %s → %s: %s", *s.WorktreeBranch, m.Target, outcome)
 	if outcome == worktrees.Merged {
@@ -819,6 +825,11 @@ func (e *Engine) landed(id string) {
 		}
 	}
 	if !m.RemoveAfter || s.WorktreeBranch == nil || s.BranchRoot == nil {
+		return
+	}
+	// Work left uncommitted in the checkout stays, and its agent with it.
+	if !worktrees.IsClean(s.Cwd) {
+		logx.Printf("sessions: %s merged; its checkout has uncommitted work, kept", *s.WorktreeBranch)
 		return
 	}
 	if s.WindowIndex != nil {
@@ -857,7 +868,7 @@ func (e *Engine) BranchLoop(stop <-chan struct{}) {
 				continue
 			}
 			if m := s.BranchMerge; m != nil && (m.Phase == "merging" || m.Phase == "conflicts") {
-				if worktrees.Landed(*s.BranchRoot, *s.WorktreeBranch, m.Target, m.Squash) {
+				if worktrees.Landed(*s.BranchRoot, *s.WorktreeBranch, m.Target, m.Squash, s.Cwd, str(m.StartTip)) {
 					e.landed(s.ID)
 				} else if time.Since(m.StartedAt.Time) > 30*time.Minute {
 					e.update(s.ID, func(x *Session) {
