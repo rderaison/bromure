@@ -21,7 +21,7 @@ import { appearance } from '../../../app/appearance';
 import {
   TranscriptItemView, ActivityGroupView, TurnChangesView, QuestionBatchCard, ThinkingRow, StreamingCaret, LongMessageBar, TodoListView,
 } from './ItemViews';
-import { roundKey } from '../../inbox/model';
+import { roundKey, takesWords } from '../../inbox/model';
 import { matchCommands, peerCandidates, mentionQuery, matchMentions, completeMention, type SlashCommand } from './slash';
 import { sessionCommand, openSurface, workspaceActions } from '../../sidebar/actions';
 import { isArchived, isQuiet } from '../../sidebar/model';
@@ -210,7 +210,8 @@ function Rows({ items, working, model, conv, onPick, indicators, newSince }: {
       })}
       {live.length > 0 && (
         <QuestionBatchCard key={'q:' + roundKey(live.map(i => (i.kind as any).q))}
-          questions={live.map(i => (i.kind as any).q)} onSubmit={keys => model.answerQuestions(keys)} />
+          questions={live.map(i => (i.kind as any).q)} onSubmit={keys => model.answerQuestions(keys)}
+          allowsOther={takesWords(snap.agent)} />
       )}
     </>
   );

@@ -959,9 +959,14 @@ function swiftDouble(d: number): string {
   return Number.isInteger(d) ? d.toFixed(1) : String(d);
 }
 
-/** True (exit 0) while an agent's option picker is on screen in "$_bt". */
+/** An agent's option picker's footer, any case (PaneTypeGuard.pickerFooter). */
+export const PICKER_FOOTER = 'enter to (select|confirm)|space to toggle';
+
+/** True (exit 0) while an agent's option picker is on screen in "$_bt".
+ *  Also while its free-text row is being typed in ("enter to submit"), the
+ *  way a typed answer goes in. */
 export const PICKER_VISIBLE_IN_TARGET =
-  "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
+  "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE '" + PICKER_FOOTER + "|enter to submit'";
 
 /** The picker's highlighted option ("❯ 2. Label") and the rows its label
  *  wraps onto (indented past its number, up to the next option or a blank
@@ -995,11 +1000,75 @@ export function confirmPayload(k: string): string | null {
   return /^[A-Za-z0-9+/]+={0,2}$/.test(b64) ? b64 : null;
 }
 
+/** SwitchboardKeys.text: a question's own answer in words, typed into the
+ *  picker's free-text row ("Type something else"): "Text:" and the text in
+ *  base64 (one line, at most TEXT_LIMIT characters), so nothing in it can
+ *  reach the shell or name a key. */
+export const TEXT_PREFIX = 'Text:';
+export const TEXT_LIMIT = 2000;
+
+const CONTROL = /[\p{Cc}\p{Cf}]/gu;
+
+/** Characters as Swift counts them (grapheme clusters). */
+function characterCount(s: string): number {
+  const Seg = (Intl as any).Segmenter;
+  if (!Seg) return Array.from(s).length;
+  let n = 0;
+  for (const _ of new Seg(undefined, { granularity: 'grapheme' }).segment(s)) n++;
+  return n;
+}
+
+/** `s` as it'd be typed: one line, no control characters; null when empty. */
+export function typedAnswer(s: string): string | null {
+  const line = s.split(/\r\n|\r|\n|\u2028|\u2029|\u0085|\u000B|\u000C/).map(l => l.trim()).filter(l => l.length > 0).join(' ');
+  const clean = line.replace(CONTROL, '').trim();
+  return clean || null;
+}
+
+/** `s` as a text key; null when there's nothing to type or it's too long. */
+export function textKey(s: string): string | null {
+  const clean = typedAnswer(s);
+  if (clean == null || characterCount(clean) > TEXT_LIMIT) return null;
+  return TEXT_PREFIX + base64UTF8(clean);
+}
+
+/** Why `s` can't be typed as an answer: longer than the limit. null when it fits. */
+export function overLimit(s: string): string | null {
+  const t = typedAnswer(s);
+  const n = t == null ? 0 : characterCount(t);
+  if (n <= TEXT_LIMIT) return null;
+  const f = (x: number) => x.toLocaleString('en-US');
+  return `An answer in words can be at most ${f(TEXT_LIMIT)} characters; this one has ${f(n)}. Shorten it, then send again.`;
+}
+
+/** The base64 of a text key, if `k` is a valid one. */
+export function textPayload(k: string): string | null {
+  if (!k.startsWith(TEXT_PREFIX)) return null;
+  const b64 = k.slice(TEXT_PREFIX.length);
+  if (!/^[A-Za-z0-9+/=]+$/.test(b64)) return null;
+  let t: string;
+  try {
+    const bin = atob(b64);
+    t = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, c => c.charCodeAt(0)));
+  } catch { return null; }
+  if (!t || characterCount(t) > TEXT_LIMIT || /[\p{Cc}\p{Cf}]/u.test(t)) return null;
+  return b64;
+}
+
 /** An AskUserQuestion picker's key sequence into the target, each key re-guarded; "" when none valid. */
 export function answerKeysCommand(target: PaneTarget, keys: string[]): string {
   const named = ['Enter', 'Right', 'Left', 'Down', 'Up', 'Tab', 'Space'];
   const steps: string[] = [];
   for (const k of keys) {
+    // A typed answer (the picker's free-text row is in focus): only while
+    // the picker is there -- else it would be a chat message -- and the
+    // whole answer fails without it.
+    const words = textPayload(k);
+    if (words != null) {
+      steps.push("{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " || exit 1; "
+        + "tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '" + words + "' | base64 -d)\" || exit 1; }");
+      continue;
+    }
     const b64 = confirmPayload(k);
     if (b64 != null) {
       // Only after the digit went in: a picker that showed up after it was

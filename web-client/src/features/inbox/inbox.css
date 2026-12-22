@@ -218,3 +218,11 @@
 .ib-nav-badge { min-width: 18px; height: 17px; line-height: 17px; text-align: center; font-size: 11.5px; font-weight: 600;
   font-variant-numeric: tabular-nums; color: var(--label-secondary); box-sizing: border-box; }
 .ib-nav-badge.hot { color: #fff; background: var(--accent); border-radius: 9px; padding: 0 6px; }
+/* A question answered in words (DecisionInboxView.wordsField): 13.5 pt, 12
+ * in, 34 tall, a faint fill and the hairline, 10 round. */
+.ib-words { width: 100%; min-height: 34px; padding: 0 12px; border: none; border-radius: 10px; outline: none;
+  font: inherit; font-size: 13.5px; color: var(--label); background: rgb(var(--ib-fg) / 0.045);
+  box-shadow: inset 0 0 0 1px var(--ac-hairline); }
+.ib-words::placeholder { color: var(--label-tertiary); }
+.ib-words:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.ib-words:disabled { opacity: 0.55; }

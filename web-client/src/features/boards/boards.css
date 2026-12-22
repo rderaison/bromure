@@ -591,3 +591,6 @@
 .bx-te-att-disc { width: 13px; height: 13px; border-radius: 50%; background: currentColor; display: grid; place-items: center; }
 .bx-te-att-disc > svg { color: var(--ac-canvas); }
 .bx-te-att-refusal { font-size: 11px; color: var(--red); white-space: pre-line; }
+/* The task board's header is as tall as what's in it, 10 above and below
+ * (CodingKanbanView.headerRow: .padding(.vertical, 10)), not a minimum. */
+.bx-tb .bd-header { min-height: 0; }

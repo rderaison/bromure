@@ -10,6 +10,7 @@ import { cx, Spinner } from '../../../ui/kit';
 import type { TodoRow, TranscriptItem, TranscriptQuestion } from '../transcript/types';
 import { questionResolved } from '../transcript/types';
 import { answerKeys } from '../../inbox/model';
+import { overLimit } from '../transcript/guestCommands';
 import { Markdown, CopyButton } from './Markdown';
 import {
   activityLine, currentStep, displayRequest, humanTool, isNarration, category, noticeStrip, switchboardStrip,
@@ -380,28 +381,52 @@ export function QuestionCard({ q }: { q: TranscriptQuestion }) {
 }
 
 /** TranscriptQuestionBatchCard: the live round, picked locally, one Submit. */
-export function QuestionBatchCard({ questions, onSubmit }: { questions: TranscriptQuestion[]; onSubmit: (keys: string[]) => Promise<boolean> }) {
+/** `allowsOther`: the agent's picker takes an answer in words (Claude
+ *  Code's "Type something else" row): each question offers a field for one. */
+export function QuestionBatchCard({ questions, onSubmit, allowsOther = false }: {
+  questions: TranscriptQuestion[]; onSubmit: (keys: string[]) => Promise<boolean>; allowsOther?: boolean;
+}) {
   const [tab, setTab] = useState(0);
   const [picks, setPicks] = useState<Map<number, Set<number>>>(new Map());
+  /** Answers in words, by question. */
+  const [others, setOthers] = useState<Map<number, string>>(new Map());
   const [sending, setSending] = useState(false);
   const [sent, setSent] = useState(false);
   const [failed, setFailed] = useState(false);
-  const answered = (i: number) => questions[i]?.multiSelect ? picks.has(i) : (picks.get(i)?.size ?? 0) > 0;
+  /** Question i's answer in words, if one is typed. */
+  const other = (i: number, from = others): string | null => (allowsOther && from.get(i)?.trim()) || null;
+  // Words past the typing limit can't go: only keystrokes carry them here.
+  const answeredIn = (i: number, p: Map<number, Set<number>>, o: Map<number, string>) => {
+    const t = other(i, o);
+    if (t != null) return overLimit(t) == null;
+    return questions[i]?.multiSelect ? p.has(i) : (p.get(i)?.size ?? 0) > 0;
+  };
+  const answered = (i: number) => answeredIn(i, picks, others);
   const all = questions.every((_, i) => answered(i));
   const q = questions[Math.min(tab, questions.length - 1)];
   const toggle = (opt: number) => {
     if (sending || sent) return;
     const next = new Map(picks);
     let sel = new Set(next.get(tab) ?? []);
-    if (questions[tab].multiSelect) { sel.has(opt) ? sel.delete(opt) : sel.add(opt); } else sel = new Set([opt]);
+    let o = others;
+    if (questions[tab].multiSelect) { sel.has(opt) ? sel.delete(opt) : sel.add(opt); }
+    else { sel = new Set([opt]); o = new Map(others); o.delete(tab); setOthers(o); }   // an option instead of words
     next.set(tab, sel);
     setPicks(next);
     if (!questions[tab].multiSelect) {
-      const nx = questions.findIndex((qq, i) => !(qq.multiSelect ? next.has(i) : (next.get(i)?.size ?? 0) > 0));
+      const nx = questions.findIndex((_, i) => !answeredIn(i, next, o));
       if (nx >= 0) setTab(nx);
     }
   };
-  const keys = () => answerKeys(questions, questions.map((_, i) => [...(picks.get(i) ?? [])]));
+  const setOther = (i: number, t: string) => {
+    if (sending || sent) return;
+    setOthers(o => new Map(o).set(i, t));
+    // Words instead of a pick (a multi-select keeps its picks).
+    if (!questions[i].multiSelect && t.trim()) setPicks(p => { const n = new Map(p); n.delete(i); return n; });
+  };
+  const keys = () => answerKeys(questions, questions.map((_, i) => [...(picks.get(i) ?? [])]), questions.map((_, i) => other(i)));
+  const qi = Math.min(tab, questions.length - 1);
+  const tooLong = (() => { const t = other(qi); return t != null ? overLimit(t) : null; })();
   return (
     <div className="chat-qcard live">
       <div className="chat-hstack" style={{ gap: 6 }}>
@@ -421,6 +446,12 @@ export function QuestionBatchCard({ questions, onSubmit }: { questions: Transcri
       <div className="chat-qtext">{q.question}</div>
       {q.options.map((o, i) => <OptionRow key={i} index={i} label={o.label} description={o.description} multi={q.multiSelect}
                                            picked={picks.get(tab)?.has(i) ?? false} interactive onClick={() => toggle(i)} />)}
+      {allowsOther && <>
+        <input type="text" className="chat-qother" value={others.get(qi) ?? ''} placeholder="Type something else…"
+               disabled={sending || sent} onChange={e => setOther(qi, e.target.value)} />
+        {/* Over the limit to type: said here, and Submit waits (the words are kept, to shorten). */}
+        {tooLong && <div className="chat-qtoolong">{tooLong}</div>}
+      </>}
       {q.multiSelect && !picks.has(tab) && (
         <button className="btn small" style={{ alignSelf: 'flex-start' }} disabled={sending || sent}
                 onClick={() => setPicks(p => new Map(p).set(tab, new Set()))}>None of these</button>

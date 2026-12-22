@@ -3,7 +3,7 @@
 // assign / answer sheets. Every verb POSTs /tasks/<id>/<action> (or /tasks,
 // DELETE /tasks/<id>) and the mirror confirms on the next state push.
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
 import { seg } from '../../core/remote/host';
 import type { RemoteState } from '../../core/remote/types';
@@ -230,7 +230,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
     <div className="bd-ground bd-board">
       <div className="bd-header-wrap bx-tb">
         <div className="bd-header bd-panel" data-drag>
-          <SF name="checklist" size={16} weight={500} color="var(--accent)" />
+          <ChecklistGlyph />
           <span className="bd-title">Coding Tasks</span>
           <span className="bd-header-pills">
             {needsYou > 0 && <StatusPill text={`${needsYou} need you`} tint="var(--red)" />}
@@ -754,4 +754,20 @@ function AssignedCard({ t, ws, onOpen, onAnswer, onRecall }: { t: CodingTask; ws
 export function useTasks(host: RemoteHost) {
   const tasks = useRemote(host, s => s.tasks);
   return useMemo(() => ((tasks?.tasks ?? []) as CodingTask[]), [tasks]);
+}
+
+/** SF Symbols' "checklist" at 16 pt medium, as the board's header shows it
+ *  (18×16 ink in a 23 pt frame: a ticked circle over an open one, each with
+ *  its line). Lucide's
+ *  ListChecks is narrower and puts the title 6 pt off the Mac's. */
+function ChecklistGlyph() {
+  const tick = 'bd-checklist-tick' + useId().replace(/:/g, '');
+  return (
+    <svg width="18" height="16" viewBox="0 0 18 16" aria-hidden style={{ flexShrink: 0, color: 'var(--accent)', padding: '0 2.5px', boxSizing: 'content-box' }}>
+      <mask id={tick}><rect width="18" height="16" fill="#fff" /><path d="M2 3.7l1.1 1.1 2.1-2.4" fill="none" stroke="#000" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" /></mask>
+      <circle cx="3.5" cy="3.5" r="3.5" fill="currentColor" mask={`url(#${tick})`} />
+      <circle cx="3.5" cy="12.5" r="2.85" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M9 3.5h8M9 12.5h8" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+    </svg>
+  );
 }

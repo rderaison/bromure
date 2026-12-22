@@ -1,8 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  DecisionInboxModel, answerKeys, memoryStore, sender, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
+  DecisionInboxModel, answerKeys, memoryStore, sender, takesWords, type DecisionConsent, type DecisionInboxHost, type SessionBucket,
 } from '../src/features/inbox/model';
-import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat, SELECTED_OPTION_IN_TARGET } from '../src/features/stage/transcript/guestCommands';
+import { answerKeysCommand, confirmKey, confirmPayload, paneTargetChat, SELECTED_OPTION_IN_TARGET, PICKER_VISIBLE_IN_TARGET, textKey, textPayload, overLimit, TEXT_LIMIT } from '../src/features/stage/transcript/guestCommands';
 import { classify, keysPicking } from '../src/features/inbox/screen';
 import { RemoteInboxHost, consentsOf, followSessionSend, tabIndex } from '../src/features/inbox/host';
 import type { AgentSession } from '../src/core/remote/types';
@@ -232,7 +232,7 @@ describe('Decisions inbox', () => {
     expect(confirmPayload('Confirm:QmV0YSBvcHRpb24=')).toBe('QmV0YSBvcHRpb24=');
     expect(confirmPayload("Confirm:'; rm -rf /")).toBeNull();
     const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['2', 'Confirm:QmV0YSBvcHRpb24=']);
-    const picker = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle'";
+    const picker = "tmux capture-pane -p -t \"$_bt\" 2>/dev/null | grep -qiE 'enter to (select|confirm)|space to toggle|enter to submit'";
     // Only the highlighted option counts: the digit's number and the label
     // (Finding: "Whitespace removal can confirm the default on an unrelated picker").
     const label = "{ _hl=\"$(" + SELECTED_OPTION_IN_TARGET + ")\"; case \"$_hl\" in \"❯$_dk.$_cl\"*|\"›$_dk.$_cl\"*|\">$_dk.$_cl\"*) true;; *) false;; esac; }";
@@ -719,5 +719,90 @@ describe('remote inbox host: what reaches the guest shell', () => {
     expect(cmds).toEqual([]);
     await h.pressKeys(s, ['Down', 'Enter']);
     expect(cmds[0]).toMatch(/if _bg; then tmux send-keys -t "\$_bt" Down && sleep 0\.15 && tmux send-keys -t "\$_bt" Enter; fi$/);
+  });
+});
+
+// An answer in words: Claude Code's picker has a row for one after its
+// options ("Type something else"). DecisionInboxTests wordKeys, textKey,
+// longWordsRefused.
+describe('a question answered in words', () => {
+  const opt = (label: string) => ({ label, description: '' });
+  const single: TranscriptQuestion = { question: 'a', header: '', multiSelect: false, options: [opt('x'), opt('y')] };
+  const multi: TranscriptQuestion = { question: 'b', header: '', multiSelect: true, options: [opt('x'), opt('y')] };
+
+  it('goes into the row after the options', () => {
+    const green = textKey('Green please')!;
+    // Its row focused by its number, wherever the cursor was.
+    expect(answerKeys([single], [[0]], ['Green please'])).toEqual(['3', green, 'Enter']);
+    // Multi: picks, the free row (toggled and focused), its text, Enter to
+    // confirm, Enter on Next -- then the Submit tab.
+    expect(answerKeys([multi], [[0]], [' Mango '])).toEqual(['1', '3', textKey('Mango')!, 'Enter', 'Enter', 'Enter']);
+    // Blank words are no answer.
+    expect(answerKeys([single], [[1]], ['  \n '])).toEqual(['2', confirmKey('y')]);
+    expect(takesWords('claude')).toBe(true);
+    expect(takesWords('codex')).toBe(false);
+  });
+
+  it('a text key: one line, no control characters, base64 -- nothing else passes', () => {
+    const k = textKey('line one\nline two\u001b[31m')!;
+    const b64 = textPayload(k)!;
+    expect(new TextDecoder().decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)))).toBe('line one line two[31m');
+    expect(textPayload('Text:not base64!')).toBeNull();
+    expect(textPayload('Text:' + btoa('a\u0007b'))).toBeNull();
+    expect(textPayload("Text:'; rm -rf /")).toBeNull();
+    expect(textKey('   ')).toBeNull();
+    // At the limit it's typed whole; past it, not at all (never cut).
+    expect(atob(textPayload(textKey('x'.repeat(TEXT_LIMIT))!)!).length).toBe(TEXT_LIMIT);
+    expect(textKey('x'.repeat(5000))).toBeNull();
+    // Characters as the Mac counts them: an emoji with a skin tone is one.
+    expect(textKey('👍🏽'.repeat(TEXT_LIMIT))).not.toBeNull();
+  });
+
+  it('is typed only while the picker (or its free-text row) is there; otherwise the whole answer fails', () => {
+    const k = textKey('Mango')!;
+    const cmd = answerKeysCommand(paneTargetChat({ window: 2 }), ['3', k, 'Enter']);
+    expect(PICKER_VISIBLE_IN_TARGET).toContain('enter to submit');
+    expect(cmd).toContain("{ _bg || exit 1; " + PICKER_VISIBLE_IN_TARGET + " || exit 1; tmux send-keys -t \"$_bt\" -l -- \"$(printf %s '" + textPayload(k) + "' | base64 -d)\" || exit 1; }");
+    // A key that isn't a valid text key is not typed.
+    expect(answerKeysCommand(paneTargetChat({ window: 2 }), ["Text:'; rm -rf /"])).toBe('');
+  });
+
+  it('the finding: past the limit it sends nothing, says why, and keeps the round', async () => {
+    const long = 'word '.repeat(500) + 'and the last instruction';   // 2,524 characters
+    expect(overLimit(long)).toContain('2,524');
+    expect(overLimit('x'.repeat(TEXT_LIMIT))).toBeNull();
+    expect(answerKeys([single], [[]], [long])).toEqual([]);
+
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; });
+    h.transcripts.set(s.id, [q('Which?', ['A', 'B'], { header: 'Pick' }, Date.now())]);
+    h.screens.set(s.id, '☐ Pick\n\nWhich?\n\n❯ 1. A\n  2. B\n  3. Type something.\n\nEnter to select · ↑/↓ to navigate · Esc to cancel');
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    expect(m.takesWords(id)).toBe(true);
+    expect(await m.answer(id, [[]], undefined, [long])).toBe(false);
+    expect(h.answered).toEqual([]);
+    expect(m.errors[id]).toContain('2,000');
+    expect(m.needsYou.map(d => d.id)).toEqual([id]);
+    // Shortened, it goes.
+    expect(await m.answer(id, [[]], undefined, ['and the last instruction'])).toBe(true);
+    expect(h.answered[0]?.[1]).toEqual(['3', textKey('and the last instruction'), 'Enter']);
+    expect(m.errors[id]).toBeUndefined();
+  });
+
+  it("another agent's picker is answered by its options: words aren't sent", async () => {
+    const h = new FakeHost();
+    const s = h.add('q', 'needsYou', {}, s => { s.awaitingAnswer = true; s.tool = 'codex'; });
+    h.transcripts.set(s.id, [q('Which?', ['A', 'B'], { header: 'Pick' }, Date.now())]);
+    h.screens.set(s.id, '☐ Pick\n\nWhich?\n\n❯ 1. A\n  2. B\n\nEnter to select · ↑/↓ to navigate · Esc to cancel');
+    const m = model(h);
+    m.refresh();
+    const id = m.needsYou[0].id;
+    await m.load(id, true);
+    expect(m.takesWords(id)).toBe(false);
+    expect(await m.answer(id, [[1]], undefined, ['ignored'])).toBe(true);
+    expect(h.answered[0]?.[1]).toEqual(['2', confirmKey('B')]);
   });
 });

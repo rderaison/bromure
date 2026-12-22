@@ -10,7 +10,7 @@ import type { AgentSession } from '../../core/remote/types';
 import type { CodingTask } from '../boards/model';
 import type { TranscriptItem, TranscriptQuestion } from '../stage/transcript/types';
 import { questionResolved } from '../stage/transcript/types';
-import { confirmKey } from '../stage/transcript/guestCommands';
+import { confirmKey, overLimit, textKey } from '../stage/transcript/guestCommands';
 import { classify, failureStands, keysPicking, normalize, type TerminalPrompt, type SessionFailure, liveMenu, matches } from './screen';
 import { screenShowsBusy } from '../stage/chat/interrupt';
 
@@ -648,7 +648,15 @@ export class DecisionInboxModel {
   /** `round`: the questions the picks were made on. A reading since that
    *  brought another round (as many questions) refuses them: an option's
    *  number means another answer there. */
-  async answer(id: string, picks: number[][], round?: TranscriptQuestion[]): Promise<boolean> {
+  /** Whether decision `id`'s questions can be answered in words. */
+  takesWords(id: string): boolean {
+    const d = this.decision(id);
+    const s = d?.sessionID ? this.host?.sessions().find(x => x.id === d.sessionID) : undefined;
+    return !!s && takesWords(s.tool);
+  }
+
+  /** `texts[i]`: question i answered in words instead (takesWords). */
+  async answer(id: string, picks: number[][], round?: TranscriptQuestion[], texts: (string | null | undefined)[] = []): Promise<boolean> {
     const host = this.host, d = this.decision(id);
     const s = d?.sessionID ? host?.sessions().find(x => x.id === d.sessionID) : undefined;
     const qs = this.details[id]?.questions;
@@ -658,7 +666,14 @@ export class DecisionInboxModel {
       this.changed();
       return false;
     }
-    const keys = answerKeys(qs, picks);
+    const words = takesWords(s.tool) ? texts : [];
+    const why = words.map(t => t != null ? overLimit(t) : null).find(w => w != null);
+    if (why) {
+      this.errors = { ...this.errors, [id]: why };
+      this.changed();
+      return false;
+    }
+    const keys = answerKeys(qs, picks, words);
     if (!keys.length) return false;
     return this.act(d, async () => {
       const changed = () => new InboxError('The agent asked something else since — here is what it asks now.');
@@ -836,13 +851,28 @@ export function roundKey(qs: TranscriptQuestion[]): string {
   return qs.map(q => [q.multiSelect ? 'm' : 's', q.question, ...q.options.map(o => o.label)].join('\u001e')).join('\u001f');
 }
 
-export function answerKeys(questions: TranscriptQuestion[], picks: number[][]): string[] {
+/** Whether an agent's picker takes an answer in words, which these keys
+ *  can type into: Claude Code's ("Type something else", the row after its
+ *  options). TranscriptQuestion.takesWords. */
+export function takesWords(agent?: string | null): boolean { return agent === 'claude'; }
+
+/** `texts[i]`: question i answered in words instead, typed into the row
+ *  after its options (focused by its number), then Enter. No keys when one
+ *  is over the limit: nothing sent rather than its beginning (callers say
+ *  why, overLimit). */
+export function answerKeys(questions: TranscriptQuestion[], picks: number[][], texts: (string | null | undefined)[] = []): string[] {
+  if (texts.some(t => t != null && overLimit(t) != null)) return [];
   const keys: string[] = [];
   questions.forEach((q, i) => {
     const sel = [...(picks[i] ?? [])].sort((a, b) => a - b);
+    const t = texts[i];
+    const text = t != null ? textKey(t) : null;
     if (q.multiSelect) {
       keys.push(...sel.map(s => String(s + 1)));
-      keys.push('Right');
+      if (text) keys.push(String(q.options.length + 1), text, 'Enter', 'Enter');
+      else keys.push('Right');
+    } else if (text) {
+      keys.push(String(q.options.length + 1), text, 'Enter');
     } else if (sel.length) {
       keys.push(String(sel[0] + 1));
       // A lone question: 2.1 is answered by the digit; an older picker only

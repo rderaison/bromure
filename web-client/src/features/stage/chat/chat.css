@@ -23,7 +23,7 @@
 /* A session's own window: 16 + the tail marker and its 14 gap, as the Mac's.
  * Its Switchboard, room cells, the dashboard overlay and the offscreen
  * previews keep the bare 15. */
-.stage-body .chat-column:not(.switchboard) { padding-bottom: 30px; }
+.stage-body .chat-column:not(.switchboard) { padding-bottom: 31px; }
 .chat-column > * { min-width: 0; }
 .chat-hstack { display: flex; align-items: center; min-width: 0; }
 .chat-vstack { display: flex; flex-direction: column; }
@@ -190,7 +190,7 @@
 .chat-longbar { display: flex; gap: 14px; padding-top: 4px; }
 
 /* Questions */
-.chat-qcard { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 8px;
+.chat-qcard { display: flex; flex-direction: column; gap: 8px; padding: 9px; border-radius: 8px;  /* 10 with its border: the Mac strokes inside its padding */
   background: color-mix(in srgb, var(--chat-brand) 6%, transparent); border: 1px solid color-mix(in srgb, var(--chat-brand) 30%, transparent); }
 .chat-qcard.live { gap: 10px; }
 .chat-qcard.resolved { background: color-mix(in srgb, var(--label) 3.5%, transparent); border-color: color-mix(in srgb, var(--label) 10%, transparent); }
@@ -204,8 +204,8 @@
 .chat-qnum { width: 12px; height: 12px; border-radius: 50%; border: 1px solid currentColor; font-size: 8px; font-weight: 600; display: grid; place-items: center; line-height: 1; }
 .chat-qnum.filled { background: currentColor; }
 .chat-qnum.filled { color: inherit; }
-.chat-qopt-label { font-size: 12px; font-weight: 500; }
-.chat-qopt-desc { font-size: 11px; color: var(--label-secondary); }
+.chat-qopt-label { font-size: 12px; font-weight: 500; line-height: 14px; }
+.chat-qopt-desc { font-size: 11px; line-height: 13px; color: var(--label-secondary); }
 .chat-qtab { display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; border-radius: 999px; border: none; font-size: 11px; font-weight: 600;
   background: color-mix(in srgb, var(--label) 5%, transparent); color: var(--label-secondary); }
 .chat-qtab.done { color: var(--green); }
@@ -499,3 +499,13 @@
 .dashboard-setup { top:50px; padding:16px; max-height:calc(100% - 64px); width:min(390px,calc(100% - 32px)); overflow:auto; }
 .dashboard-setup code { display:block; overflow-wrap:anywhere; padding:10px; border-radius:8px; background:var(--chat-card-fill); }
 .dashboard-setup button:last-child { margin-left:auto; }
+/* "Type something else…" (TranscriptQuestionBatchCard: TextField
+ * .roundedBorder at 12 pt): a 23 pt white frame, its 1 pt bezel drawn
+ * outside it; and why its words can't go (11 pt, red). */
+.chat-qother { height: 23px; padding: 0 6px; border-radius: 5px; border: none; outline: none; font: inherit; font-size: 12px;
+  color: var(--label); background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .09); }
+:root[data-theme="dark"] .chat-qother { background: #1e1e1e; box-shadow: 0 0 0 1px rgba(255, 255, 255, .04); }
+.chat-qother::placeholder { color: var(--label-tertiary); }
+.chat-qother:focus { box-shadow: 0 0 0 3.5px color-mix(in srgb, var(--accent) 45%, transparent); }
+.chat-qother:disabled { opacity: 0.5; }
+.chat-qtoolong { font-size: 11px; color: var(--red); }
