@@ -231,4 +231,40 @@ struct TransportFDTests {
         for _ in 0..<100 where kill(pid, 0) == 0 { try await Task.sleep(for: .milliseconds(50)) }
         #expect(kill(pid, 0) == -1 && errno == ESRCH)
     }
+
+    // MARK: UDP through the tunnel
+
+    @Test("a guest that stops taking its datagrams doesn't hold the packet reader, nor the tunnel's stop")
+    func udpDropsWhenFull() async throws {
+        let (fd, guest) = Self.pair()
+        let ch = UDPChannel(host: RemoteHost(name: "t", address: "x", port: 1, user: "u"), guestIP: 1, targetIP: "10.0.0.2", udpDial: { _, _ in fd },
+                            emit: { _ in }, onClosed: { _ in })
+        let payload = [UInt8](repeating: 7, count: 1400)[...]
+        ch.send(srcIP: 2, srcPort: 3, dstPort: 4, payload: payload)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(Self.ends(within: 5) { for _ in 0..<4000 { ch.send(srcIP: 2, srcPort: 3, dstPort: 4, payload: payload) } })
+        #expect(Self.ends(within: 5) { ch.close() })
+        // What did go out is whole frames, up to where the channel closed.
+        let got = Box(0)
+        #expect(Self.ends(within: 5) { got.value = Self.readAll(guest) })
+        #expect(got.value > 0)
+        close(guest)
+    }
+
+    @Test("a reply larger than a datagram can be is skipped; the next one arrives")
+    func udpOversizedReply() async throws {
+        let (fd, guest) = Self.pair(), packets = Box<[[UInt8]]>([])
+        let ch = UDPChannel(host: RemoteHost(name: "t", address: "x", port: 1, user: "u"), guestIP: 0x0a000002, targetIP: "10.0.0.2", udpDial: { _, _ in fd },
+                            emit: { packets.value.append($0) }, onClosed: { _ in })
+        ch.send(srcIP: 2, srcPort: 3, dstPort: 4, payload: [1])
+        func reply(_ body: Int) {
+            let f = [UInt8(body >> 8), UInt8(body & 0xff), 0, 0, 0, 2, 0, 3, 0, 4] + [UInt8](repeating: 9, count: body - 8)
+            var off = 0
+            while off < f.count { let w = f.withUnsafeBytes { write(guest, $0.baseAddress! + off, f.count - off) }; if w <= 0 { return }; off += w }
+        }
+        Thread.detachNewThread { reply(65_535); reply(8 + 65_507); reply(12) }
+        for _ in 0..<100 where packets.value.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(packets.value.map(\.count) == [65_535, 28 + 4])
+        ch.close(); close(guest)
+    }
 }
