@@ -1,0 +1,11 @@
+{
+  "app_mb": 450,
+  "launch_ms": 600,
+  "memory_mb": 90,
+  "idle_cpu_pct": 1.0,
+  "windows": 1,
+  "state_ms": 15,
+  "state_kb": 80,
+  "reconnect_ms": 25,
+  "watched_cpu_pct": 3.0
+}
