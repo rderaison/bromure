@@ -5032,7 +5032,7 @@
 "Sandbox ⚠︎" = "Sandbox ⚠︎";
 "Policy advisor" = "Richtlinienberater";
 "When a request is blocked, the agent can propose the narrow rule it needs at http://policy.local (OpenShell's advisor API) and wait for your decision. Blocked connections are also drafted as proposals here. A proposal that reaches a host with a workspace credential, adds a method there, or uses a wildcard, private address, database or high port always waits for you; “Approve if risk-free” approves the rest. Approved rules are added to the policy above and apply live." = "Wird eine Anfrage blockiert, kann der Agent unter http://policy.local (Advisor-API von OpenShell) die eng gefasste Regel vorschlagen, die er braucht, und auf Ihre Entscheidung warten. Blockierte Verbindungen werden hier ebenfalls als Vorschläge entworfen. Ein Vorschlag, der einen Host mit Anmeldedaten des Arbeitsbereichs erreicht, dort eine Methode hinzufügt oder einen Platzhalter (Wildcard), eine private Adresse, eine Datenbank oder einen hohen Port verwendet, wartet immer auf Sie; „Freigeben, wenn risikofrei“ gibt die übrigen frei. Freigegebene Regeln werden der Richtlinie oben hinzugefügt und gelten sofort.";
-"Governance" = "Governança";
+"Governance" = "Governance";
 "Binary identity is enforced, so rules without binaries allow nothing: " = "Die Binäridentität wird durchgesetzt, daher erlauben Regeln ohne Programme nichts: ";
 "Organization boundary" = "Grenze der Organisation";
 "None set." = "Keine festgelegt.";

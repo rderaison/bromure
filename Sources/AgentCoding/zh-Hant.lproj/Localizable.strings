@@ -894,7 +894,7 @@
 "Paused" = "已暫停";
 "no workspace" = "無工作區";
 "Untitled automation" = "未命名的自動化";
-"New automation" = "新建自動化";
+"New automation" = "新增自動化";
 "Runs in %1$@ · %2$@" = "在 %1$@ 中執行 · %2$@";
 "on a schedule" = "按計劃";
 "on new pull requests" = "在新的拉取請求時";
