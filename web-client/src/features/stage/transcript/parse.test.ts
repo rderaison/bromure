@@ -314,6 +314,23 @@ describe('omp', () => {
   });
 });
 
+describe('records the agents write themselves', () => {
+  const said = (text: string, agent: string) => parseTranscript(text, agent).items.flatMap((i) => (i.kind.t === 'userText' ? [i.kind.text] : []));
+  const claude = (content: string) => JSON.stringify({ type: 'user', uuid: content.slice(0, 20), message: { role: 'user', content } });
+  const codex = (text: string) => JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } });
+  it("Claude Code's background-task notice is not the user's", () => {
+    expect(said([claude('hello'), claude('<task-notification>\n<task-id>a1</task-id>\n</task-notification>')].join('\n'), 'claude')).toEqual(['hello']);
+  });
+  it("Codex's aborted-turn note is not the user's", () => {
+    expect(said([codex('hello'), codex('<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>')].join('\n'), 'codex')).toEqual(['hello']);
+  });
+  it('a record ends at a newline only', () => {
+    const odd = 'a\u0085b\u2028c\u2029d';
+    expect(said(claude(odd) + '\r\n' + claude('next') + '\n', 'claude')).toEqual([odd, 'next']);
+    expect(said(codex(odd), 'codex')).toEqual([odd]);
+  });
+});
+
 describe('sniff, todo, share paths', () => {
   it('sniffing tells the stores apart, defaulting to Claude', () => {
     expect(sniffAgent(codexRollout)).toBe('codex');

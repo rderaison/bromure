@@ -51,11 +51,14 @@ function parseObj(s: string): Dict | undefined {
   return isObj(v) ? v : undefined;
 }
 
-/** `split(whereSeparator: \.isNewline)` — empty lines omitted. (U+2028/2029
- *  are not treated as separators: JSON may carry them raw inside a string.) */
+/** The records of a JSONL file, empty lines omitted. Only a newline ends one:
+ *  U+0085, U+2028 and U+2029 may sit raw inside a JSON string. */
 function lines(text: string): string[] {
-  return text.split(/\r\n|[\n\r\u000B\u000C\u0085]/).filter((l) => l.length > 0);
+  return text.split(/\r?\n/).filter((l) => l.length > 0);
 }
+
+/** The lines of a text, empty ones omitted: `split(whereSeparator: \.isNewline)`. */
+const textLines = (s: string) => s.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/).filter((l) => l.length > 0);
 
 /** `.whitespacesAndNewlines` */
 const trim = (s: string) => s.trim();
@@ -330,6 +333,8 @@ const LOCAL_TAGS = [
   '<local-command-stdout>', '<local-command-caveat>',
   '<bash-input>', '<bash-stdout>', '<bash-stderr>',
   '<system-reminder>',
+  // A background task or subagent that ended.
+  '<task-notification>',
 ];
 /** A terminal record Claude Code wrote as a user turn (slash command, `!`
  *  shell, reminders) — not something the user said. */
@@ -869,7 +874,7 @@ export function ompAskQuestions(input: Dict): TranscriptQuestion[] {
 /** The questions with what the user answered, from omp's `ask` result text. */
 export function answeredAsk(questions: TranscriptQuestion[], result: string, isError: boolean): TranscriptQuestion[] {
   const out = questions.map((q) => ({ ...q }));
-  const ls = lines(result).map(trimWS);
+  const ls = textLines(result).map(trimWS);
   const value = (prefix: string) => {
     const l = ls.find((x) => x.startsWith(prefix));
     return l === undefined ? undefined : trimWS(l.slice(prefix.length));
@@ -1097,7 +1102,8 @@ function codexResponseItemKinds(payload: Dict, state: CodexState): TranscriptKin
 export function isInjectedContext(text: string): boolean {
   const t = trim(text);
   return t.startsWith('# AGENTS.md instructions for ') || t.startsWith('<user_instructions>')
-    || t.startsWith('<environment_context>') || t.startsWith('<INSTRUCTIONS>');
+    || t.startsWith('<environment_context>') || t.startsWith('<INSTRUCTIONS>')
+    || t.startsWith('<turn_aborted>');
 }
 
 function cellID(v: unknown): string | undefined {
@@ -1943,7 +1949,7 @@ export function todoRows(input: unknown): TodoRow[] {
 
 /** Per-item status from omp's todo RESULT text (absent → done). */
 export function todoStatusFromResult(itemText: string, resultText: string): TodoStatus {
-  for (const line of lines(resultText)) {
+  for (const line of textLines(resultText)) {
     if (!line.includes(itemText)) continue;
     const l = line.toLowerCase();
     if (l.includes('[x]')) return 'done';
