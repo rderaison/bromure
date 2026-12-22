@@ -4633,6 +4633,7 @@
 "Waiting" = "Wartet";
 "Updating…" = "Wird aktualisiert …";
 "Restarts when idle: %d" = "Neustart, sobald untätig: %d";
+"The installed version doesn’t start." = "Die installierte Version startet nicht.";
 "Restart yourself: %d" = "Selbst neu starten: %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "Diese Agenten melden auf diesem Computer nicht, wann sie untätig sind. Sie behalten ihre alte Version, bis du sie neu startest.";
 "Update Bromure Sidecar on this machine first." = "Aktualisiere zuerst Bromure Sidecar auf diesem Computer.";

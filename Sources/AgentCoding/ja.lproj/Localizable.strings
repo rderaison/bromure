@@ -4633,6 +4633,7 @@
 "Waiting" = "待機中";
 "Updating…" = "更新中…";
 "Restarts when idle: %d" = "手が空きしだい再起動: %d";
+"The installed version doesn’t start." = "インストールされたバージョンが起動しません。";
 "Restart yourself: %d" = "手動で再起動: %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "このマシンでは、これらのエージェントは待機中かどうかを通知しません。再起動するまで古いバージョンのまま動作します。";
 "Update Bromure Sidecar on this machine first." = "先にこのマシンの Bromure Sidecar をアップデートしてください。";

@@ -4636,6 +4636,7 @@
 "Waiting" = "等待中";
 "Updating…" = "正在更新…";
 "Restarts when idle: %d" = "閒置後重新啟動：%d";
+"The installed version doesn’t start." = "已安裝的版本無法啟動。";
 "Restart yourself: %d" = "需自行重新啟動：%d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "這些代理程式在此機器上不會回報何時閒置，因此在您重新啟動它們之前會繼續使用舊版本。";
 "Update Bromure Sidecar on this machine first." = "請先更新此機器上的 Bromure Sidecar。";

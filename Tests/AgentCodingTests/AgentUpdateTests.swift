@@ -105,6 +105,13 @@ struct AgentUpdateTests {
         #expect(try String(contentsOfFile: f.home + "/version", encoding: .utf8).contains("1.0.0"))
     }
 
+    @Test("A version that doesn't start isn't called a workspace that stopped answering") @MainActor
+    func reasons() {
+        #expect(AgentUpdater.reason(GuestExecError.commandFailed(exitCode: 1, stderr: "\n")) == NSLocalizedString("The installed version doesn’t start.", comment: ""))
+        #expect(AgentUpdater.reason(GuestExecError.commandFailed(exitCode: 1, stderr: "a\nE403\n")) == "E403")
+        #expect(AgentUpdater.reason(GuestExecError.connectionFailed) == NSLocalizedString("The workspace stopped answering.", comment: ""))
+    }
+
     @Test("Every agent's script parses", arguments: Profile.Tool.allCases)
     func parses(_ tool: Profile.Tool) throws {
         let inner = AgentUpdate.command(for: tool).replacingOccurrences(of: "bash -c ", with: "bash -n -c ")

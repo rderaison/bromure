@@ -201,7 +201,12 @@ final class AgentUpdater {
         let ordered = targets.filter(isUp) + targets.filter { !isUp($0) }
         let fresh = ordered.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.color.hexInUI) }
             + machines.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.accentHex) }
-        if ids == nil { model.rows = fresh } else { for r in fresh { model.edit(r.id) { $0 = r } } }
+        if ids == nil { model.rows = fresh } else {
+            for r in fresh {
+                // No row yet: this updater hasn't run since the app started.
+                if let i = model.rows.firstIndex(where: { $0.id == r.id }) { model.rows[i] = r } else { model.rows.append(r) }
+            }
+        }
         model.running = true
         model.cancelled = false
         let up = targets.filter(isUp).map(\.id), off = targets.filter { !isUp($0) }.map(\.id)
@@ -274,7 +279,7 @@ final class AgentUpdater {
             set(id, tool, .updating)
             do {
                 let out = try await app.guestExec(profileID: id, command: AgentUpdate.command(for: tool), timeout: 900)
-                guard let v = AgentUpdate.versions(in: out) else { throw GuestExecError.connectionFailed }
+                guard let v = AgentUpdate.versions(in: out) else { throw GuestExecError.commandFailed(exitCode: 1, stderr: "") }
                 set(id, tool, .done(before: v.before, after: v.after))
                 updated.insert(tool)
                 BACDebug.log("agent-update", "\(profile.name): \(tool.rawValue) \(v.before ?? "none") -> \(v.after)")
@@ -364,10 +369,11 @@ final class AgentUpdater {
         }
     }
 
-    private static func reason(_ error: Error) -> String {
-        if case GuestExecError.commandFailed(_, let stderr) = error,
-           let last = stderr.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
-            return String(last.prefix(200))
+    static func reason(_ error: Error) -> String {
+        if case GuestExecError.commandFailed(_, let stderr) = error {
+            // Nothing said: the agent doesn't answer --version.
+            return stderr.split(separator: "\n").last { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { String($0.prefix(200)) }
+                ?? NSLocalizedString("The installed version doesn’t start.", comment: "agent update")
         }
         return NSLocalizedString("The workspace stopped answering.", comment: "agent update")
     }

@@ -4667,6 +4667,7 @@
 "Waiting" = "Waiting";
 "Updating…" = "Updating…";
 "Restarts when idle: %d" = "Restarts when idle: %d";
+"The installed version doesn’t start." = "The installed version doesn’t start.";
 "Restart yourself: %d" = "Restart yourself: %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them.";
 "Update Bromure Sidecar on this machine first." = "Update Bromure Sidecar on this machine first.";
