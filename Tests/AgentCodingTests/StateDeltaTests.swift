@@ -255,7 +255,8 @@ struct StateFeedTCPGuardTests {
         // Another suite records a contact of its own now and then: one clean
         // pass is enough, and the bug fails every one.
         var claimed = true
-        for _ in 0..<3 where claimed {
+        for attempt in 0..<20 where claimed {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(100)) }
             PendingPromptBroker.resetFatClientContact()
             let r = try Self.request(port: port, "/state", headers: "X-Bromure-Console-Idle-Ms: 0\r\n")
             #expect(r.hasPrefix("HTTP/1.1 403"))

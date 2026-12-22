@@ -2869,21 +2869,23 @@ final class ACAutomationServer {
                 return
             }
             let previous = feedSections
+            let first = feedSnapshotSeq == 0
             feedCondition.unlock()
             autoreleasepool {
                 let snapshot = buildStateSnapshot()
                 let sections = Self.comparableSections(snapshot)
                 let (set, unset) = Self.changedSections(from: previous, to: sections)
+                // Before the change is announced: a subscriber looking between
+                // the two found no delta and got the whole state.
+                let frame = !set.isEmpty || !unset.isEmpty || first
+                    ? Self.deltaFrame(snapshot: snapshot, set: set, unset: unset) : nil
                 feedCondition.lock()
                 feedSnapshot = snapshot
                 feedSections = sections
-                if !set.isEmpty || !unset.isEmpty || feedSnapshotSeq == 0 {
+                if let frame {
                     feedSeq += 1
                     feedSnapshotSeq = feedSeq
                     feedWhole = nil
-                    feedCondition.unlock()
-                    let frame = Self.deltaFrame(snapshot: snapshot, set: set, unset: unset)
-                    feedCondition.lock()
                     feedDeltas.append((feedSnapshotSeq, frame))
                     if feedDeltas.count > Self.feedDeltasKept { feedDeltas.removeFirst(feedDeltas.count - Self.feedDeltasKept) }
                     feedCondition.broadcast()
