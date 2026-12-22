@@ -42,6 +42,82 @@ struct TransportFDTests {
         var value: T { get { lock.withLock { v } } set { lock.withLock { v = newValue } } }
     }
 
+    // MARK: splice
+
+    @Test("a splice carries heavy traffic both ways, and closes both ends once")
+    func spliceBothWays() {
+        let (near, a) = Self.pair(), (b, far) = Self.pair()
+        let spliced = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { FatForward.splice(a, b); spliced.signal() }
+        // The far end answers each chunk before it reads the next.
+        Thread.detachNewThread {
+            var buf = [UInt8](repeating: 0, count: 1 << 16)
+            while case let r = read(far, &buf, buf.count), r > 0 { Self.writeAll(far, r * 4) }
+            shutdown(far, SHUT_WR)
+        }
+        let got = Box(0), n = 4 << 20
+        let finished = Self.ends(within: 20) {
+            let reader = DispatchSemaphore(value: 0)
+            Thread.detachNewThread { got.value = Self.readAll(near); reader.signal() }
+            Self.writeAll(near, n)
+            shutdown(near, SHUT_WR)
+            reader.wait()
+        }
+        #expect(finished && got.value == n * 4, "\(got.value) of \(n * 4) bytes came back")
+        #expect(spliced.wait(timeout: .now() + 5) == .success)
+        close(near); close(far)
+    }
+
+    @Test("a dead peer ends a splice, both ways")
+    func spliceStalled() {
+        let (near, a) = Self.pair(), (b, far) = Self.pair()
+        var tv = timeval(tv_sec: 0, tv_usec: 50_000)
+        setsockopt(b, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        Thread.detachNewThread { Self.writeAll(near, 8 << 20) }   // `far` never reads
+        #expect(Self.ends(within: 10) { FatForward.splice(a, b) })
+        close(near); close(far)
+    }
+
+    // MARK: The dialer's pump
+
+    private final class TakesWrites: ChannelOutboundHandler, @unchecked Sendable {
+        typealias OutboundIn = SSHChannelData
+        func write(context: ChannelHandlerContext, data: NIOAny, promise: EventLoopPromise<Void>?) { promise?.succeed(()) }
+        func flush(context: ChannelHandlerContext) {}
+        func triggerUserOutboundEvent(context: ChannelHandlerContext, event: Any, promise: EventLoopPromise<Void>?) {
+            promise?.succeed(())
+        }
+    }
+
+    @Test("the dialer's pump reads an app that writes before it reads, and gives it every byte after the channel closed")
+    func dialerPump() async throws {
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        let (pumpFD, app) = Self.pair(), (chan, other) = Self.pair()
+        let channel = try await NIOPipeBootstrap(group: group)
+            .channelInitializer { ch in
+                ch.eventLoop.makeCompletedFuture {
+                    try ch.pipeline.syncOperations.addHandlers([TakesWrites(), ExecFDPumpHandler(command: "t", fd: pumpFD)])
+                }
+            }
+            .takingOwnershipOfDescriptor(inputOutput: chan).get()
+        // More than the socketpair holds, before the app reads any of it.
+        let inbound = 1 << 20
+        channel.pipeline.fireChannelRead(NIOAny(SSHChannelData(type: .channel, data: .byteBuffer(
+            ByteBuffer(repeating: 0x62, count: inbound)))))
+        try await Task.sleep(for: .milliseconds(200))
+        let wrote = Self.ends(within: 5) { Self.writeAll(app, 2 << 20) }
+        #expect(wrote, "the app's write waited for the app to read")
+        channel.close(promise: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        // Still writing after the close, then it reads.
+        #expect(Self.ends(within: 5) { Self.writeAll(app, 1 << 20) })
+        let got = Box(0)
+        #expect(Self.ends(within: 5) { got.value = Self.readAll(app) })
+        #expect(got.value == inbound)
+        close(app); close(other)
+        try? await group.shutdownGracefully()
+    }
+
     // MARK: The SSH server's session channel
 
     /// Never completes a request's promise: the channel stays open after the
