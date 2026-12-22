@@ -335,6 +335,21 @@ enum ProxyPolicy {
 
     // MARK: - Helpers
 
+    /// Whether a request with a pumped `Upgrade` header is really that
+    /// protocol's handshake: no body, and a WebSocket key or SPDY's GET /
+    /// POST. Everything else is judged as the ordinary request it is — the
+    /// pump passes the reply on as it comes, unscanned — and so is one that
+    /// asks a cloud for a credential, whose reply must be rewritten.
+    static func isUpgradeHandshake(_ request: Data, host: String) -> Bool {
+        guard let parsed = ParsedHTTPRequest(rawRequest: request), parsed.body.isEmpty else { return false }
+        let headers = lowercasedHeaders(of: request)
+        guard headers["transfer-encoding"] == nil, (headers["content-length"] ?? "0") == "0",
+              CredentialMint.classify(rawRequest: request, host: host) == nil else { return false }
+        return headers["upgrade"]?.lowercased() == "websocket"
+            ? parsed.method == "GET" && headers["sec-websocket-key"] != nil
+            : parsed.method == "GET" || parsed.method == "POST"
+    }
+
     /// `request` with its body replaced and `Content-Length` set to match.
     static func replacingBody(of request: Data, with body: Data) -> Data {
         guard let sep = request.range(of: Data("\r\n\r\n".utf8)),

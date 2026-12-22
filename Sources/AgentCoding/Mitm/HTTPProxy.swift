@@ -1150,7 +1150,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //     do a manual TLS-client connect + opaque pump. Used by
         //     OpenAI's Realtime API and any other agent transport
         //     that rides on WS instead of plain HTTP/SSE.
-        if isWebSocketUpgrade(rawRequest: swap.modified) {
+        if bodyFile == nil, isWebSocketUpgrade(rawRequest: swap.modified, host: host) {
             // A package registry speaks no WebSocket: an upgrade to one
             // would skip the supply-chain checks below (Depi, OSV, the age
             // hold, the install-script strip) and relay its reply as it is.
@@ -1995,13 +1995,14 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// policy (web rules, the PII and leak scans, credential handling). Such
     /// a request goes on as plain HTTP/1.1 instead, its Upgrade headers
     /// dropped like any hop-by-hop header.
-    private func isWebSocketUpgrade(rawRequest: Data) -> Bool {
+    private func isWebSocketUpgrade(rawRequest: Data, host: String) -> Bool {
         guard let endRange = rawRequest.range(of: Data("\r\n\r\n".utf8)),
               let headerStr = String(data: rawRequest.subdata(in: 0..<endRange.lowerBound),
                                      encoding: .isoLatin1) else {
             return false
         }
         return Self.pumpedUpgrade(headerBlock: headerStr)
+            && ProxyPolicy.isUpgradeHandshake(rawRequest, host: host)
     }
 
     /// True when the header block (a request's, or a 101's) has exactly one
@@ -2214,11 +2215,13 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // response body so the client sees the full upstream
         // message, then return — there's no frame stream to trace.
         guard statusCode == 101 else {
-            for _ in 0..<8 {
+            var left = Self.bodyBytesStillToCome(after: respHeaders)
+            while left != 0 {
                 let chunk = (try? upstreamTLS.read(maxBytes: 16 * 1024)) ?? Data()
                 if chunk.isEmpty { break }
                 upstreamBytes += chunk.count
-                try? serverTLS.write(chunk)
+                left = left.map { max(0, $0 - chunk.count) }
+                do { try serverTLS.write(chunk) } catch { break }
             }
             return WebSocketResult(handshakeResponse: respHeaders,
                                    transcript: nil,
