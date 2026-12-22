@@ -12,7 +12,33 @@ export const CONTROL_VERB = 'bromure-fatclient/1 control';
 export interface ControlResponse<T = any> { status: number; json: T; raw: Uint8Array; headers: Record<string, string> }
 
 export class ControlError extends Error {
-  constructor(message: string, readonly status = 0) { super(message); }
+  /** `lost`: the connection went before any answer — a read can be asked
+   *  again on a new one. */
+  constructor(message: string, readonly status = 0, readonly lost = false) { super(message); }
+}
+
+/** The request's connection went before it was answered (dropped as dead,
+ *  or closed under it): nothing came back, so a read is safe to ask again. */
+export function lostConnection(e: unknown): boolean {
+  if (e instanceof ControlError) return e.lost;
+  const code = (e as any)?.code;
+  return code === 'dead' || code === 'closed';
+}
+
+/** A request that has heard nothing for this long checks the link is alive. */
+export const LIVENESS_MS = 4000;
+
+/** Until `answered()`: after LIVENESS_MS without an answer, ask the server
+ *  whether it is still there (an SSH reply, not the slow handler's), and
+ *  drop the connection if it says nothing — a link that died without either
+ *  end noticing would otherwise hold every request to its full timeout. */
+function watchLiveness(conn: SSHConnection, answered: () => boolean): () => void {
+  const timer = setTimeout(async () => {
+    if (answered() || !conn.isOpen) return;
+    const alive = await conn.probe();
+    if (!alive && !answered()) conn.drop('the server stopped answering');
+  }, LIVENESS_MS);
+  return () => clearTimeout(timer);
 }
 
 export async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
@@ -76,7 +102,16 @@ const canInflate = (() => {
 
 /** One HTTP request over a fresh exec channel. */
 export async function controlRequest(conn: SSHConnection, method: string, path: string, opts: RequestOptions = {}): Promise<ControlResponse> {
-  const { ch, leftMs } = await openControl(conn, opts.timeoutMs ?? 30000, `${method} ${path}`);
+  let heard = false;
+  const unwatch = watchLiveness(conn, () => heard);
+  let opened: { ch: SSHChannel; leftMs: number };
+  try { opened = await openControl(conn, opts.timeoutMs ?? 30000, `${method} ${path}`); }
+  catch (e: any) {
+    unwatch();
+    if (e?.code === 'dead' || e?.code === 'closed') throw new ControlError(`connection lost: ${method} ${path}`, 0, true);
+    throw e;
+  }
+  const { ch, leftMs } = opened;
   const body = opts.body === undefined ? new Uint8Array(0) : utf8(JSON.stringify(opts.body));
   return new Promise<ControlResponse>((resolve, reject) => {
     const incoming = new ReceiveBuffer();
@@ -88,8 +123,11 @@ export async function controlRequest(conn: SSHConnection, method: string, path: 
       if (done) return;
       done = true;
       clearTimeout(timeout);
+      unwatch();
       try { ch.close(); } catch {}
       if (err) { reject(err); return; }
+      // The connection went before a byte came back: nothing was answered.
+      if (!buf.length && !conn.isOpen) { reject(new ControlError(`connection lost: ${method} ${path}`, 0, true)); return; }
       const he = findHeaderEnd(buf);
       if (he < 0) { reject(new ControlError('Invalid HTTP response from agent')); return; }
       // The link dropped partway: half an answer isn't one.
@@ -106,6 +144,7 @@ export async function controlRequest(conn: SSHConnection, method: string, path: 
     };
     ch.onData = d => {
       if (done) return;
+      heard = true;
       buf = incoming.append(d);
       if (expected === -2) {
         const he = findHeaderEnd(buf);

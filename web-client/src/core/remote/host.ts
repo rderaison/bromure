@@ -8,7 +8,7 @@ import { SSHConnection, type SSHChannel, type ConnectOptions, type HostKeyInfo, 
 export type { HostKeyInfo } from '../ssh/client';
 import { mergeState } from './statePatch';
 import type { ByteStream } from '../net/stream';
-import { controlRequest, controlOpenStream, inflateRaw, ControlError, type RequestOptions } from '../control/http';
+import { controlRequest, controlOpenStream, inflateRaw, ControlError, lostConnection, type ControlResponse, type RequestOptions } from '../control/http';
 import { ReceiveBuffer } from '../control/receive';
 import { fromUtf8, utf8 } from '../ssh/wire';
 import type { RemoteState } from './types';
@@ -258,7 +258,15 @@ export class RemoteHost {
     const conn = await this.ensureConnection();
     const t0 = performance.now();
     const { statusInto, ...ropts } = opts;
-    const r = await controlRequest(conn, method, path, { ...ropts, body });
+    let r: ControlResponse;
+    try { r = await controlRequest(conn, method, path, { ...ropts, body }); }
+    catch (e) {
+      // A read whose connection went (dead, or closed under it) before any
+      // answer is asked once more on a new one. Nothing that changes state
+      // is ever sent twice.
+      if (method !== 'GET' || !lostConnection(e) || this.stopped) throw e;
+      r = await controlRequest(await this.ensureConnection(), method, path, { ...ropts, body });
+    }
     if (statusInto) statusInto.status = r.status;
     if (method === 'GET' && (path === '/state' || path === '/health')) {
       const ms = performance.now() - t0;

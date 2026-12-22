@@ -33,6 +33,13 @@ const MAX_PACKET = 32768;
 export const EXEC_TIMEOUT_MS = 20_000;
 /** exec() deadlines missed in a row before the connection counts as dead. */
 const EXEC_STALLS_BEFORE_DEAD = 2;
+/** How long a liveness probe waits for the server's reply. */
+export const PROBE_TIMEOUT_MS = 3000;
+/** Behind an upload a probe waits its turn: this much longer per byte sent in
+ *  the last SENT_WINDOW_MS (a 256 kbit/s uplink), up to PROBE_EXTRA_MAX_MS. */
+const SLOW_UPLINK_BYTES_PER_MS = 32;
+const SENT_WINDOW_MS = 30_000;
+const PROBE_EXTRA_MAX_MS = 25_000;
 /** Timed-out opens still unanswered (neither confirmed nor refused) before
  *  the connection counts as dead even though other execs get answered: a
  *  server that loses that many opens is broken, and it bounds the ids kept
@@ -42,7 +49,8 @@ const MAX_ABANDONED_OPENS = 8;
 const subtle = globalThis.crypto.subtle;
 
 export class SSHError extends Error {
-  constructor(message: string, readonly code: 'auth' | 'hostkey' | 'protocol' | 'closed' | 'channel' | 'nobanner' | 'timeout' = 'protocol') { super(message); }
+  /** `dead`: dropped because it stopped answering (see probe). */
+  constructor(message: string, readonly code: 'auth' | 'hostkey' | 'protocol' | 'closed' | 'channel' | 'nobanner' | 'timeout' | 'dead' = 'protocol') { super(message); }
 }
 
 /** The client's identity: an Ed25519 key pair held as WebCrypto keys. */
@@ -241,7 +249,14 @@ export class SSHConnection {
   private abandonedOpens = new Set<number>();
   private authenticated = false;
   private keepalive: ReturnType<typeof setInterval> | null = null;
+  /** Probes awaiting the server's reply to a global request, in order
+   *  (replies come back in the order the requests went). */
+  private probes: { settle: (ok: boolean) => void }[] = [];
   lastActivity = Date.now();
+  /** Times anything came in. */
+  private received = 0;
+  /** What went out lately, by the second. */
+  private sent: { at: number; bytes: number }[] = [];
 
   private constructor(private stream: ByteStream) {
     stream.onData = d => this.onBytes(d);
@@ -259,6 +274,46 @@ export class SSHConnection {
       c.fail(e instanceof Error ? e : new Error(String(e)));
       throw e;
     }
+  }
+
+  /** Whether the other end still answers: a global request that wants a
+   *  reply (keepalive@openssh.com; a server that doesn't know it must still
+   *  say so). False after `timeoutMs` without one — the link is dead even if
+   *  nothing told either end. Anything received meanwhile counts as a reply
+   *  (a download the reply is queued behind), and an upload the probe is
+   *  queued behind gets the time to go out. */
+  probe(timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
+    if (this.dead || !this.authenticated) return Promise.resolve(!this.dead);
+    return new Promise(resolve => {
+      let settled = false;
+      const settle = (ok: boolean) => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
+      const heard = this.received;
+      const extra = Math.min(this.sentLately() / SLOW_UPLINK_BYTES_PER_MS, PROBE_EXTRA_MAX_MS);
+      const timer = setTimeout(() => settle(this.received !== heard), timeoutMs + extra);
+      // The slot stays queued after a timeout, so a late reply still lines up.
+      this.probes.push({ settle });
+      this.sendPacket(new Writer().byte(MSG.GLOBAL_REQUEST).string('keepalive@openssh.com').bool(true).bytes());
+    });
+  }
+
+  /** Bytes sent in the last SENT_WINDOW_MS. */
+  private sentLately(): number {
+    const since = Date.now() - SENT_WINDOW_MS;
+    while (this.sent.length && this.sent[0].at < since) this.sent.shift();
+    return this.sent.reduce((n, s) => n + s.bytes, 0);
+  }
+  private noteSent(bytes: number) {
+    const at = Date.now(), last = this.sent[this.sent.length - 1];
+    if (last && at - last.at < 1000) { last.bytes += bytes; return; }
+    this.sent.push({ at, bytes });
+    if (this.sent.length > SENT_WINDOW_MS / 1000 + 1) this.sent.shift();
+  }
+
+  /** Give up on a connection that no longer answers: its owner reconnects. */
+  drop(why: string) {
+    if (this.dead) return;
+    setTimeout(() => this.stream.close(), 0);
+    this.fail(new SSHError(why, 'dead'));
   }
 
   close() {
@@ -526,6 +581,7 @@ export class SSHConnection {
 
   private sendPacketNow(payload: Uint8Array) {
     this.lastActivity = Date.now();
+    this.noteSent(payload.length);
     const cipher = this.outgoing;
     this.sendChain = this.sendChain.then(async () => {
       if (this.dead) return;
@@ -552,6 +608,7 @@ export class SSHConnection {
   }
 
   private onBytes(d: Uint8Array) {
+    this.received++;
     this.lastActivity = Date.now();
     this.inbuf = this.inbuf.length ? concat(this.inbuf, d) : d.slice();
     if (!this.versionDone) { this.tryVersion(); if (!this.versionDone) return; }
@@ -616,6 +673,9 @@ export class SSHConnection {
           this.keyExchange(null, payload).catch(e => this.fail(e));
           return;
         }
+        break;
+      case MSG.REQUEST_SUCCESS: case MSG.REQUEST_FAILURE:
+        if (this.authenticated) { this.probes.shift()?.settle(true); return; }
         break;
       case MSG.GLOBAL_REQUEST: {
         r.byte(); r.text();
@@ -713,6 +773,7 @@ export class SSHConnection {
     this.requestWaiters.clear();
     for (const ch of [...this.channels.values()]) this.finishChannel(ch);
     this.abandonedOpens.clear();
+    for (const p of this.probes.splice(0)) p.settle(false);
     try { this.stream.close(); } catch {}
     this.onClose(err);
   }
