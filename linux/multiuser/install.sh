@@ -4,7 +4,8 @@
 # /usr/local/lib/bromure-ac, the guest image under /var/lib/bromure-ac-image,
 # the units, the gateway's account `bromure`; starts the gateway, with P2P on
 # (`bromure-ac admin p2p off` turns it off). Users come next:
-# `bromure-ac admin add <name>`.
+# `bromure-ac admin add <name>`. What their workspaces may share, and the
+# admin's list of more folders: linux/multiuser/SHARED-FOLDERS.md.
 # Needs a release build (linux/ACLinux: swift build -c release), Firecracker
 # (linux/firecracker/build.sh) and the baked image, from the invoking user.
 set -euo pipefail
