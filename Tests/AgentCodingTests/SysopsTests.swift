@@ -364,3 +364,62 @@ extension SysopsTests {
         SysopsFixture.lock.withLock { SysopsFixture.posts = [] }
     }
 }
+
+extension SysopsTests {
+    @Test("Owner socket installs a local browser grant on the selected remote workspace only")
+    func remoteWorkspaceHandoff() async throws {
+        let target = Profile(name: "remote", tool: .claude, authMode: .subscription, apiKey: nil)
+        let other = Profile(name: "other", tool: .claude, authMode: .subscription, apiKey: nil)
+        let id = target.id
+        let path = NSTemporaryDirectory() + "sc-\(UUID().uuidString.prefix(6)).sock"
+        let server = ACAutomationServer(unixSocketPath: path)
+        var vault: [UUID: Data] = [:]
+        let logins = SysopsLogins(vault: .init(read: { vault[$0] }, write: { vault[$0] = $1 }))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SysopsFixture.self]
+        let session = URLSession(configuration: config)
+        var bound: UUID?
+        server.onSysops = { body in
+            await SysopsWorkspace.handle(body, profile: { key in [target, other].first { $0.id == key } },
+                                         bind: { bound = $0 }, logins: logins, session: session)
+        }
+        server.start()
+        defer {
+            server.stop()
+            unlink(path)
+            SysopsLink.connections[id] = nil
+            SysopsFixture.lock.withLock { SysopsFixture.posts = [] }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        func send(_ action: String, _ workspace: UUID, _ grant: String? = nil) async throws -> ControlClient.Response {
+            try await Task.detached {
+                var body: [String: Any] = ["workspace": workspace.uuidString, "action": action, "remember": true]
+                body["grant"] = grant
+                return try ControlClient(socketPath: path).request("POST", "/sysops/workspace", body: body)
+            }.value
+        }
+        let state = MCPOAuthState(clientID: "fixture", authorizationEndpoint: "",
+                                  tokenEndpoint: "https://lab.invalid/oauth/token", accessToken: "fixture-access",
+                                  refreshToken: "fixture-refresh")
+        let grant = SysopsGrant(workspace: id, endpoint: try SysopsLink.endpoint(for: "https://lab.invalid"),
+                                fingerprint: "private-pin", state: state)
+        let wire = try JSONEncoder().encode(grant).base64EncodedString()
+        #expect(try await send("connect", other.id, wire).status == 400)
+        #expect(try await send("status", UUID()).status == 404)
+        #expect(bound == nil && vault.isEmpty)
+        let response = try await send("connect", id, wire)
+        #expect(response.status == 200 && bound == id && vault[id] != nil)
+        #expect(try await send("connect", id, wire).status == 409)
+        #expect(try await send("status", other.id).json["connected"] as? Bool == false)
+        let status = try await send("status", id)
+        let shown = try #require((status.json["status"] as? [String: Any]).flatMap(SysopsStatus.init(wire:)))
+        #expect(shown.groups == ["lab"] && shown.remembered && shown.pinned)
+        let encoded = String(decoding: try JSONSerialization.data(withJSONObject: status.json), as: UTF8.self)
+        for secret in ["fixture-access", "fixture-refresh", "private-pin", wire] { #expect(!encoded.contains(secret)) }
+        let vm = KubeMCPServer(profileID: id, store: { nil }, engine: { nil })
+        let tools = await vm.handle(line: #"{"id":1,"method":"tools/list"}"#, branch: nil)
+        #expect(tools?.contains("fleet_access") == true)
+        #expect(try await send("forget", id).status == 200)
+        #expect(vault.isEmpty && SysopsLink.connections[id] == nil)
+    }
+}

@@ -235,6 +235,14 @@ values, MCP `rawJSON` blobs, and profile-level environment-variable values);
 writes blank-keep. The AppleScript `get profile json` bridge is scrubbed the
 same way unless `BROMURE_DEBUG_CLAUDE` is set (the e2e suite's round-trip).
 
+## Sysops from a remote window
+
+Open **Workspaces → Connect to Sysops** in the window for the server you want. The picker defaults to the VM in view when eligible. Attached native machines and workspaces that replace the built-in Infrastructure MCP server are excluded. Client-only installs can use the same menu in a connected remote window.
+
+Sign in through the browser on your Mac. The client transfers the OAuth grant and any approved certificate fingerprint to the selected Bromure server over the authenticated control connection. The host opens the MCP session, handles token refresh and makes tools available to the agents in that workspace. Claude starts in the selected VM. Downloads land in that VM. The Mac must reach the console to sign in, and the remote host must reach it to run tools.
+
+The owner-only `POST /sysops/workspace` route accepts `status`, `connect` and `forget` actions with a workspace UUID. The server checks the grant against that UUID. Status returns connection details without tokens. Remembered logins live on the server in Keychain on macOS or the encrypted vault on Linux. An older server needs an update before it can accept a grant. No local session is started on remote failure.
+
 ## Sync 2 remote state stream
 
 The SSH control verb, authentication, local socket permissions and HTTP routes stay the same. Only the trusted control socket serves `GET /state/subscribe`. Each connection starts with a complete JSON snapshot.

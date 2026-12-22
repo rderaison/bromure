@@ -89,6 +89,7 @@ final class ACAutomationServer {
     let debugEnabled: Bool
 
     /// Callbacks plumbed by the app delegate.
+    var onSysops: (@MainActor ([String: Any]) async -> (Int, [String: Any]))?
     var onListProfiles: (() -> [ACAutomationProfileInfo])?
     var onListSessions: (() -> [ACAutomationSessionInfo])?
     var onCreateSession: ((_ profileNameOrID: String) async -> ACAutomationSessionInfo?)?
@@ -905,6 +906,15 @@ final class ACAutomationServer {
                 sendResponse(fd: fd, status: 201, body: info.toDict())
             } else {
                 sendResponse(fd: fd, status: 500, body: ["error": "Failed to create session"])
+            }
+
+        case ("POST", "/sysops/workspace"):
+            guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
+            Task { @MainActor in
+                let result = await self.onSysops?(bodyJSON) ?? (503, ["error": "Sysops is unavailable."])
+                DispatchQueue.global().async {
+                    self.sendResponse(fd: fd, status: result.0, body: result.1)
+                }
             }
 
         case ("GET", "/app/state"):

@@ -1,5 +1,10 @@
 import Foundation
+#if os(Linux)
+import FoundationNetworking
+#else
 import Security
+typealias SysopsSession = URLSession
+#endif
 
 /// A single login's exception, kept out of the profile and the system trust store.
 struct SysopsCertificate: Error, Sendable {
@@ -8,6 +13,7 @@ struct SysopsCertificate: Error, Sendable {
     let reason: String
 }
 
+#if !os(Linux)
 /// Redirects remain disabled even after certificate approval. The same session
 /// handles discovery, token exchange, refresh, MCP and revocation.
 final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
@@ -63,6 +69,8 @@ final class SysopsTransport: NSObject, URLSessionTaskDelegate, @unchecked Sendab
         completionHandler(.performDefaultHandling, nil)
     }
 }
+
+#endif
 
 /// One console grant per local VM. Never serialized into a profile, guest
 /// environment or transcript. The VM identity comes from the vsock listener.
@@ -135,7 +143,7 @@ final class SysopsLink {
         return endpoint.deletingLastPathComponent().appendingPathComponent("settings/advanced/coding-agents")
     }
 
-    enum AccessIssue: LocalizedError, Equatable {
+    enum AccessIssue: String, LocalizedError, Equatable {
         case closed, noGroups, denied, expired, unreadable
 
         var errorDescription: String? {
@@ -164,11 +172,12 @@ final class SysopsLink {
         }
     }
 
-    static func connect(_ input: String, trusting certificate: SysopsCertificate? = nil) async throws -> SysopsLink {
+    #if !os(Linux)
+    static func connect(_ input: String, trusting certificate: SysopsCertificate? = nil, forHandoff: Bool = false) async throws -> SysopsLink {
         let url = try endpoint(for: input)
         let transport = SysopsTransport(endpoint: url, approved: certificate)
         let session = makeSession(transport)
-        return try await authorize(url, certificate, transport, session)
+        return try await authorize(url, certificate, transport, session, forHandoff: forHandoff)
     }
 
     private static func makeSession(_ transport: SysopsTransport) -> URLSession {
@@ -180,7 +189,7 @@ final class SysopsLink {
     }
 
     private static func authorize(_ url: URL, _ certificate: SysopsCertificate?,
-                                  _ transport: SysopsTransport, _ session: URLSession) async throws -> SysopsLink {
+                                  _ transport: SysopsTransport, _ session: URLSession, forHandoff: Bool) async throws -> SysopsLink {
         let broker = MCPOAuthBroker(session: session, fleetResource: url)
         let auth: MCPOAuthBroker.AuthResult
         do {
@@ -196,6 +205,7 @@ final class SysopsLink {
                                  expiresAt: auth.expiresIn.map { Date().addingTimeInterval(Double($0)) })
         let link = SysopsLink(endpoint: url, state: state, session: session)
         link.certificate = certificate
+        if forHandoff { return link }
         do {
             try await link.loadTools()
             return link
@@ -204,6 +214,8 @@ final class SysopsLink {
             throw error
         }
     }
+
+    #endif
 
     let endpoint: URL
     private(set) var certificate: SysopsCertificate?
@@ -230,12 +242,12 @@ final class SysopsLink {
         return result
     }
 
-    private let session: URLSession
+    private let session: SysopsSession
     private var state: MCPOAuthState
     private var refresh: Task<MCPOAuthState, Error>?
     private var active = true
 
-    init(endpoint: URL, state: MCPOAuthState, session: URLSession) {
+    init(endpoint: URL, state: MCPOAuthState, session: SysopsSession) {
         self.endpoint = endpoint
         self.state = state
         self.session = session
@@ -246,11 +258,22 @@ final class SysopsLink {
         SysopsGrant(workspace: id, endpoint: endpoint, fingerprint: certificate?.fingerprint, state: state)
     }
 
-    convenience init(saved: SysopsGrant, session: URLSession? = nil) {
+    convenience init(saved: SysopsGrant, session: SysopsSession? = nil) {
         let pin = saved.fingerprint.map { SysopsCertificate(endpoint: saved.endpoint, fingerprint: $0, reason: "") }
+        #if os(Linux)
+        self.init(endpoint: saved.endpoint, state: saved.state, session: session ?? SysopsSession(grant: saved))
+        #else
         let transport = SysopsTransport(endpoint: saved.endpoint, approved: pin)
         self.init(endpoint: saved.endpoint, state: saved.state, session: session ?? Self.makeSession(transport))
+        #endif
         certificate = pin
+    }
+
+    /// After handoff the server owns refresh and revocation. Closing the
+    /// local URL session must not revoke the grant now in use there.
+    func finishHandoff() {
+        active = false
+        session.invalidateAndCancel()
     }
 
     func disconnect() {
@@ -446,15 +469,23 @@ final class SysopsLink {
     }
 
     // Consume the bounded byte stream off the UI actor, even for a full page.
-    private nonisolated static func readResponse(_ session: URLSession, _ request: URLRequest,
+    private nonisolated static func readResponse(_ session: SysopsSession, _ request: URLRequest,
                                                  notify: Bool) async throws -> Data {
+        #if os(Linux)
+        let (bytes, response) = try await session.data(for: request)
+        #else
         let (bytes, response) = try await session.bytes(for: request)
+        #endif
         guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if status == 401 { throw AccessIssue.expired }
             throw Failure("Sysops HTTP \(status). Check the grant and sign in again if expired.")
         }
         if notify { return Data() }
+        #if os(Linux)
+        guard bytes.count <= 512 * 1024 else { throw Failure("Sysops response too large. Use a smaller page.") }
+        return bytes
+        #else
         var data = Data()
         for try await byte in bytes {
             guard data.count < 512 * 1024 else {
@@ -464,5 +495,6 @@ final class SysopsLink {
             data.append(byte)
         }
         return data
+        #endif
     }
 }

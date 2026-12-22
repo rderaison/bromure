@@ -425,6 +425,7 @@ public actor Daemon {
     // partial: server-side launch is spread over Daemon.start/startSessionEngine. Legacy migrations (Bedrock/omp/local engine, ModelSettings seedIfEmpty) absent (macOS-legacy data)
     // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) h=138d76020eb95fdb @a6207770d
     public static func start(_ config: DaemonConfig) async throws -> Daemon {
+        await SysopsSession.configure(multiUser: config.multiUser)
         raiseFDLimit()
         // A state dir with no registry and no workspaces yet: a new user's
         // (one who upgrades with none, on purpose, gets no first workspace).
@@ -762,6 +763,8 @@ public actor Daemon {
             return found ? ControlResponse(200, ["ok": true]) : .error(404, "no such link")
         case ("POST", let p) where p.hasPrefix("/prompts/") && p.hasSuffix("/answer"):
             return await answerPrompt(String(p.dropFirst("/prompts/".count).dropLast("/answer".count)), req.body)
+        case ("POST", "/sysops/workspace"):
+            return await Self.sysopsRequest(req.body, daemon: self)
         case ("GET", "/state/subscribe"):
             let delta = req.headers["x-bromure-state-delta"] == "1"
             return stateSubscribe(delta: delta, compact: delta && req.headers["x-bromure-sync"] == "2")

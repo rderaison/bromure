@@ -30,6 +30,7 @@ enum PinnedHTTPS {
     /// response): by default the request's own timeoutInterval.
     // @port-skip linux-only: see PinnedHTTPS
     static func send(_ req: URLRequest, to address: OpenShellPolicy.IPAddress, extraRoots: [NIOSSLCertificate] = [],
+                     leafFingerprint: String? = nil,
                      timeout: TimeInterval? = nil) async throws -> (HTTPURLResponse, Data) {
         guard let url = req.url, url.scheme?.lowercased() == "https", let host = url.host else {
             throw Refused(description: "a pinned request needs an https URL")
@@ -40,7 +41,7 @@ enum PinnedHTTPS {
         let context = try NIOSSLContext(configuration: tls)
         let sni = (try? SocketAddress(ipAddress: host, port: 0)) == nil ? host : nil
         return try await dial(req, url: url, host: host, port: url.port ?? 443, defaultPort: 443, to: address,
-                              timeout: timeout, tls: (context, sni))
+                              timeout: timeout, tls: (context, sni, leafFingerprint))
     }
 
     /// The same over plain HTTP (a user's external engine on http): the
@@ -61,7 +62,7 @@ enum PinnedHTTPS {
     // @port-skip linux-only: see PinnedHTTPS
     private static func dial(_ req: URLRequest, url: URL, host: String, port: Int, defaultPort: Int,
                              to address: OpenShellPolicy.IPAddress, timeout: TimeInterval?,
-                             tls: (context: NIOSSLContext, sni: String?)?) async throws -> (HTTPURLResponse, Data) {
+                             tls: (context: NIOSSLContext, sni: String?, pin: String?)?) async throws -> (HTTPURLResponse, Data) {
         guard let head = NIOMTLSHTTPClient.requestBytes(req, url: url, host: host, port: port, defaultPort: defaultPort) else {
             throw Refused(description: "a header name or value carries CR or LF")
         }
@@ -93,7 +94,22 @@ enum PinnedHTTPS {
                             finish(.success(parsed))
                         }
                         if let tls {
-                            try ch.pipeline.syncOperations.addHandler(NIOSSLClientHandler(context: tls.context, serverHostname: tls.sni))
+                            let handler: NIOSSLClientHandler
+                            if let pin = tls.pin {
+                                let verify: NIOSSLCustomVerificationCallback = { chain, promise in
+                                    guard let der = try? chain.first?.toDERBytes(),
+                                          TrustedUpstreamCertificate.fingerprint(ofDER: Data(der)) == pin else {
+                                        promise.succeed(.failed)
+                                        return
+                                    }
+                                    promise.succeed(.certificateVerified)
+                                }
+                                handler = try NIOSSLClientHandler(context: tls.context, serverHostname: tls.sni,
+                                                                 customVerificationCallback: verify)
+                            } else {
+                                handler = try NIOSSLClientHandler(context: tls.context, serverHostname: tls.sni)
+                            }
+                            try ch.pipeline.syncOperations.addHandler(handler)
                         }
                         try ch.pipeline.syncOperations.addHandler(collector)
                     }

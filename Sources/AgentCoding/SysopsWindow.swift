@@ -9,7 +9,7 @@ extension ACAppDelegate {
         bindSysopsFiles(id)
     }
 
-    private func bindSysopsFiles(_ id: UUID) {
+    func bindSysopsFiles(_ id: UUID) {
         if let connection = SysopsLink.connections[id] {
             connection.guestFiles = { [weak self, weak connection] op in
                 guard let self, let connection, op["op"] as? String == "remove" || SysopsLink.connections[id] === connection else {
@@ -21,10 +21,16 @@ extension ACAppDelegate {
     }
 
     @objc func connectSysops(_ sender: Any?) {
-        if let window = sysopsWindow, window.isVisible {
-            window.makeKeyAndOrderFront(nil)
-            return
+        if let window = sysopsWindow, window.isKeyWindow { return }
+        let remote = keyRemoteWindow
+        let controller = remote?.controller
+        guard controller != nil || !ClientOnlyMode.isOn else { return }
+        let preferred = remote.map { $0.workspaceInView ?? $0.workspaceOnStage } ?? unifiedWindow?.machineOnStage
+        let machines = (controller?.profiles ?? profiles).filter { profile in
+            SysopsWorkspace.eligible(profile) && controller?.agentHostWorkspaces.contains(profile.id) != true
+                && controller?.isAgentHost != true
         }
+        sysopsWindow?.close()
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 524, height: 340),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Connect to Sysops"
@@ -33,11 +39,18 @@ extension ACAppDelegate {
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.contentViewController = NSHostingController(rootView: SysopsView(
-            machines: profiles.filter { profile in
-                !profile.mcpServers.contains { $0.enabled && $0.name == "infrastructure" }
-            }.map { ($0.id, $0.name) },
+            machines: machines.map { ($0.id, $0.name) }, preferred: preferred,
+            remote: controller,
             restore: { [weak self] in await self?.restoreSysops($0) },
-            start: { [weak self, weak window] id in
+            start: { [weak self, weak window, weak remote] id in
+                if let controller {
+                    guard let remote, controller.connected, controller.profilesByID[id] != nil else {
+                        throw SysopsLink.Failure("Reconnect to the original server and open Connect to Sysops again.")
+                    }
+                    try await remote.startSysopsSession(id)
+                    window?.close()
+                    return
+                }
                 guard let self, self.profile(for: id) != nil else {
                     SysopsLink.connections.removeValue(forKey: id)?.disconnect()
                     return
@@ -59,8 +72,10 @@ extension ACAppDelegate {
 
 private struct SysopsView: View {
     let machines: [(id: UUID, name: String)]
+    let preferred: UUID?
+    let remote: RemoteHostController?
     let restore: (UUID) async -> Void
-    let start: (UUID) -> Void
+    let start: (UUID) async throws -> Void
     @ObservedObject private var logins = SysopsLogins.shared
     @State private var remember = true
     @State private var selected: UUID?
@@ -69,7 +84,9 @@ private struct SysopsView: View {
     @State private var rejected: SysopsCertificate?
     @State private var login: Task<Void, Never>?
     @State private var attempt: UUID?
-    private var machine: UUID? { selected ?? machines.first?.id }
+    private var machine: UUID? {
+        selected ?? machines.first(where: { $0.id == preferred })?.id ?? machines.first?.id
+    }
 
     @State private var accessIssue: SysopsLink.AccessIssue?
     @FocusState private var enteringURL: Bool
@@ -77,7 +94,17 @@ private struct SysopsView: View {
     private var accent: Color {
         scheme == .dark ? Color(red: 0.51, green: 0.71, blue: 1) : Color(red: 0.13, green: 0.33, blue: 0.77)
     }
-    private var link: SysopsLink? { machine.flatMap { SysopsLink.connections[$0] } }
+    @State private var remoteStatus: SysopsStatus?
+    @State private var remoteIssue: String?
+    @State private var checked: UUID?
+    @State private var checking = false
+    private var link: SysopsStatus? {
+        if remote != nil { return checked == machine ? remoteStatus : nil }
+        return machine.flatMap { SysopsLink.connections[$0] }.map(SysopsStatus.init)
+    }
+    private func failure(_ id: UUID) -> String? {
+        remote == nil ? logins.failures[id] : remoteIssue
+    }
     private var controlFill: Color { scheme == .dark ? .white.opacity(0.06) : .white.opacity(0.91) }
 
     var body: some View {
@@ -85,17 +112,17 @@ private struct SysopsView: View {
             heading
             if let id = machine {
                 fields(id)
-                if logins.restoring[id] != nil {
+                if remote == nil ? logins.restoring[id] != nil : checking || checked != id {
                     ProgressView("Checking saved access…").controlSize(.small)
                 } else if let link {
                     connected(id, link)
-                } else if let failure = logins.failures[id] {
+                } else if let failure = failure(id) {
                     Text(failure).foregroundStyle(.secondary)
                     if let problem { Text(problem) }
                     HStack {
-                        Button("Forget login") { forget(id) }
+                        if remote == nil || remoteIssue != nil && problem == nil { Button("Forget login") { forget(id) } }
                         Spacer()
-                        Button("Retry") { Task { await restore(id) } }.buttonStyle(.borderedProminent)
+                        Button("Retry") { Task { await check(id) } }.buttonStyle(.borderedProminent)
                     }
                 } else if let certificate = rejected {
                     certificateReview(id, certificate)
@@ -112,7 +139,7 @@ private struct SysopsView: View {
                     signIn(id)
                 }
             } else {
-                Label("Choose a local workspace with the built-in Infrastructure MCP server enabled. A custom server named infrastructure takes its place.",
+                Label("Choose a VM workspace with the built-in Infrastructure MCP server enabled. A custom server named infrastructure takes its place.",
                       systemImage: "desktopcomputer.trianglebadge.exclamationmark")
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -124,7 +151,7 @@ private struct SysopsView: View {
                 .background(Color(nsColor: .windowBackgroundColor)).ignoresSafeArea()
         }
         .onChange(of: address) { _, _ in accessIssue = nil; problem = nil }
-        .task(id: machine) { if let machine { await restore(machine) } }
+        .task(id: machine) { if let machine { await check(machine) } }
         .onDisappear { cancel() }
     }
 
@@ -138,7 +165,7 @@ private struct SysopsView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(link == nil ? "Connect to Sysops" : "Connected to Sysops")
                     .font(.system(size: 22, weight: .semibold))
-                Text(link == nil ? "Choose where Claude will manage your hosts." : "Access is shared across this workspace.")
+                Text(remote.map { "Server · " + $0.host.name } ?? (link == nil ? "Choose where Claude will manage your hosts." : "Access is shared across this workspace."))
                     .font(.callout).foregroundStyle(.secondary)
             }
         }
@@ -223,7 +250,11 @@ private struct SysopsView: View {
             } icon: {
                 Image(systemName: "lock.shield")
             }.font(.callout).foregroundStyle(.secondary)
-            Toggle("Remember this workspace in Keychain", isOn: $remember)
+            if let remote {
+                Text("Sign in on this Mac. The login will be sent to \(remote.host.name) for this workspace.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Toggle(remote == nil ? "Remember this workspace in Keychain" : "Remember this login on the server", isOn: $remember)
                 .disabled(login != nil)
             HStack(spacing: 10) {
                 if login != nil {
@@ -268,24 +299,24 @@ private struct SysopsView: View {
         }
     }
 
-    private func connected(_ id: UUID, _ link: SysopsLink) -> some View {
+    private func connected(_ id: UUID, _ link: SysopsStatus) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if link.certificate != nil {
-                Label(link.saveRotation == nil ? "Certificate trusted for this connection only" : "Certificate pinned for this workspace", systemImage: "lock.trianglebadge.exclamationmark")
+            if link.pinned {
+                Label(!link.remembered ? "Certificate trusted for this connection only" : "Certificate pinned for this workspace", systemImage: "lock.trianglebadge.exclamationmark")
                     .foregroundStyle(.orange)
             }
-            if !link.dataFamilies.isEmpty {
+            if !link.families.isEmpty {
                 Label("Data at sign-in", systemImage: "chart.bar.doc.horizontal").font(.headline)
-                Text(link.dataFamilies.map { $0.capitalized }.joined(separator: " · ")).textSelection(.enabled)
+                Text(link.families.map { $0.capitalized }.joined(separator: " · ")).textSelection(.enabled)
             }
             if !link.groups.isEmpty {
                 Label("Groups at sign-in", systemImage: "checkmark.circle.fill").font(.headline)
-                Text(link.groups.map(\.name).joined(separator: ", ")).lineLimit(3).textSelection(.enabled)
+                Text(link.groups.joined(separator: ", ")).lineLimit(3).textSelection(.enabled)
             } else {
                 Label("Data only. Host jobs are unavailable.", systemImage: "eye")
             }
-            if let warning = logins.failures[id] ?? problem { Text(warning).foregroundStyle(.orange) }
-            Text(link.saveRotation == nil ? "Access ends when you disconnect or quit." : "Reconnects after restart. Disconnect removes the saved login. Submitted jobs keep running.")
+            if let warning = failure(id) ?? problem { Text(warning).foregroundStyle(.orange) }
+            Text(!link.remembered ? "Access ends on disconnect or when the host quits." : "Reconnects after restart. Disconnect removes the saved login. Submitted jobs keep running.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("Disconnect", role: .destructive) {
@@ -294,12 +325,78 @@ private struct SysopsView: View {
                     selected = id
                 }
                 Spacer()
-                Button("Start Claude") { start(id) }.buttonStyle(.borderedProminent)
-            }.controlSize(.large)
+                if login != nil { ProgressView().controlSize(.small) }
+                Button("Start Claude") {
+                    login = Task { @MainActor in
+                        defer { login = nil }
+                        do { try await start(id) } catch { problem = error.localizedDescription }
+                    }
+                }.buttonStyle(.borderedProminent)
+            }.controlSize(.large).disabled(login != nil)
+        }
+    }
+
+    private func command(_ controller: RemoteHostController, _ id: UUID, _ action: String,
+                         grant: SysopsGrant? = nil) async throws -> [String: Any] {
+        guard controller.connected, controller.profilesByID[id] != nil else {
+            throw SysopsLink.Failure("Reconnect to this server before continuing.")
+        }
+        var body: [String: Any] = ["action": action, "workspace": id.uuidString]
+        if let grant {
+            body["grant"] = try JSONEncoder().encode(grant).base64EncodedString()
+            body["remember"] = remember
+        }
+        let host = controller.host
+        let response = await Task.detached {
+            try? RemoteTransport.client(for: host).request("POST", "/sysops/workspace", body: body, recvTimeoutSeconds: 90)
+        }.value
+        guard let response else {
+            throw SysopsLink.Failure("The server didn’t answer. Reopen Connect to Sysops to check the connection.")
+        }
+        if let raw = response.json["issue"] as? String, let issue = SysopsLink.AccessIssue(rawValue: raw) {
+            throw issue
+        }
+        guard response.status == 200, response.json["connected"] is Bool else {
+            if response.status == 404 && response.json["workspace"] == nil {
+                throw SysopsLink.Failure("Update the remote Bromure server to connect to Sysops.")
+            }
+            throw SysopsLink.Failure(response.json["error"] as? String ?? "Update the remote server to use Sysops.")
+        }
+        return response.json
+    }
+
+    private func check(_ id: UUID) async {
+        guard let remote else { await restore(id); return }
+        checking = true
+        problem = nil
+        remoteIssue = nil
+        remoteStatus = nil
+        defer { if !Task.isCancelled, machine == id { checking = false; checked = id } }
+        do {
+            let result = try await command(remote, id, "status")
+            guard !Task.isCancelled, machine == id else { return }
+            remoteIssue = result["problem"] as? String
+            remoteStatus = (result["status"] as? [String: Any]).flatMap(SysopsStatus.init(wire:))
+        } catch {
+            guard !Task.isCancelled, machine == id else { return }
+            remoteIssue = error.localizedDescription
+            problem = "Check your connection or update the remote server, then retry."
         }
     }
 
     private func forget(_ id: UUID) {
+        if let remote {
+            login = Task { @MainActor in
+                defer { login = nil }
+                do {
+                    _ = try await command(remote, id, "forget")
+                    remoteStatus = nil
+                    remoteIssue = nil
+                    problem = nil
+                } catch { problem = error.localizedDescription }
+            }
+            return
+        }
         do { try logins.forget(id); problem = nil }
         catch { problem = error.localizedDescription }
     }
@@ -320,8 +417,20 @@ private struct SysopsView: View {
         login = Task { @MainActor in
             defer { if attempt == nonce { login = nil } }
             do {
-                let link = try await SysopsLink.connect(address, trusting: certificate)
+                let link = try await SysopsLink.connect(address, trusting: certificate, forHandoff: remote != nil)
                 guard !Task.isCancelled, attempt == nonce else { link.disconnect(); return }
+                if let remote {
+                    // After a dropped reply the server may already own the grant.
+                    defer { link.finishHandoff() }
+                    let result = try await command(remote, id, "connect", grant: link.grant(for: id))
+                    guard !Task.isCancelled, attempt == nonce else { return }
+                    guard let status = result["status"] as? [String: Any], let installed = SysopsStatus(wire: status) else {
+                        throw SysopsLink.Failure("The server didn’t confirm the connection. Reopen Connect to Sysops.")
+                    }
+                    remoteStatus = installed
+                    try await start(id)
+                    return
+                }
                 do {
                     if remember { try logins.remember(link, for: id) }
                     else { try logins.forget(id) }
@@ -331,7 +440,7 @@ private struct SysopsView: View {
                     return
                 }
                 SysopsLink.connections[id] = link
-                start(id)
+                try await start(id)
             } catch let issue as SysopsCertificate {
                 if attempt == nonce { rejected = issue }
             } catch let issue as SysopsLink.AccessIssue {

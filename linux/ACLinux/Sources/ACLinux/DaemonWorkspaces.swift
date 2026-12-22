@@ -134,6 +134,7 @@ extension Daemon {
             }
         }
         do {
+            try await SysopsLogins.shared.forget(p.id)
             try profileStore.delete(p)
         } catch {
             return ["ok": false, "error": "Couldn't delete '\(p.name)': \(error.localizedDescription)"]

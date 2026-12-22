@@ -1,6 +1,11 @@
 import Foundation
+#if os(Linux)
+protocol SysopsLoginStore: AnyObject {}
+#else
 import Security
 import Combine
+typealias SysopsLoginStore = ObservableObject
+#endif
 
 /// No profiles, backups or VM shares contain this value. Keep the endpoint,
 /// certificate pin and rotating credentials together as one local Keychain item.
@@ -23,6 +28,21 @@ struct SysopsVault {
     var read: (UUID) throws -> Data?
     var write: (UUID, Data?) throws -> Void
 
+    #if os(Linux)
+    private static let service = "io.bromure.agentic-coding.sysops.v1"
+    static let local = SysopsVault(read: { id in
+        try VaultItems.get(service: service, account: id.uuidString)
+    }, write: { id, data in
+        if let data {
+            try VaultItems.set(data, service: service, account: id.uuidString)
+        } else {
+            VaultItems.delete(service: service, account: id.uuidString)
+            guard try VaultItems.get(service: service, account: id.uuidString) == nil else {
+                throw SysopsLink.Failure("Couldn’t remove the saved Sysops login.")
+            }
+        }
+    })
+    #else
     private static func key(_ id: UUID) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecUseDataProtectionKeychain: true,
          kSecAttrService: "io.bromure.agentic-coding.sysops.v1", kSecAttrAccount: id.uuidString]
@@ -55,14 +75,21 @@ struct SysopsVault {
             try check(SecItemAdd(query as CFDictionary, nil))
         } else { try check(status) }
     })
+    #endif
 }
 
 @MainActor
-final class SysopsLogins: ObservableObject {
+final class SysopsLogins: SysopsLoginStore {
     static let shared = SysopsLogins()
     private let vault: SysopsVault
-    @Published private(set) var failures: [UUID: String] = [:]
-    @Published private(set) var restoring: [UUID: Task<Void, Never>] = [:]
+    #if !os(Linux)
+    @Published
+    #endif
+    private(set) var failures: [UUID: String] = [:]
+    #if !os(Linux)
+    @Published
+    #endif
+    private(set) var restoring: [UUID: Task<Void, Never>] = [:]
     private var pending: [UUID: SysopsLink] = [:]
     init(vault: SysopsVault = .local) { self.vault = vault }
 
@@ -89,7 +116,7 @@ final class SysopsLogins: ObservableObject {
         failures[id] = nil
     }
 
-    func restore(_ id: UUID, session: URLSession? = nil) async {
+    func restore(_ id: UUID, session: SysopsSession? = nil) async {
         if SysopsLink.connections[id] != nil { return }
         if let task = restoring[id] { return await task.value }
         let task = Task { @MainActor in

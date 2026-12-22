@@ -1,5 +1,10 @@
 import Foundation
+#if os(Linux)
+import FoundationNetworking
+import Crypto
+#else
 import CryptoKit
+#endif
 
 /// Local convenience tool. The VM supplies an export ID, never a URL, a
 /// credential or a filesystem path. Sysops rechecks its grant on every GET.
@@ -66,25 +71,31 @@ struct SysopsExport: Sendable {
         suffix = info.format == "csv" ? ".csv.gz" : info.format == "ndjson" ? ".ndjson.gz" : ".gz"
     }
 
-    nonisolated func read(_ range: Range<Int>, session: URLSession, token: String) async throws -> Data {
+    nonisolated func read(_ range: Range<Int>, session: SysopsSession, token: String) async throws -> Data {
         let span = "\(range.lowerBound)-\(range.upperBound - 1)"
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("bytes=" + span, forHTTPHeaderField: "Range")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        #if os(Linux)
+        let (chunk, response) = try await session.data(for: request)
+        #else
         let (stream, response) = try await session.bytes(for: request)
         defer { stream.task.cancel() }
+        #endif
         guard let http = response as? HTTPURLResponse, http.url == url,
               http.statusCode == 206,
               http.value(forHTTPHeaderField: "Content-Range") == "bytes \(span)/\(size)" else {
             throw Failure("Sysops refused the requested export range. Check the export status and your access.")
         }
+        #if !os(Linux)
         var chunk = Data()
         chunk.reserveCapacity(range.count)
         for try await byte in stream {
             guard chunk.count < range.count else { throw Failure("Sysops returned an oversized export range.") }
             chunk.append(byte)
         }
+        #endif
         return chunk
     }
 

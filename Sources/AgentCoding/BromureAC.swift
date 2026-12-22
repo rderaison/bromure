@@ -1084,12 +1084,10 @@ private func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
     let galleryItem = NSMenuItem(title: L("Mod Gallery…"), action: #selector(ACAppDelegate.showModGallery), keyEquivalent: "")
     galleryItem.target = delegate
     wsMenu.addItem(galleryItem)
-    if !ClientOnlyMode.isOn {
-        let sysops = NSMenuItem(title: L("Connect to Sysops…"),
-                                action: #selector(ACAppDelegate.connectSysops(_:)), keyEquivalent: "")
-        sysops.target = delegate
-        wsMenu.addItem(sysops)
-    }
+    let sysops = NSMenuItem(title: L("Connect to Sysops…"),
+                             action: #selector(ACAppDelegate.connectSysops(_:)), keyEquivalent: "")
+    sysops.target = delegate
+    wsMenu.addItem(sysops)
     // Rooms: sessions grouped, side by side, with their own Switchboard.
     let newRoomItem = NSMenuItem(title: L("New Room…"),
                                  action: #selector(ACAppDelegate.newRoomAction(_:)),
@@ -5095,6 +5093,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Wire the shared control-plane callbacks into a server instance (used by
     /// both the opt-in TCP API and the always-on Unix control socket).
     @MainActor private func wireAutomationCallbacks(into server: ACAutomationServer) {
+        server.onSysops = { [weak self] body in
+            guard let self else { return (503, ["error": "The host is closing."]) }
+            return await SysopsWorkspace.handle(body, profile: self.profile(for:), bind: self.bindSysopsFiles)
+        }
         server.onListProfiles = { [weak self] in
             guard let self else { return [] }
             return self.profiles.map { p in
@@ -10099,7 +10101,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// registry is provisioned there, on that Mac.
     /// A sheet or child window of one counts as that window (a confirmation
     /// open on it mustn't send the menu back to this Mac).
-    private var keyRemoteWindow: RemoteHostWindow? {
+    var keyRemoteWindow: RemoteHostWindow? {
         guard let w = NSApp.keyWindow ?? NSApp.mainWindow else { return nil }
         return (w as? RemoteHostWindow) ?? (w.sheetParent as? RemoteHostWindow) ?? (w.parent as? RemoteHostWindow)
     }
@@ -10560,6 +10562,10 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// Grey out Workspaces items that don't apply to the current selection/tab.
     /// Only affects items targeting this delegate; everything else stays enabled.
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(connectSysops(_:)) {
+            if let remote = keyRemoteWindow { return remote.controller.connected && !remote.controller.isAgentHost }
+            return !ClientOnlyMode.isOn
+        }
         if let rw = keyRemoteWindow, let ok = validateForRemote(item, rw) { return ok }
         switch item.action {
         case #selector(newTabAction(_:)):

@@ -12,6 +12,7 @@ import FoundationNetworking
 /// MCPOAuthBroker.authorizeServer, a browser on the host) isn't here.
 // @port-skip linux-only: the namespace (macOS's MCPOAuthBroker also authorizes, through a local browser)
 enum MCPOAuthBroker {
+    static let clientName = "Bromure Agentic Coding"
     enum BrokerError: Error, CustomStringConvertible {
         case refreshFailed(String)
         // partial: the refresh failure only (no authorization flow here)
@@ -194,13 +195,17 @@ enum MCPOAuthBroker {
     }
 
     // @port MCPOAuthBroker.static refresh(state: MCPOAuthState) h=4a873148d744f90e @55adf953
-    static func refresh(state: MCPOAuthState, policy: EndpointPolicy = .singleUser) async throws -> MCPOAuthState {
+    static func refresh(state: MCPOAuthState, session: SysopsSession) async throws -> MCPOAuthState {
+        let request = try refreshRequest(state)
+        let (data, response) = try await session.data(for: request)
+        return try refreshed(state, data, response)
+    }
+
+    private static func refreshRequest(_ state: MCPOAuthState) throws -> URLRequest {
         guard let refreshToken = state.refreshToken,
               let tokenURL = URL(string: state.tokenEndpoint) else {
             throw BrokerError.refreshFailed("No refresh token or invalid token endpoint")
         }
-        let check = await endpointCheck(tokenURL, policy)
-        if case .refused(let why) = check { throw BrokerError.refreshFailed(why) }
         var body = [
             "grant_type=refresh_token",
             "refresh_token=\(formEncode(refreshToken))",
@@ -214,6 +219,14 @@ enum MCPOAuthBroker {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(body.joined(separator: "&").utf8)
         request.timeoutInterval = 10
+        return request
+    }
+
+    static func refresh(state: MCPOAuthState, policy: EndpointPolicy = .singleUser) async throws -> MCPOAuthState {
+        let request = try refreshRequest(state)
+        guard let tokenURL = request.url else { throw BrokerError.refreshFailed("Invalid token endpoint") }
+        let check = await endpointCheck(tokenURL, policy)
+        if case .refused(let why) = check { throw BrokerError.refreshFailed(why) }
         let data: Data, response: URLResponse
         switch check {
         case .pinned(let ips):
@@ -231,6 +244,10 @@ enum MCPOAuthBroker {
         default:
             (data, response) = try await session.data(for: request)
         }
+        return try refreshed(state, data, response)
+    }
+
+    private static func refreshed(_ state: MCPOAuthState, _ data: Data, _ response: URLResponse) throws -> MCPOAuthState {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw BrokerError.refreshFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)")
         }

@@ -7271,6 +7271,17 @@ final class RemoteHostWindow: NSWindow {
 
     /// Select a session: its chat (terminal in Linux mode) while the agent
     /// runs, the launch surface while it starts, else its asleep/ended page.
+    func startSysopsSession(_ workspace: UUID) async throws {
+        guard let id = await controller.startSession(profileID: workspace, tool: .claude, cwd: "",
+            cloneURL: nil, message: nil, instructions: SysopsLink.instructions) else {
+            throw SysopsLink.Failure(controller.lastStartError ?? "Couldn’t start Claude on the server.")
+        }
+        controller.renameSession(id, "Sysops")
+        if controller.sessionStore.session(id) != nil { selectSession(id) }
+        else { pendingSelectSessionID = id }
+        makeKeyAndOrderFront(nil)
+    }
+
     func selectSession(_ id: UUID) {
         guard let s = controller.sessionStore.session(id) else { return }
         let model = controller.listModel

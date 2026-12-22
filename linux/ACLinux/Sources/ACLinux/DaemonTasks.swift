@@ -397,7 +397,11 @@ extension Daemon {
                 watches: { SessionStores.shared?.watchEngine })
             let infra = KubeMCPServer(profileID: pid,
                                       store: { SessionStores.shared?.kube },
-                                      engine: { SessionStores.shared?.kubeEngine })
+                                      engine: { SessionStores.shared?.kubeEngine },
+                                      restoreSysops: { [weak self] in
+                                          guard let self else { return }
+                                          await Daemon.restoreSysops(pid, daemon: self)
+                                      })
             let delegation = DelegationMCPServer(profileID: pid,
                                                  sessions: { SessionStores.shared?.sessions },
                                                  engine: { SessionStores.shared?.delegationEngine })
