@@ -98,6 +98,14 @@ seconds, leaves a `send` line in its log (`journalctl`): which step
 failed, how long each took, and the guest's error. Never the message or the
 screen.
 
+### `vm run` and a question holding the start
+
+`vm run` of a workspace whose start is held by a question (a newer base
+image, or a disk marked compromised) used to wait silently until someone
+answered it in a client. It now answers at once, with a 409 saying the
+workspace is waiting for an answer; the start goes on and boots once the
+question is answered, as on macOS.
+
 ### Transcripts over a slow link
 
 `GET /agent-sessions/<id>/transcript-tail` answers the last page (128 KB, whole

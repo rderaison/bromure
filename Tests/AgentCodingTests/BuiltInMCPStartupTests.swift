@@ -1,5 +1,9 @@
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Codex waits 10 s for an MCP server's handshake unless told otherwise,
 /// then leaves that server's tools out for the whole session. Bromure's

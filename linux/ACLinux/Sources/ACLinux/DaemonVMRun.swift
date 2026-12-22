@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 
 /// `vm run` (POST /vms) as macOS runs it: a workspace named or minted on the
 /// fly, `-v` mounts as its shared folders, `--rm` workspaces deleted when
@@ -12,7 +13,7 @@ extension Daemon {
     /// `{id, shortId, name, tool, detached}`; a workspace id no workspace
     /// has is a 404 (deleted).
     // partial: no local-model download check (no MLX engine on Linux); always detached (a server has no pane)
-    // @port ACAppDelegate.automationCreateVM(spec: [String:Any]) h=72b568a25237ce61 @2134fc7a
+    // @port ACAppDelegate.automationCreateVM(spec: [String:Any]) h=f93b4a5719e34c51 @7ee2cf483
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("POST", "/vms"): h=7a7b62405e4c0dbe @f127f8ab
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onCreateVM h=9d29b3b793c7eee4 @d3ebbda2
     func createVMRoute(_ body: JSONValue) async -> ControlResponse {
@@ -28,7 +29,7 @@ extension Daemon {
         let id = saved.id.uuidString.lowercased()
         var r: ControlResponse
         if let rec = existing {
-            r = live[rec.id] != nil ? ControlResponse(200, ["status": "running"]) : await start(rec)
+            r = live[rec.id] != nil ? ControlResponse(200, ["status": "running"]) : await startUnlessHeld(rec, saved)
         } else {
             var vm: [String: JSONValue] = ["name": .string(saved.name)]
             for k in ["machine", "cpus", "memoryGB", "homeGB"] { vm[k] = body[k] }
@@ -44,6 +45,34 @@ extension Daemon {
         return ControlResponse(201, ["id": .string(Self.wireID(id)), "shortId": .string(String(id.prefix(8))),
                                      "name": .string(saved.name), "tool": .string(saved.tool.rawValue),
                                      "detached": true])
+    }
+
+    /// `vm run`'s start of an existing workspace. A question holding the
+    /// boot (a base-image upgrade, a compromise wipe) waits for its answer
+    /// on every surface, as long as it takes: said at once (a 409), while
+    /// the start goes on and boots once it's answered.
+    // @port-skip linux-only: automationCreateVM's step 5 (see createVMRoute), the start raced against its question
+    func startUnlessHeld(_ rec: VMRecord, _ profile: Profile) async -> ControlResponse {
+        let outcome = NIOLockedValueBox<ControlResponse?>(nil)
+        Task { let r = await self.start(rec); outcome.withLockedValue { $0 = r } }
+        while true {
+            if let r = outcome.withLockedValue({ $0 }) { return r }
+            if launchQuestions.isUp(profile.id) {
+                return .error(409, Self.startHeldByQuestion(profile.name), ["heldByQuestion": .bool(true)])
+            }
+            // A request gone (its client hung up): the start goes on without it.
+            guard (try? await Task.sleep(nanoseconds: 50_000_000)) != nil else {
+                return .error(503, "'\(profile.name)' is starting; the request was cancelled")
+            }
+        }
+    }
+
+    /// `vm run`'s answer for a start held by a question (`launchQuestions`).
+    // partial: "this host" for "this Mac"
+    // @port ACAppDelegate.static startHeldByQuestion(_: String) h=f779645cfae998f8 @7ee2cf483
+    nonisolated static func startHeldByQuestion(_ name: String) -> String {
+        "“\(name)” is waiting for an answer before it boots (a question in Bromure on this host or a "
+            + "connected client: a newer base image, or a compromised disk). It starts once that's answered."
     }
 
     /// POST /vms's refusal before anything boots.

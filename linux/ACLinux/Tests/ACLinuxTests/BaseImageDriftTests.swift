@@ -266,6 +266,44 @@ extension DaemonGlobalSuites {
             await Self.teardown(s, prior: prior)
         }
 
+        @Test func vmRunsStartHeldByTheQuestionSaysSoAtOnce() async throws {
+            let prior = ProfileStore.defaultRootDir
+            let s = try await Self.setup()
+            let release = NIOLockedValueBox(false), done = NIOLockedValueBox(false), launched = NIOLockedValueBox(false)
+            Daemon.driftAnswerForTesting.withLockedValue { $0 = { _ in
+                while !release.withLockedValue({ $0 }) { try? await Task.sleep(for: .milliseconds(10)) }
+                done.withLockedValue { $0 = true }
+                return 1
+            } }
+            Daemon.launchHookForTesting.withLockedValue { $0 = { _ in
+                launched.withLockedValue { $0 = true }; throw CancellationError()
+            } }
+            // vm run answers while the question is up, not once it's answered.
+            let r = await s.d.startUnlessHeld(s.rec, s.profile)
+            #expect(r.status == 409 && r.body["heldByQuestion"] == .bool(true), "\(r.body)")
+            #expect((r.body["error"]?.stringValue ?? "").contains("waiting for an answer"), "\(r.body)")
+            #expect(!done.withLockedValue { $0 })
+            // The start goes on: it asked, and finishes once answered.
+            release.withLockedValue { $0 = true }
+            while !launched.withLockedValue({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(done.withLockedValue { $0 })
+            while await s.d.starting.contains(s.rec.id) { try await Task.sleep(for: .milliseconds(10)) }
+            await Self.teardown(s, prior: prior)
+        }
+
+        @Test func vmRunsStartWithNoQuestionIsTheStart() async throws {
+            let prior = ProfileStore.defaultRootDir
+            let s = try await Self.setup(recorded: "201.1", current: "201.1")
+            let asked = NIOLockedValueBox(0)
+            Self.answering(0, count: asked)
+            let direct = await s.d.start(s.rec)
+            let raced = await s.d.startUnlessHeld(s.rec, s.profile)
+            #expect(raced.body["heldByQuestion"] == nil, "\(raced.body)")
+            #expect(raced.status == direct.status, "\(raced.body) vs \(direct.body)")
+            #expect(asked.withLockedValue { $0 } == 0)
+            await Self.teardown(s, prior: prior)
+        }
+
         @Test func theCloneStampAndTheResetEventRecordTheBase() async throws {
             let prior = ProfileStore.defaultRootDir
             let s = try await Self.setup(recorded: nil, current: "201.3")
