@@ -430,13 +430,15 @@ final class AgentUpdater {
         return NSLocalizedString("The workspace stopped answering.", comment: "agent update")
     }
 
-    private func readiness(_ id: UUID) -> AgentUpdate.Readiness {
+    func readiness(_ id: UUID) -> AgentUpdate.Readiness {
         let s = app.agentSessionStore.session(id)
         var status: AgentStatus?
         if let s, let w = s.windowIndex, let tabs = app.tabsModel(for: s.profileID), tabs.rosterLive {
             status = tabs.tabs.first { $0.index == w }?.agentStatus
         }
-        return AgentUpdate.readiness(s, workspaceUp: s.flatMap { app.workspaceUp($0.profileID) } ?? false, status: status)
+        // Not workspaceUp: a Linux server doesn't answer that one.
+        let up = s.map { app.agentUpdateIsUp($0.profileID) && !app.workspaceStopping($0.profileID) } ?? false
+        return AgentUpdate.readiness(s, workspaceUp: up, status: status)
     }
 
     /// Restart the pending agents as each comes to rest: mid-turn, nothing is
