@@ -375,13 +375,22 @@ final class TLSClientStream: MitmClientStream, @unchecked Sendable {
         SSLClose(ctx)
     }
 
-    func handshake() throws {
+    /// `timeout`: the longest a silent peer is waited for. A socket with a
+    /// receive timeout only ever reports "would block", so without it this
+    /// loop had no end.
+    func handshake() throws { try handshake(timeout: 30) }
+
+    func handshake(timeout: TimeInterval) throws {
+        let deadline = DispatchTime.now() + timeout
         while true {
             let status = SSLHandshake(ctx)
             switch status {
             case errSecSuccess:
                 return
             case errSSLWouldBlock:
+                guard DispatchTime.now() < deadline else { throw MitmError.tlsHandshakeFailed(OSStatus(ETIMEDOUT)) }
+                var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                _ = poll(&p, 1, 50)
                 continue
             case errSSLPeerAuthCompleted:
                 // The `errSSLServerAuthCompleted` spelling is a C #define

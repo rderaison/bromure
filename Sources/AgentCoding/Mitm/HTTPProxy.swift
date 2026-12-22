@@ -751,11 +751,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                host: host, port: port)
             return
         }
+        // The spooled body goes with this request, however it ends.
+        defer { if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) } }
         if let answer = ProxyPolicy.openShellHeadAnswer(&guestRequest, policy: headPolicy,
                                                         profileID: profileID, host: host, port: port,
                                                         cleartext: cleartext, scheme: flowScheme,
                                                         identity: binaryIdentity) {
-            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
             try? tls.write(answer)
             return
         }
@@ -763,7 +764,6 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // destination the upstream leg will dial (no-op if already done).
         if host.lowercased() != OpenShellAdvisor.host,
            case .failure(let denial) = checkDestination(host: host, port: port) {
-            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
             rejectBeforePolicy(tls: tls, status: 403, error: "destination_denied", detail: denial.reason,
                                host: host, port: port)
             return
@@ -1075,7 +1075,6 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 swap.modified = req
                 subInjected = injected
             case .answer(let reply):
-                if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
                 try tls.write(reply)
                 return
             }
@@ -1286,7 +1285,6 @@ final class HTTPMitmConnection: @unchecked Sendable {
         switch CredentialMint.classify(rawRequest: swap.modified, host: host) {
         case .deny(let action)?:
             FileHandle.standardError.write(Data("[mitm] refused \(action) on \(host): issues an unswappable credential\n".utf8))
-            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
             let response = CredentialMint.denial(action)
             try tls.write(response)
             await emitTrace(host: host, port: port, preSwapRequest: request,
@@ -1301,7 +1299,6 @@ final class HTTPMitmConnection: @unchecked Sendable {
         }
         let minter = Self.credentialMinterProvider?()
         if mintKind != nil, minter == nil || bodyFile != nil {
-            if let bodyFile { try? FileManager.default.removeItem(at: bodyFile) }
             let response = CredentialMint.refusal(minter == nil ? "no credential minter" : "a streamed body")
             try tls.write(response)
             await emitTrace(host: host, port: port, preSwapRequest: request,
@@ -2846,7 +2843,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 cfg.protocolClasses = [RefusedUpstreamProtocol.self]   // never fall back to a dial by name
             }
         }
-        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        // A serial queue of its own: RelayFlowControl blocks it, and a queue
+        // on the shared pool would take one of that pool's threads each time.
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.underlyingQueue = DispatchQueue(label: "bromure.mitm.upstream")
+        return URLSession(configuration: cfg, delegate: delegate, delegateQueue: queue)
     }
 
     /// The addresses a raw upstream leg (WebSocket, `tls: skip` splice) to
@@ -3379,6 +3381,105 @@ func mitmFetchesIdentity(_ url: URL) -> Bool {
     return path.hasSuffix(".gz") || path.hasSuffix(".tgz")
 }
 
+/// A response header as it goes to the guest. URLSession joins repeated
+/// Set-Cookie headers with commas, and that one can't be read joined: one
+/// line per cookie again. A comma starts a cookie when `name=` follows (the
+/// one in an Expires date doesn't).
+func mitmHeaderLines(_ name: String, _ value: String) -> String {
+    guard name.lowercased() == "set-cookie" else { return "\(name): \(value)\r\n" }
+    var lines = ""
+    var start = value.startIndex
+    for comma in value.indices where value[comma] == "," {
+        let next = value[value.index(after: comma)...].drop { $0 == " " || $0 == "\t" }
+        let word = next.prefix { !" \t;,=".contains($0) }
+        guard !word.isEmpty, next[word.endIndex...].first == "=" else { continue }
+        lines += "\(name): \(value[start..<comma])\r\n"
+        start = next.startIndex
+    }
+    return lines + "\(name): \(value[start...])\r\n"
+}
+
+/// The most of an upstream response held in memory to be rewritten whole
+/// (registry metadata, npm tarballs, sign-in replies).
+let mitmMaxBufferedResponse = 512 * 1024 * 1024
+
+/// `session.data(for:)` with a size limit.
+final class CollectingRelayDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let limit: Int
+    private var body = Data()
+    private var response: HTTPURLResponse?
+    private var tooLarge = false
+    private let done: (Result<(Data, HTTPURLResponse?), Error>) -> Void
+
+    private init(limit: Int, done: @escaping (Result<(Data, HTTPURLResponse?), Error>) -> Void) {
+        self.limit = limit
+        self.done = done
+    }
+
+    static func fetch(_ request: URLRequest, session: URLSession, limit: Int) async throws -> (Data, HTTPURLResponse?) {
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                task.delegate = CollectingRelayDelegate(limit: limit) { continuation.resume(with: $0) }
+                task.resume()
+            }
+        } onCancel: { task.cancel() }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.response = response as? HTTPURLResponse
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !tooLarge else { return }
+        guard body.count + data.count <= limit else {
+            tooLarge = true
+            body = Data()
+            dataTask.cancel()
+            return
+        }
+        body.append(data)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if tooLarge { done(.failure(MitmError.upstreamFailed("response over \(limit) bytes"))) }
+        else if let error { done(.failure(error)) }
+        else { done(.success((body, response))) }
+    }
+}
+
+/// Holds the upstream back while the guest reads slower than it sends: past
+/// `high` bytes received and not yet written on, the session's delegate queue
+/// waits until they're down to `low`, and URLSession stops reading the socket.
+/// (Suspending the task doesn't: the data keeps coming.) Without it a guest
+/// that stops reading has the whole response pile up in memory.
+final class RelayFlowControl: @unchecked Sendable {
+    static let high = 4 * 1024 * 1024
+    static let low = 1024 * 1024
+    private let condition = NSCondition()
+    private var pending = 0
+    private var ended = false
+
+    /// On the delegate queue, once the data is passed on.
+    func received(_ n: Int) {
+        condition.lock(); defer { condition.unlock() }
+        pending += n
+        guard pending > Self.high else { return }
+        while pending > Self.low, !ended { condition.wait() }
+    }
+    func forwarded(_ n: Int) {
+        condition.lock(); defer { condition.unlock() }
+        pending -= n
+        if pending <= Self.low { condition.signal() }
+    }
+    /// The relay is over: nothing will be forwarded any more.
+    func end() {
+        condition.lock(); defer { condition.unlock() }
+        ended = true
+        condition.signal()
+    }
+}
+
 /// Collect the full upstream response (no TLS write side-effect).
 /// Shared between the buffered relay and any other call site that
 /// needs the full body before responding to the client.
@@ -3426,8 +3527,7 @@ private func relayUpstreamCollecting(rawRequest: Data, host: String, port: Int,
         "proxy-connection", "keep-alive", "te", "trailer",
         "upgrade", "proxy-authenticate", "proxy-authorization",
     ]
-    let (rawData, resp) = try await session.data(for: req)
-    let http = (resp as? HTTPURLResponse)
+    let (rawData, http) = try await CollectingRelayDelegate.fetch(req, session: session, limit: mitmMaxBufferedResponse)
     // URLSession only auto-decompresses when *we* didn't set
     // Accept-Encoding. Since we forward the client's request
     // headers verbatim (including its Accept-Encoding), URLSession
@@ -3451,7 +3551,7 @@ private func relayUpstreamCollecting(rawRequest: Data, host: String, port: Int,
         for (k, v) in http.allHeaderFields {
             guard let key = k as? String, let val = v as? String else { continue }
             if stripped.contains(key.lowercased()) { continue }
-            head += "\(key): \(val)\r\n"
+            head += mitmHeaderLines(key, val)
         }
     }
     head += "Content-Length: \(data.count)\r\n"
@@ -3813,10 +3913,11 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
         case chunk(Data)
     }
 
+    let flow = RelayFlowControl()
     let events = AsyncThrowingStream<UpstreamEvent, Error> { continuation in
         let delegate = StreamingRelayDelegate(
             onHead:  { continuation.yield(.head($0)) },
-            onChunk: { continuation.yield(.chunk($0)) },
+            onChunk: { continuation.yield(.chunk($0)); flow.received($0.count) },
             onComplete: { error in
                 if let e = error { continuation.finish(throwing: e) }
                 else { continuation.finish() }
@@ -3831,6 +3932,7 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
         // termination cleanup.
         continuation.onTermination = { _ in
             task.cancel()
+            flow.end()
             _ = delegate  // keepalive
         }
         task.resume()
@@ -3917,7 +4019,7 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
                 } else if stripped.contains(lk) {
                     continue
                 }
-                head += "\(key): \(val)\r\n"
+                head += mitmHeaderLines(key, val)
             }
             if useChunked { head += "Transfer-Encoding: chunked\r\n" }
             head += "Connection: close\r\n"
@@ -3937,6 +4039,7 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
             // guest sees, and what the trace keeps).
             let chunk = restorer?.feed(upstreamChunk) ?? upstreamChunk
             try send(chunk)
+            flow.forwarded(upstreamChunk.count)
             if responseBuffer.count + chunk.count <= bodyBufferCap {
                 responseBuffer.append(chunk)
             } else if responseBuffer.count < bodyBufferCap {
@@ -4196,7 +4299,22 @@ final class ClientCertChallengeDelegate: NSObject, URLSessionTaskDelegate {
             completionHandler(nil)
             return
         }
-        completionHandler(request)
+        completionHandler(Self.followable(request, from: response.url))
+    }
+
+    /// The redirected request, without what was meant for the first host
+    /// alone; nil (the guest gets the 3xx) when it drops from https to http.
+    static func followable(_ next: URLRequest, from origin: URL?) -> URLRequest? {
+        let secure = origin?.scheme?.lowercased() != "http"
+        if secure, next.url?.scheme?.lowercased() != "https" { return nil }
+        guard next.url?.host?.lowercased() != origin?.host?.lowercased() || next.url?.port != origin?.port else { return next }
+        var out = next
+        let harmless: Set<String> = ["accept", "accept-encoding", "accept-language", "user-agent", "range",
+                                     "content-type", "if-none-match", "if-modified-since", "if-range"]
+        for name in (next.allHTTPHeaderFields ?? [:]).keys where !harmless.contains(name.lowercased()) {
+            out.setValue(nil, forHTTPHeaderField: name)
+        }
+        return out
     }
 
     /// Whether a challenge is for the endpoint this session was made for
