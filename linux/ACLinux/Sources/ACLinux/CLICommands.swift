@@ -455,7 +455,7 @@ struct WorkspacesCreate: ParsableCommand {
     var fromJson: String?
 
     // partial: --api-key also from stdin (-), or $BROMURE_AC_API_KEY for a token workspace whose document has none; a warning when it is on the command line (a shared server)
-    // @port WorkspacesCreate.run() h=880a2ac8163f579a @dd6d27ed
+    // @port WorkspacesCreate.run() h=48471b27d81a2f34 @0ce6b839
     func run() throws {
         let client = RemoteMenuClient()
         try client.ensureAgentRunning()
@@ -501,6 +501,7 @@ struct WorkspacesCreate: ParsableCommand {
         let sid = resp.json["shortId"] as? String ?? ""
         let nm = resp.json["name"] as? String ?? (body["name"] as? String ?? "?")
         print("Created workspace \(nm)\(sid.isEmpty ? "" : " (\(sid))").")
+        printNotices(resp.json)
         if let pub = resp.json["sshPublicKey"] as? String, !pub.isEmpty {
             print("\nSSH public key (add to your Git host):\n\(pub)")
         }
@@ -556,7 +557,7 @@ struct WorkspacesEdit: ParsableCommand {
     @Option(name: .long, help: "Apply a (full or partial) profile JSON document non-interactively: a file path, or - for stdin.")
     var fromJson: String?
 
-    // @port WorkspacesEdit.run() h=2389ab8df711d6f9 @dd6d27ed
+    // @port WorkspacesEdit.run() h=94aa88ad5970cf54 @0ce6b839
     func run() throws {
         let client = RemoteMenuClient()
         try client.ensureAgentRunning()
@@ -584,7 +585,15 @@ struct WorkspacesEdit: ParsableCommand {
             throw ExitCode(1)
         }
         print("Saved workspace \(resp.json["name"] as? String ?? workspace).")
+        printNotices(resp.json)
     }
+}
+
+/// What the server says about a save it accepted (a shared folder it can
+/// only read): on stderr, the output stays as scripts read it.
+// @port-skip private helper of WorkspacesCreate.run / WorkspacesEdit.run (ported with them)
+private func printNotices(_ json: [String: Any]) {
+    for n in json["notices"] as? [String] ?? [] { FileHandle.standardError.write(Data("Note: \(n)\n".utf8)) }
 }
 
 struct WorkspacesReboot: ParsableCommand {
