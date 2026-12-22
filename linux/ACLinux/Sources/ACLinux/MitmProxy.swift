@@ -658,6 +658,10 @@ final class MitmProxy: @unchecked Sendable {
 
     // partial: TCP_NODELAY channel option; SIGPIPE ignored daemon-wide
     // @port UpstreamPinning.static prepared(_: Int32) h=c7efcd6348fead01 @578d196d
+    /// The longest an upstream's TLS handshake is waited for (a test's
+    /// proxy waits less).
+    var upstreamHandshakeTimeout: TimeAmount = .seconds(30)
+
     private func dialOne(host: String, to target: SocketAddress, tls: Bool, ctx: NIOSSLContext,
                          verify: NIOSSLCustomVerificationCallback? = nil,
                          on loop: EventLoop) -> EventLoopFuture<Channel> {
@@ -684,7 +688,16 @@ final class MitmProxy: @unchecked Sendable {
             .whenComplete { r in
                 switch r {
                 case .failure(let e): ready.fail(e)
-                case .success(let ch): if !tls { ready.succeed(ch) }
+                case .success(let ch):
+                    guard tls else { ready.succeed(ch); return }
+                    // A peer that takes the connection and never answers the
+                    // handshake is given up on (macOS ee5abc5a9: 30 s).
+                    let timeout = self.upstreamHandshakeTimeout
+                    let deadline = ch.eventLoop.scheduleTask(in: timeout) {
+                        ready.fail(ChannelError.connectTimeout(timeout))
+                        ch.close(promise: nil)
+                    }
+                    ready.promise.futureResult.whenComplete { _ in deadline.cancel() }
                 }
             }
         return ready.promise.futureResult
