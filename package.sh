@@ -171,6 +171,20 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$PRODU
 "$SCRIPT_DIR/scripts/embed-swift-backdeploy.sh" "$MACOS_DIR/$PRODUCT_NAME" "$CONTENTS/Frameworks" \
     "$DEVELOPER_ID" --options runtime --timestamp
 
+# Ship without symbols: they're about half the app. Kept beside the DMG as a
+# dSYM, to read a crash report or the log's backtraces with (`atos -o`).
+echo "=== Splitting off symbols ==="
+SYMBOLS="$BUILD_DIR/$PRODUCT_NAME.dSYM"
+rm -rf "$SYMBOLS"
+dsymutil "$MACOS_DIR/$PRODUCT_NAME" -o "$SYMBOLS" 2>/dev/null
+UUID="$(dwarfdump --uuid "$MACOS_DIR/$PRODUCT_NAME" | awk '{print $2}')"
+if [ -z "$UUID" ] || [ "$UUID" != "$(dwarfdump --uuid "$SYMBOLS" | awk '{print $2}')" ]; then
+    echo "error: no symbols to keep for $PRODUCT_NAME; not stripping it" >&2
+    exit 1
+fi
+strip -S -x "$MACOS_DIR/$PRODUCT_NAME"
+ditto -c -k --keepParent "$SYMBOLS" "$BUILD_DIR/$PRODUCT_NAME.dSYM.zip"
+
 # Embed provisioning profile (required for iCloud and other entitlements).
 # Per-product profile if present (e.g. bromure-ac.provisionprofile),
 # else fall back to the shared bromure.provisionprofile. Bromure Sidecar has

@@ -42,6 +42,7 @@ enum AppLog {
         fileFD = fd
         teeStderr()
         stamp("launch pid \(getpid()) \(build()) \(ProcessInfo.processInfo.operatingSystemVersionString)")
+        stamp("image \(imageID())")
         atexit { AppLog.exitTrace() }
         installExitHook()
         installFatalSignalBreadcrumbs()
@@ -57,6 +58,24 @@ enum AppLog {
         stamp("exit pid \(getpid()) on \(Thread.isMainThread ? "the main thread" : "a background thread"), called from:",
               alsoToTerminal: true)
         writeBacktrace()
+    }
+
+    /// The binary's UUID and where it's loaded: shipped builds carry no
+    /// symbols, and these pair a backtrace with its dSYM
+    /// (`atos -o bromure-ac.dSYM -l <load address> <frames>`).
+    static func imageID() -> String {
+        guard let header = _dyld_get_image_header(0) else { return "unknown" }
+        let base = UnsafeRawPointer(header)
+        var p = base + MemoryLayout<mach_header_64>.size
+        for _ in 0..<header.pointee.ncmds {
+            let c = p.loadUnaligned(as: load_command.self)
+            if c.cmd == UInt32(LC_UUID) {
+                return UUID(uuid: p.loadUnaligned(as: uuid_command.self).uuid).uuidString
+                    + " at 0x" + String(UInt(bitPattern: base), radix: 16)
+            }
+            p += Int(c.cmdsize)
+        }
+        return "unknown"
     }
 
     private static func writeBacktrace() {
