@@ -124,6 +124,12 @@ struct DisplayCardTests {
             assert not publish(charts=[dict(chart, labels=["a"])])
             assert not publish(charts=[dict(chart, labels=["a", "a"])])
             assert not publish(charts=[dict(chart, series=[dict(name="bad", values=[True, 2])])])
+            # What the clients would drop is refused here, where the agent is told.
+            donut = dict(chart, kind="donut")
+            assert publish(charts=[donut])
+            assert not publish(charts=[dict(donut, series=[dict(name="s", values=[1, -1])])])
+            assert not publish(charts=[dict(donut, series=[dict(name="s", values=[0, 0])])])
+            assert not publish(charts=[dict(donut, series=[dict(name=n, values=[1, 2]) for n in "ab"])])
             assert not publish(media=[dict(path="https://example.org/image.png")])
             import tempfile
             with tempfile.NamedTemporaryFile(suffix=".png") as image:

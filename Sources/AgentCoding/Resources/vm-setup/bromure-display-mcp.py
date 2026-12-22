@@ -432,6 +432,8 @@ def call(name, args):
                 return "Use unique chart labels and unique series names.", True
             if any(len(s["values"]) != len(labels) for s in series):
                 return "Every series needs one number per label.", True
+            if chart["kind"] == "donut" and (len(series) != 1 or min(series[0]["values"]) < 0 or max(series[0]["values"]) <= 0):
+                return "A donut needs one series, with no negative value and at least one above zero. Compare several series with bars.", True
         paths = []
         for key, check in (("media", check_media), ("files", check_send)):
             for entry in args.get(key, []):
