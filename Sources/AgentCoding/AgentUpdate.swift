@@ -161,6 +161,7 @@ final class AgentUpdater {
     private var restarting: Set<UUID> = []
     /// Machine sessions not in their machine's list at the last look.
     private var missing: Set<UUID> = []
+    private var absences = MachineAbsences()
     /// Restarts a machine didn't answer: when each had last been resumed.
     private var unanswered: [UUID: Date?] = [:]
     /// Sessions whose terminal holds a message the user hasn't sent.
@@ -196,8 +197,6 @@ final class AgentUpdater {
         let targets = app.agentUpdateTargets().filter { ids?.contains($0.id) ?? true }
         let attached = app.agentUpdateMachines()
         let machines = attached.filter { ids?.contains($0.id) ?? true }
-        // What a machine that has left was owed goes with it.
-        pendingMachines = pendingMachines.filter { p in attached.contains { $0.id == p.value } }
         let isUp = { (p: Profile) in self.app.agentUpdateIsUp(p.id) }
         let ordered = targets.filter(isUp) + targets.filter { !isUp($0) }
         let fresh = ordered.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.color.hexInUI) }
@@ -340,7 +339,7 @@ final class AgentUpdater {
             }
             let known = live.filter(MachineAgentUpdate.canRestart)
             for s in known { pendingMachines[s.id] = id }
-            model.edit(id) { $0.phase = .finished; $0.pending = known.count; $0.manual = live.count - known.count; $0.restarted = 0 }
+            model.edit(id) { $0.phase = model.cancelled && updated.isEmpty && !$0.failed ? .skipped : .finished; $0.pending = known.count; $0.manual = live.count - known.count; $0.restarted = 0 }
             watchPending()
         }
     }
@@ -395,6 +394,11 @@ final class AgentUpdater {
         guard watcher == nil else { return }
         watcher = Task { [weak self] in
             while let self, !self.pending.isEmpty || !self.pendingMachines.isEmpty {
+                let owed = self.pendingMachines
+                if !owed.isEmpty {
+                    let left = self.absences.left(of: Set(owed.values), attached: Set(self.app.agentUpdateMachines().map(\.id)))
+                    for (id, m) in owed where left.contains(m) && !self.restarting.contains(id) { self.finish(id, restarted: false) }
+                }
                 for id in self.pending.union(self.pendingMachines.keys) where !self.restarting.contains(id) {
                     let now = self.readiness(id)
                     let onMachine = self.pendingMachines[id] != nil
@@ -463,6 +467,20 @@ final class AgentUpdater {
     }
 }
 
+/// Which machines have left for good. The list of attached ones is empty
+/// until each dials in again after this server starts, and one updating its
+/// Sidecar leaves it for a moment: only a day away counts.
+struct MachineAbsences {
+    static let limit: TimeInterval = 24 * 3600
+    private var since: [UUID: Date] = [:]
+
+    mutating func left(of owed: Set<UUID>, attached: Set<UUID>, now: Date = Date()) -> Set<UUID> {
+        since = since.filter { owed.contains($0.key) && !attached.contains($0.key) }
+        for m in owed.subtracting(attached) where since[m] == nil { since[m] = now }
+        return Set(since.filter { now.timeIntervalSince($0.value) >= Self.limit }.keys)
+    }
+}
+
 /// The agents of a native machine, updated through its Sidecar's own API
 /// (GET /agents, POST /agents/install). It takes no decision about sessions.
 @MainActor
@@ -511,7 +529,7 @@ enum MachineAgentUpdate {
 
         let found: [Agent]
         // Someone may be installing there already: that one first.
-        switch await list(until: { a, busy, scanning in !busy && !scanning && !a.contains { $0.phase == "unknown" } }, tries: 1200) {
+        switch await list(until: { a, busy, scanning in cancelled() || !busy && !scanning && !a.contains { $0.phase == "unknown" } }, tries: 1200) {
         case .failure(let e): return .failure(e)
         case .success(let a): found = a.filter { $0.phase == "installed" }
         }
@@ -523,7 +541,10 @@ enum MachineAgentUpdate {
             var started = false
             for _ in 0..<1200 where !started {
                 guard let r = await call("POST", "/agents/install", ["ids": [tool.rawValue]]) else { break }
-                if r.status == 409 { await pause(); continue }   // another install runs
+                if r.status == 409 {   // another install runs
+                    if cancelled() { show(tool, .waiting); return .success(updated) }
+                    await pause(); continue
+                }
                 started = r.status == 200
                 break
             }

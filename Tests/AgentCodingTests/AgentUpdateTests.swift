@@ -304,6 +304,27 @@ struct MachineAgentUpdateTests {
         #expect(s.installed.isEmpty)
     }
 
+    @Test("Stop doesn't wait for someone else's install to end")
+    func stopWhileBusy() async {
+        let s = FakeSidecar([["id": "claude", "phase": "installed", "version": "1.0"]])
+        s.busyFor = .max
+        var looks = 0
+        #expect(await run(s, cancelled: { looks += 1; return looks > 4 }).result == .success([]))
+        #expect(s.installed.isEmpty)
+    }
+
+    /// The attached list is empty just after a server starts.
+    @Test("What a machine is owed outlives its absence for a day, then goes")
+    func absence() {
+        let m = UUID(), t = Date()
+        var a = MachineAbsences()
+        #expect(a.left(of: [m], attached: [], now: t).isEmpty)
+        #expect(a.left(of: [m], attached: [], now: t + 23 * 3600).isEmpty)
+        #expect(a.left(of: [m], attached: [m], now: t + 23.5 * 3600).isEmpty)   // back: counted anew
+        #expect(a.left(of: [m], attached: [], now: t + 24 * 3600).isEmpty)
+        #expect(a.left(of: [m], attached: [], now: t + 48 * 3600) == [m])
+    }
+
     /// Restarting one without its conversation sends its first message again.
     @Test("Only an agent whose hooks report is restarted")
     func canRestart() {
@@ -312,6 +333,8 @@ struct MachineAgentUpdateTests {
         s.agentTranscriptID = "abc"; s.replies = 0
         #expect(!MachineAgentUpdate.canRestart(s))
         s.replies = 1
+        #expect(MachineAgentUpdate.canRestart(s))
+        s.replies = nil   // an older Sidecar doesn't count them
         #expect(MachineAgentUpdate.canRestart(s))
     }
 
