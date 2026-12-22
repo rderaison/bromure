@@ -216,7 +216,7 @@ extension Daemon {
     // @port ACAppDelegate.requestCloseTab(index: Int, in: SessionPane) h=dd5e62edbdd96f98 @d3ebbda2
     func tabCommand(_ key: String, _ body: JSONValue) -> ControlResponse {
         let action = body["action"]?.stringValue ?? "new"
-        let index = body["index"]?.numberValue.map { Int($0) } ?? body["index"]?.stringValue.flatMap { Int($0) } ?? 0
+        let index = body["index"]?.intValue(in: -1_000_000...1_000_000) ?? body["index"]?.stringValue.flatMap { Int($0) } ?? 0
         let line: String
         switch action {
         case "new": line = "new-tab"

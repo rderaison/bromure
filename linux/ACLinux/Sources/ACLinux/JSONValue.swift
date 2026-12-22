@@ -55,6 +55,18 @@ public enum JSONValue: Codable, Sendable, Equatable {
         return nil
     }
 
+    /// A number from outside (a client's body, a guest's file) as a whole
+    /// Int (toward zero), held within `range`: Int(Double) traps outside
+    /// Int's range, and a sum on a huge one traps next. nil when not a
+    /// number.
+    // @port-skip linux-only: JSONValue is the Linux daemon's own
+    public func intValue(in range: ClosedRange<Int>) -> Int? {
+        guard let n = numberValue, !n.isNaN else { return nil }
+        if n <= Double(range.lowerBound) { return range.lowerBound }
+        if n >= Double(range.upperBound) { return range.upperBound }
+        return Int(n)
+    }
+
     /// Any Encodable as a JSONValue (typed QMP arguments).
     // @port-skip linux-only: QMP plumbing
     public init(encoding value: some Encodable) throws {

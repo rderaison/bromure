@@ -11,7 +11,7 @@ extension Daemon {
             return ControlResponse(409, ["error": .string("VM not running: \(rec.name)")])
         }
         let op = body["op"]?.foundationObject as? [String: Any] ?? [:]
-        let timeout = body["timeout"]?.numberValue.map { Int($0) } ?? 30
+        let timeout = body["timeout"]?.intValue(in: 0...1_000_000) ?? 30
         do {
             let r = try await guestFileOp(profileID: pid, op: op, timeout: timeout)
             return ControlResponse(200, JSONValue(foundation: r) ?? .object([:]))

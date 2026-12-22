@@ -86,7 +86,7 @@ extension Daemon {
             let auth = body["auth"]?.stringValue.flatMap { Profile.AuthMode(rawValue: $0) }
             var p = store.newProfileFromTemplate(name: name, tool: tool, authMode: auth)
             if let key = body["apiKey"]?.stringValue, !key.isEmpty { p.apiKey = key }
-            if let mem = body["memoryGB"]?.numberValue, mem > 0, mem == mem.rounded() { p.memoryGB = Int(mem) }
+            if let mem = body["memoryGB"]?.numberValue, mem > 0, mem <= 65_536, mem == mem.rounded() { p.memoryGB = Int(mem) }
             profile = p
             minted = true
         }

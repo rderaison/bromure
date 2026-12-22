@@ -1252,7 +1252,7 @@ public actor Daemon {
         guard case .object(var o) = vmEntry(rec), case .array(let tabs)? = o["tabs"],
               let id = UUID(uuidString: rec.id) else { return vmEntry(rec) }
         o["tabs"] = .array(tabs.map { tab in
-            guard case .object(var t) = tab, let i = tab["index"]?.numberValue.map({ Int($0) }) else { return tab }
+            guard case .object(var t) = tab, let i = tab["index"]?.intValue(in: -1_000_000...1_000_000) else { return tab }
             t["agentStatus"] = .string(statuses[id]?[i] ?? AgentStatus.done.rawValue)
             return .object(t)
         })
@@ -1350,9 +1350,12 @@ public actor Daemon {
             return .error(503, "No Firecracker at \(MachineConfig.defaultFirecrackerBinary) (linux/firecracker/build.sh)")
         }
         #endif
-        let memMiB = Int((body["memoryGB"]?.numberValue ?? 2) * 1024)
-        let cpus = Int(body["cpus"]?.numberValue ?? 2)
-        let homeGB = body["homeGB"]?.numberValue.map { min(1024, max(8, Int($0))) }
+        // A client's numbers, held to what a machine could be (Int(Double)
+        // of a huge one traps).
+        let gb = body["memoryGB"]?.numberValue.flatMap { $0.isNaN ? nil : $0 } ?? 2
+        let memMiB = Int(min(max(gb, 0), 65_536) * 1024)
+        let cpus = body["cpus"]?.intValue(in: 0...1024) ?? 2
+        let homeGB = body["homeGB"]?.intValue(in: 8...1024)
         guard let cid = try? CIDAllocator.shared.allocate(skip: Self.identityTaken(by: registry.records))
         else { return .error(503, "No free vsock CID") }
         let mac = Self.mac(forCID: cid)
@@ -1839,7 +1842,7 @@ public actor Daemon {
         pendingStops[rec.id] = nil
         var r = rec
         // `homeGB`: a new home size, applied by this cold boot. Images don't shrink.
-        if let gb = body["homeGB"]?.numberValue.map({ min(1024, max(8, Int($0))) }) {
+        if let gb = body["homeGB"]?.intValue(in: 8...1024) {
             var st = stat()
             if stat(vmDir(rec.id) + "/home.img", &st) == 0, UInt64(gb) << 30 < UInt64(st.st_size) {
                 return .error(400, "'\(rec.name)' has a \(UInt64(st.st_size) >> 30) GiB home image; home images don't shrink")
@@ -1957,7 +1960,7 @@ public actor Daemon {
             let s = rec.state == .stopped ? "off" : rec.state.rawValue
             return .error(409, "VM '\(rec.name)' is \(s)", ["state": .string(s)])
         }
-        let timeout = Int(body["timeout"]?.numberValue ?? 30)
+        let timeout = body["timeout"]?.intValue(in: 0...1_000_000) ?? 30
         do {
             let r = try await l.shell.exec(command, timeout: timeout, wait: .seconds(10))
             return ControlResponse(200, ["stdout": .string(r.stdout), "stderr": .string(r.stderr),
@@ -3231,7 +3234,7 @@ extension Daemon {
     /// such prompt is waiting.
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAnswerPrompt h=450bd9135b23e909 @7dd92fdf
     func answerPrompt(_ id: String, _ body: JSONValue) async -> ControlResponse {
-        let choice = body["choice"]?.numberValue.map { Int($0) } ?? -1
+        let choice = body["choice"]?.intValue(in: -1...1_000_000) ?? -1
         let ok = await MainActor.run { PendingPromptBroker.shared.answer(id: id, choice: choice) }
         return ControlResponse(ok ? 200 : 404, ["ok": .bool(ok)])
     }

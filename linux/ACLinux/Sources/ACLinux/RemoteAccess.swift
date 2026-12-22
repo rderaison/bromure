@@ -165,7 +165,7 @@ extension Daemon {
     /// client can log in with instead of the account password (Linux).
     // @port-skip linux-only: macOS enrolls with the Mac account password
     func remoteCode(_ body: JSONValue) -> ControlResponse {
-        let minutes = min(60, max(1, Int(body["minutes"]?.numberValue ?? 10)))
+        let minutes = body["minutes"]?.intValue(in: 1...60) ?? 10
         do {
             let code = try EnrollmentCodes.create(lifetime: .seconds(minutes * 60))
             return ControlResponse(200, ["code": .string(code), "minutes": .number(Double(minutes)), "user": .string(NSUserName())])
