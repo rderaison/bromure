@@ -75,8 +75,9 @@ Other ⌘ shortcuts are offered to the menu bar first. ⌘Tab and ⌘Space keep 
 | `…/Bromure/extensions/` | Downloaded browser extensions |
 | `…/Bromure/Models/` | Face-swap models, once downloaded |
 | `~/Library/Mobile Documents/iCloud~io~bromure~app/Documents/profiles/<UUID>/profile.json` | Profile settings synced through iCloud Drive |
-| `$TMPDIR/bromure/session-<id>.img` | The APFS clone a window's VM runs on; deleted when the window closes |
-| `$TMPDIR/bromure/session-…/` | Files received in a window's file drawer; deleted when the window closes |
+| `$TMPDIR/bromure-sessions/run-…/session-<id>.img` | The APFS clone a window's VM runs on; deleted when the window closes |
+| `$TMPDIR/bromure-sessions/run-…/files-…/` | Files received in a window's file drawer; deleted when the window closes |
+| `$TMPDIR/bromure-sessions/run-…/trace-<id>.sqlite` | A window's session recording; deleted when the window closes |
 | `~/Library/Preferences/io.bromure.app.plist` | App settings (UserDefaults domain `io.bromure.app`) |
 
 `$TMPDIR` is your per-user temporary folder (run `echo $TMPDIR` in Terminal to see it).

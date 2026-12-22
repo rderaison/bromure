@@ -232,7 +232,7 @@ Everything Bromure Web Browser writes stays in your user account.
 | `…/Bromure/extensions/` | Downloaded browser extensions |
 | `…/Bromure/Models/` | The face-swap models, if you downloaded them for [Camera & Effects](10-camera-effects.mdx) |
 | `~/Library/Mobile Documents/iCloud~io~bromure~app/Documents/profiles/` | Profile settings (`profile.json`) when iCloud Drive is available, so your profiles appear on your other Macs |
-| `$TMPDIR/bromure/` | Each open window's disk (`session-<id>.img`) and received files; deleted when the window closes |
+| `$TMPDIR/bromure-sessions/` | Each open window's disk (`session-<id>.img`), recording and received files; deleted when the window closes, or at the next launch after a crash |
 | UserDefaults domain `io.bromure.app` | App settings |
 
 Profile settings sync through iCloud Drive, but a persistent profile's browsing data (`profile.img`) never leaves the Mac it was created on.
