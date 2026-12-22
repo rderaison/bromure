@@ -463,12 +463,14 @@ final class SwitchboardEngine {
         noticed[c.id] = newest.seq
         lastNotice[c.id] = Date()
         Task {
-            // Held while a menu or dialog is open in its tab: owed again.
-            let out = (try? await delegate.guestExec(
-                profileID: c.profileID,
-                command: CodingTaskEngine.guardedTypeCommand(
-                    target: AgentSessionEngine.paneTarget(c) ?? .index(w), text: line), timeout: 20)) ?? ""
-            if !PaneTypeGuard.typed(in: out), self.noticed[c.id] == newest.seq {
+            // Held while a menu or dialog is open in its tab, or the user
+            // has a draft in its box: owed again.
+            let target = AgentSessionEngine.paneTarget(c) ?? .index(w)
+            let draft = await CodingTaskEngine.userDraft(in: target, besides: line) {
+                try? await delegate.guestExec(profileID: c.profileID, command: $0, timeout: 10)
+            }
+            let out = draft ? nil : await delegate.typeIntoPane(profileID: c.profileID, target: target, text: line)
+            if !PaneTypeGuard.typed(in: out ?? ""), self.noticed[c.id] == newest.seq {
                 self.noticed[c.id] = before
             }
         }
@@ -515,7 +517,7 @@ final class SwitchboardEngine {
         // One line: a newline would submit the prompt half-way.
         let flat = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }.joined(separator: " / ")
-        let line = "[\(Self.phoneLabel(kind))] " + String(flat.prefix(1500))
+        let line = "[\(Self.phoneLabel(kind))] " + String(flat.prefix(20_000))
         // An existing Switchboard is woken by exactly one resume — the one that
         // carries the message. (ensureSwitchboard would resume it too, and two
         // relaunches typed at once interleave their keystrokes on one line.)
@@ -526,15 +528,16 @@ final class SwitchboardEngine {
             return
         }
         if existing == nil {
-            deliverAfterLaunch(id, line)
+            deliverAfterLaunch(id, line, from: kind)
         } else if let w = c.windowIndex, !c.hasEnded, c.agentAlive == true, !c.isLaunching, let delegate {
             // Typed even mid-turn: the agent queues it for its next turn.
             Task {
-                _ = await CodingTaskEngine.typeWhenFree(delegate, profileID: c.profileID,
-                                                        target: AgentSessionEngine.paneTarget(c) ?? .index(w), text: line)
+                let r = await CodingTaskEngine.typeWhenFreeResult(delegate, profileID: c.profileID,
+                                                                  target: AgentSessionEngine.paneTarget(c) ?? .index(w), text: line)
+                self.tellPhoneIfLost(r, kind)
             }
         } else if c.isLaunching {
-            deliverAfterLaunch(id, line)
+            deliverAfterLaunch(id, line, from: kind)
         } else {
             sessionEngine.resume(id, message: line, quietly: true)
         }
@@ -611,7 +614,7 @@ final class SwitchboardEngine {
     }
 
     /// A Switchboard just being started: type the message once its agent runs.
-    private func deliverAfterLaunch(_ id: UUID, _ line: String) {
+    private func deliverAfterLaunch(_ id: UUID, _ line: String, from kind: ConnectorChannel.Kind) {
         Task { [weak self] in
             for _ in 0..<120 {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -619,13 +622,23 @@ final class SwitchboardEngine {
                 if let w = c.windowIndex, c.agentAlive == true, !c.isLaunching, let delegate = self.delegate {
                     try? await Task.sleep(nanoseconds: 5_000_000_000)
                     let now = self.sessions.session(id) ?? c
-                    _ = await CodingTaskEngine.typeWhenFree(delegate, profileID: c.profileID,
-                                                            target: AgentSessionEngine.paneTarget(now) ?? .index(w),
-                                                            text: line)
+                    let r = await CodingTaskEngine.typeWhenFreeResult(delegate, profileID: c.profileID,
+                                                                      target: AgentSessionEngine.paneTarget(now) ?? .index(w),
+                                                                      text: line)
+                    self.tellPhoneIfLost(r, kind)
                     return
                 }
             }
+            self?.tellPhoneIfLost(nil, kind)
         }
+    }
+
+    /// The user's phone message never reached the Switchboard: say so there.
+    private func tellPhoneIfLost(_ r: CodingTaskEngine.TypeResult?, _ kind: ConnectorChannel.Kind) {
+        guard r != .typed else { return }
+        let why = r.map(Self.typeFailureText) ?? "its agent never started"
+        BACDebug.log("switchboard", "a message from \(Self.phoneLabel(kind)) was never typed: \(why)")
+        Task { _ = await sendToPhone?("Your last message didn't reach the Switchboard: \(why). Please send it again.", kind) }
     }
 
     /// Reply on the phone (the channel the user last wrote from).
@@ -986,7 +999,7 @@ final class SwitchboardEngine {
             // its own text in the box).
             let typing = Task { await CodingTaskEngine.typeWhenFreeResult(exec: { [weak self] cmd in
                 guard let self else { return "" }
-                return try await self.exec(s, cmd, timeout: 20)
+                return try await self.exec(s, cmd, timeout: PaneTypeGuard.execTimeout)
             }, type: { [weak delegate] t, text in
                 await delegate?.typeOnMachine(profileID: s.profileID, target: t, text: text) ?? .unsupported
             }, target: AgentSessionEngine.paneTarget(s) ?? .index(w), text: line,
@@ -1067,6 +1080,7 @@ final class SwitchboardEngine {
         case .typed: return "typed"
         case .menuOpen: return "a menu or dialog stayed open"
         case .draftInBox: return "someone else's text sat in its input box"
+        case .notTaken: return "the agent didn't take it"
         case .refused(let why): return "the tab refused it (\(why.rawValue))"
         }
     }

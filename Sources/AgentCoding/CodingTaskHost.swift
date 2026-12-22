@@ -25,7 +25,7 @@ protocol MachineTypeHost: AnyObject {
 extension MachineTypeHost {
     /// typeIntoPane with ACAppDelegate's default (a 20 s exec per step).
     func typeIntoPane(profileID: Profile.ID, target: PaneTarget, text: String) async -> String? {
-        await typeIntoPane(profileID: profileID, target: target, text: text, timeout: 20)
+        await typeIntoPane(profileID: profileID, target: target, text: text, timeout: PaneTypeGuard.execTimeout)
     }
 }
 

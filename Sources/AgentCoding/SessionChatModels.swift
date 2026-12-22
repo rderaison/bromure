@@ -340,6 +340,18 @@ struct QueuedMessage: Identifiable, Equatable, Codable {
     /// a dialog closed, into a screen still redrawing): put back on hold
     /// once, then shown as not delivered — never silently dropped.
     var redeliveries: Int? = nil
+    /// The send it began as, when the composer tried it first
+    /// (`PaneTarget.sendID`).
+    var sendID: String? = nil
+    /// This delivery's id: a retry after a lost answer or a dialog is the
+    /// same send, one after the agent didn't take it is a new one.
+    var deliveryID: String { (sendID ?? id.uuidString) + "-\(redeliveries ?? 0)" }
+    /// One slash command: the agent runs it, and no turn ever carries it.
+    var isCommand: Bool {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t.hasPrefix("/"), !t.contains(where: \.isNewline) else { return false }
+        return !t.dropFirst().prefix { !$0.isWhitespace }.contains("/")
+    }
 }
 
 /// What each agent does with a message submitted while it's busy, measured

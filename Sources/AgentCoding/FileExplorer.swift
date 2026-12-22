@@ -378,7 +378,7 @@ final class FileExplorerModel {
             out = o
         } else {
             out = await PaneTypeGuard.runType(target: target, text: msg) { [weak self] in
-                try? await self?.exec($0, timeout: 25)
+                try? await self?.exec($0, timeout: PaneTypeGuard.execTimeout)
             }
         }
         guard let out, PaneTypeGuard.typed(in: out) else { return false }

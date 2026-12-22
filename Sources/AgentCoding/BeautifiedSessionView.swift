@@ -212,12 +212,13 @@ extension BeautifiedTranscriptProvider {
     /// run the text), and nothing while one of its menus or approval
     /// dialogs is up (`.held` — a digit or Return would answer it).
     @discardableResult
-    func send(_ text: String, agent: String? = nil) async -> ChatQueueStore.Outcome {
+    func send(_ text: String, agent: String? = nil, sendID: String? = nil) async -> ChatQueueStore.Outcome {
         guard let idx = activeTabIndex() else {
             SendTrace.write("\(agent ?? "agent") chat -> refused (gone): no active tab")
             return .refused(.gone)
         }
-        let target = paneTarget(window: idx)
+        var target = paneTarget(window: idx)
+        target.sendID = sendID
         let trace = SendTrace("\(agent ?? "agent") chat into tab \(idx)", target: target, chars: text.count)
         let out = await typeTraced(target, text, trace: trace)
         let outcome = ChatQueueStore.Outcome.of(out)
@@ -242,7 +243,7 @@ extension BeautifiedTranscriptProvider {
             return o
         }
         return await PaneTypeGuard.runType(target: target, text: text) { cmd in
-            await trace.step(cmd) { await self.execGuestResult(cmd, timeout: 20) }
+            await trace.step(cmd) { await self.execGuestResult(cmd, timeout: PaneTypeGuard.execTimeout) }
         }
     }
 
@@ -1273,8 +1274,7 @@ final class BeautifiedSessionModel: ObservableObject {
 
     /// A held message typed in twice without the agent taking it.
     nonisolated static var notTakenText: String {
-        NSLocalizedString("Not delivered — the agent didn't take it in. Edit it or send it again.",
-                          comment: "queued message: typed into the session twice, never became a turn")
+        ChatQueueStore.notTakenText
     }
 
     /// Whether the agent wrote anything after `q` was typed in (its
@@ -2512,7 +2512,7 @@ final class BeautifiedSessionModel: ObservableObject {
             // a tagged record the parser drops), so an echo would sit there
             // until it aged out.
             if queuing {
-                if !prefixed.isEmpty { _ = await self.provider.stage(prefixed) }
+                guard await self.stageAll(prefixed) else { self.giveBack(raw, atts); return }
                 // A held one is typed later — maybe with this chat off
                 // screen and the index someone else's: it carries the
                 // window it is for, pinned to its stable id.
@@ -2525,7 +2525,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 self.bindSessionQueue()
                 let key = self.queueKey
                 self.queueStore.update(key) { $0.append(entry) }
-                let outcome: ChatQueueStore.Outcome = native ? await self.provider.send(text, agent: self.agentKind) : .typed
+                let outcome: ChatQueueStore.Outcome = native ? await self.provider.send(text, agent: self.agentKind, sendID: entry.deliveryID) : .typed
                 if native, outcome == .typed {
                     self.gate.turnStarted()
                     self.queueStore.update(key) { l in
@@ -2567,13 +2567,19 @@ final class BeautifiedSessionModel: ObservableObject {
             // failure marked after counted from then would never see it.
             let baseline = self.userTurnCount
             let echo: Int? = isCommand ? nil : self.appendOptimistic(.userText(text))
-            if !prefixed.isEmpty { _ = await self.provider.stage(prefixed) }
+            guard await self.stageAll(prefixed) else {
+                if let echo { self.removeOptimistic(echo) }
+                self.setWorking(false)
+                self.giveBack(raw, atts)
+                return
+            }
             let before = isCommand ? await self.provider.captureScreen() : nil
             // Sent exactly as typed: the TUIs run the completion their popup
             // highlights, which is the exact match when the name is right —
             // hence the palette offers only names the agent really has (a
             // trailing space would turn it into a plain message for some).
-            let outcome = await self.provider.send(text, agent: self.agentKind)
+            let sendID = UUID().uuidString
+            let outcome = await self.provider.send(text, agent: self.agentKind, sendID: sendID + "-0")
             self.sending = false
             switch outcome {
             case .held:
@@ -2581,7 +2587,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // message waits on the strip until it's answered.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: true, baseline: baseline)
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: true, baseline: baseline, sendID: sendID)
                 await self.rescanSoon()
                 return
             case .refused(let r):
@@ -2593,7 +2599,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // why, to edit or drop.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: ChatQueueStore.failureText(r))
                 return
             case .unconfirmed:
@@ -2601,7 +2607,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // sent — on the strip, "Not delivered".
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: ChatQueueStore.notDeliveredText)
                 return
             case .dropped:
@@ -2610,7 +2616,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // from it on its own if a turn turns out to carry it.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: Self.notTakenText)
                 return
             case .failed, .unreachable:
@@ -2619,7 +2625,7 @@ final class BeautifiedSessionModel: ObservableObject {
                 // "Not sent", to edit or drop.
                 if let echo { self.removeOptimistic(echo) }
                 self.setWorking(false)
-                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline,
+                await self.enqueueHeld(text, window: queuedWindow, awaitingAnswer: false, baseline: baseline, sendID: sendID,
                                        failure: ChatQueueStore.notTypedText)
                 return
             case .typed:
@@ -2687,16 +2693,33 @@ final class BeautifiedSessionModel: ObservableObject {
                 text = text.isEmpty ? attPaths.joined(separator: " ")
                                     : text + " " + attPaths.joined(separator: " ")
             }
-            if !prefixed.isEmpty { _ = await self.provider.stage(prefixed) }
+            guard await self.stageAll(prefixed) else { self.giveBack(raw, atts); return }
             await self.enqueueHeld(text, window: window, awaitingAnswer: true)
             self.sending = false
         }
     }
 
+    /// Every file landed in the guest: a message naming one that didn't
+    /// sends the agent looking for it.
+    private func stageAll(_ files: [DroppedFile]) async -> Bool {
+        guard !files.isEmpty else { return true }
+        return await provider.stage(files).count == files.count
+    }
+
+    /// Nothing was sent: the words and files are the composer's again, in
+    /// front of what was typed since.
+    private func giveBack(_ text: String, _ files: [DroppedFile]) {
+        composerText = [text, composerText].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        pendingAttachments = files + pendingAttachments
+        composerNotice = NSLocalizedString("Not sent — the attached files couldn't be copied to the machine. Try again.",
+                                           comment: "composer: uploading the attachments failed")
+        sending = false
+    }
+
     /// Put `text` on the strip as held by Bromure, for the window it is for
     /// (pinned to its stable id).
     private func enqueueHeld(_ text: String, window: Int?, awaitingAnswer: Bool,
-                             baseline: Int? = nil, failure: String? = nil) async {
+                             baseline: Int? = nil, sendID: String? = nil, failure: String? = nil) async {
         var target: PaneTarget?
         if let w = window { target = await provider.pinnedTarget(window: w) }
         // Keyed by the session once it's known, so the strip shows it now.
@@ -2705,6 +2728,7 @@ final class BeautifiedSessionModel: ObservableObject {
                               path: currentPath, offset: currentPath.flatMap { buffers[$0]?.end } ?? 0,
                               target: target, failure: failure, awaitingAnswer: awaitingAnswer ? true : nil)
         q.sessionID = currentSession?()?.id
+        q.sendID = sendID
         queueStore.update(queueKey) { $0.append(q) }
         localRevision &+= 1
     }

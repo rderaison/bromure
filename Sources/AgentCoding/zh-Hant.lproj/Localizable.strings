@@ -3958,6 +3958,7 @@
 "access token renews on next use" = "存取權杖將在下次使用時續期";
 "(exit code %d)" = "（結束代碼 %d）";
 "Not delivered — the agent didn't take it in. Edit it or send it again." = "未送達 — 代理沒有接收。請編輯或再次傳送。";
+"Not sent — the attached files couldn't be copied to the machine. Try again." = "未傳送 — 無法將附件複製到機器。請再試一次。";
 "Agents here reach no other workspace until you tick one below (or turn on Every workspace)." = "在下方勾選某個工作區（或開啟「每個工作區」）之前，這裡的代理無法存取其他工作區。";
 "Closes the editor without saving changes" = "關閉編輯器，不儲存變更";
 

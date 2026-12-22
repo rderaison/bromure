@@ -3955,6 +3955,7 @@
 "access token renews on next use" = "アクセストークンは次回使用時に更新されます";
 "(exit code %d)" = "(終了コード %d)";
 "Not delivered — the agent didn't take it in. Edit it or send it again." = "未配信 — エージェントが受け取りませんでした。編集するか、もう一度送信してください。";
+"Not sent — the attached files couldn't be copied to the machine. Try again." = "未送信 — 添付ファイルをマシンにコピーできませんでした。もう一度お試しください。";
 "Agents here reach no other workspace until you tick one below (or turn on Every workspace)." = "下でチェックを入れる（または「すべてのワークスペース」をオンにする）まで、ここのエージェントは他のワークスペースに届きません。";
 "Closes the editor without saving changes" = "変更を保存せずにエディタを閉じます";
 

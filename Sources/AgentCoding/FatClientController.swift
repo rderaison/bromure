@@ -6327,7 +6327,7 @@ final class RemoteHostWindow: NSWindow {
                     typed = o
                 } else {
                     typed = await PaneTypeGuard.runType(target: target, text: text, exec: {
-                        try? await self.controller.guestExec(profileID, command: $0, timeout: 20)
+                        try? await self.controller.guestExec(profileID, command: $0, timeout: PaneTypeGuard.execTimeout)
                     })
                 }
                 guard let out = typed else { return false }

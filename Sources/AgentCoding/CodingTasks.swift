@@ -2331,6 +2331,9 @@ struct PaneTarget: Equatable, Sendable, Codable {
     var expectDisplayAlt: String? = nil
     var expectWindowID: String? = nil
     var foreground: Foreground = .agent
+    /// Names one send: typing with an id the guest has already typed answers
+    /// how that went, and types nothing (`PaneTypeGuard.receiptPath`).
+    var sendID: String? = nil
 
     static func index(_ i: Int, foreground: Foreground = .agent) -> PaneTarget {
         PaneTarget(ref: .index(i), foreground: foreground)
@@ -2591,6 +2594,9 @@ enum PaneTypeGuard {
     /// closes. A shell command line (a relaunch) has no such dialog.
     /// `typedMarker` is printed once it all went in. `staged`: the text was
     /// written to that file first (`stageCommands`); removed at the end.
+    ///
+    /// With the target's `sendID` it can be asked again when its answer was
+    /// lost: a receipt says the text went in, and how its Enter went.
     nonisolated static func typeCommand(target: PaneTarget, text: String, staged: String? = nil) -> String {
         let send = literalSend(target.foreground == .agent ? completionSafe(text) : text, staged: staged)
         let enter = "tmux send-keys -t \"$_bt\" Enter && echo \(typedMarker)"
@@ -2601,14 +2607,49 @@ enum PaneTypeGuard {
                 + "if _bg; then \(send) && sleep 1 && "
                 + "if _bg; then \(enter); fi; fi"
         case .agent:
-            cmd = prelude(target) + menuFunction + confirmFunctions
-                + "if _bg; then if _bm; then echo \(heldMarker); "
-                + "else _bpre=$(_bcap); \(send) && _bsettle && \(pasteUnstick) && "
-                + "if _bg; then if _bm; then echo \(heldMarker); else \(confirmedEnter); fi; fi; fi; fi"
+            var answered = "", open = "", failed = "", enter = confirmedEnter
+            if let receipt = receiptPath(target) {
+                answered = "elif [ -s \(receipt) ]; then cat \(receipt); "
+                open = "find /tmp/ -maxdepth 1 -name 'bromure-sent-*' -mmin +2880 -exec rm -f {} + 2>/dev/null; "
+                    + "(umask 077; echo \(unconfirmedMarker) > \(receipt)); "
+                failed = "; else rm -f \(receipt)"
+                enter = "_bv=$(\(confirmedEnter)); [ -z \"$_bv\" ] || echo \"$_bv\" > \(receipt); echo \"$_bv\""
+            }
+            cmd = prelude(target) + menuFunction + confirmFunctions + laneFunction
+                + "if _bg; then if ! _block; then echo \(heldMarker); \(answered)elif _bm; then echo \(heldMarker); "
+                + "else _bpre=$(_bcap); \(open)if \(send); then _bsettle && \(pasteUnstick) && "
+                + "if _bg; then if _bm; then echo \(heldMarker); else \(enter); fi; fi\(failed); fi; fi; fi"
         }
         if let staged, isStagePath(staged) { cmd += "; rm -f \(quote(staged))" }
         return cmd
     }
+
+    /// Where the guest notes how the send `sendID` went: that its text is
+    /// in the box from just before the paste (`unconfirmedMarker` -- an
+    /// Enter is all it may still need), then what its Enter came to. nil
+    /// without a usable id.
+    nonisolated static func receiptPath(_ t: PaneTarget) -> String? {
+        guard let id = t.sendID, !id.isEmpty, id.utf8.count <= 80,
+              id.utf8.allSatisfy({ ($0 | 0x20 >= 0x61 && $0 | 0x20 <= 0x7A) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2D })
+        else { return nil }
+        return "/tmp/bromure-sent-\(id)"
+    }
+
+    /// `_block`: this pane's turn to be typed into, whoever types (a chat,
+    /// the board, a notice, another Mac): two pastes at once shared one box
+    /// and one Enter. False when it's still taken after 10 s. A lane left
+    /// by a command cut short is taken over after a minute.
+    nonisolated static var laneFunction: String {
+        "_block() { _bk=/tmp/bromure-lane-$(tmux display-message -p -t \"$_bt\" '#{pid}-#{window_id}' 2>/dev/null | tr -cd '0-9-'); _bi=0; "
+            + "while ! mkdir \"$_bk\" 2>/dev/null; do [ -d \"$_bk\" ] || return 0; "
+            + "[ -z \"$(find \"$_bk\" -maxdepth 0 -mmin +1 2>/dev/null)\" ] || rmdir \"$_bk\" 2>/dev/null; "
+            + "_bi=$((_bi+1)); [ $_bi -le 20 ] || return 1; sleep 0.5; done; trap 'rmdir \"$_bk\" 2>/dev/null' EXIT; }; "
+    }
+
+    /// How long the guest may take over a guarded type (s): its turn in the
+    /// pane's lane (10), a paste settling, twice for Hermes (14), and two
+    /// Enters watched (6).
+    nonisolated static let execTimeout = 45
 
     /// Hermes (prompt_toolkit) takes everything after a paste's start mark
     /// as pasted until it sees the end mark — Bromure's Enter too — and
@@ -2823,7 +2864,9 @@ enum PaneTypeGuard {
             if round > 0 || typed(in: current) { try? await Task.sleep(nanoseconds: pause) }
             guard let screen = await exec(boxProbeCommand(target)), !screen.isEmpty else { return current }
             guard boxHolds(screen) else {
-                return typed(in: current) ? current : droppedMarker
+                // A box this can't read says nothing of being empty.
+                if typed(in: current) || AgentInputBox.content(screen) == .unknown { return current }
+                return droppedMarker
             }
             if let text, !boxHoldsOwnText(screen, of: text) {
                 guard let paste = pasteStandIn(screen) else { return current }   // the user's text
@@ -2848,8 +2891,14 @@ enum PaneTypeGuard {
     /// is then confirmed by the input box (`confirmTaken`).
     nonisolated static func runType(target: PaneTarget, text: String,
                                     exec: (String) async -> String?) async -> String? {
-        guard let out = await typeOnce(target: target, text: text, exec: exec) else { return nil }
-        guard target.foreground == .agent else { return out }
+        guard target.foreground == .agent else { return await typeOnce(target: target, text: text, exec: exec) }
+        var target = target
+        if target.sendID == nil { target.sendID = UUID().uuidString }
+        // No answer says nothing of whether it was typed: asked once more,
+        // the guest's receipt tells (and types it if it never was).
+        var answer = await typeOnce(target: target, text: text, exec: exec)
+        if answer == nil { answer = await typeOnce(target: target, text: text, exec: exec) }
+        guard let out = answer else { return nil }
         return await confirmTaken(target: target, out: out, text: text, exec: exec)
     }
 
@@ -4374,7 +4423,7 @@ final class CodingTaskEngine {
                 store.mutate(taskID) { $0.lastError = Self.refusalReason(r, worker: task.workerName) }
             } else if !ok {
                 store.mutate(taskID) {
-                    $0.lastError = result == .draftInBox
+                    $0.lastError = result == .notTaken ? ChatQueueStore.notTakenText : result == .draftInBox
                         ? String(format: NSLocalizedString(
                             "There's unsent text in %@'s input box in the task's session, so the message wasn't typed — open the session, send or clear it, then try again.",
                             comment: "task send back"), task.workerName)
@@ -4621,7 +4670,7 @@ final class CodingTaskEngine {
                                              text: text, patience: 120) {
         case .typed: return nil
         case .refused(let r): return .refused(r)
-        case .menuOpen, .draftInBox: return .notTyped
+        case .menuOpen, .draftInBox, .notTaken: return .notTyped
         }
     }
 
@@ -5980,7 +6029,7 @@ extension CodingTaskEngine {
     @MainActor
     static func typeWhenFreeResult(_ delegate: any CodingTaskHost, profileID: UUID, target: PaneTarget, text: String,
                                    patience: TimeInterval = 600) async -> TypeResult {
-        await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: 20) },
+        await typeWhenFreeResult(exec: { cmd in try await delegate.guestExec(profileID: profileID, command: cmd, timeout: PaneTypeGuard.execTimeout) },
                                  type: { t, line in await delegate.typeOnMachine(profileID: profileID, target: t, text: line) },
                                  target: target, text: text, patience: patience,
                                  lane: PaneTypingLanes.key(profileID: profileID, target: target))
