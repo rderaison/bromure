@@ -44,6 +44,13 @@ When you edit a machine or the Preferences of another server — from the Mac ap
 
 A Mac server shows any folder Bromure can read there. The first time, macOS may ask for access on that Mac's own screen. A Linux server shows only the home folder of the user Bromure runs as, and what's inside it.
 
+### What a Linux server refuses to share
+
+- **Bromure's own folders**, which hold its keys and the machines' disks, and any folder that contains them. On most servers that includes the whole home folder: share a folder inside it instead.
+- **New folders outside the home folder.** A machine that already shares one keeps it.
+
+Saving the settings with such a folder fails, with a message that names it. A machine that already shares one of Bromure's own folders doesn't start until you remove that folder from its settings.
+
 A server running an older Bromure can't list its folders: type the folder's full path, or update it.
 
 > **Tip:** You don't have to share a folder to start a session on a project. The new-session screen can also start an agent in a fresh folder or one of your recent folders — see [Starting a Session](../06-new-session.mdx).
