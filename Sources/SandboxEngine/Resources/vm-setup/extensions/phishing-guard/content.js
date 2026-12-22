@@ -79,7 +79,7 @@
     "glitch.me", "replit.dev", "github.io", "gitlab.io",
   ];
 
-  var CRYPTO_ADDRESS_RE = /(?:^|[\s:])([13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{39,59}|0x[0-9a-fA-F]{40}|T[A-Za-z1-9]{33})(?:[\s,.]|$)/g;
+  var CRYPTO_ADDRESS_RE = /(?:^|[\s:])([13][a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{39,59}|0x[0-9a-fA-F]{40}|T[A-Za-z1-9]{33}|(?:nano|xrb)_[13][13-9a-km-uw-z]{59})(?:[\s,.]|$)/g;
 
   // -------------------------------------------------------------------------
   // Homoglyph / confusable character detection
@@ -674,7 +674,7 @@
       }
 
       // 2. Payment URIs — always analyzer-worthy.
-      if (/^(bitcoin|ethereum|monero|litecoin|lightning|bank|upi):/i.test(decoded)) {
+      if (/^(bitcoin|ethereum|monero|litecoin|nano|lightning|bank|upi):/i.test(decoded)) {
         return true;
       }
 
