@@ -984,6 +984,10 @@
       "reason": "ui"
     },
     {
+      "path": "Sources/AgentCoding/ModCharts.swift",
+      "reason": "ui"
+    },
+    {
       "path": "Sources/AgentCoding/MermaidFence.swift",
       "reason": "ui"
     },

@@ -1,3 +1,4 @@
+import { VegaChart } from './Diagrams';
 import {ModPanel} from './ModPanel';
 import {parseMod} from './mods';
 // TranscriptItemView and the cards it draws (ClaudeTranscriptView.swift),
@@ -292,9 +293,10 @@ export function ToolCallCard({ name, summary, detail }: { name: string; summary:
   );
 }
 
-/** DisplayCard (DisplayCards.swift): what the agent shows the user. The web
- *  client shows the request (title, caption, path); see NOT_PORTED.md. */
-function DisplayCard({ req }: { req: DisplayRequest }) {
+/** DisplayCard (DisplayCards.swift): what the agent shows the user. A chart
+ *  is drawn; for the rest the web client shows the request (title, caption,
+ *  path); see NOT_PORTED.md. */
+export function DisplayCard({ req }: { req: DisplayRequest }) {
   if (req.kind === 'easel') return (
     <div className="chat-card chat-display">
       <div className="chat-hstack" style={{ gap: 8 }}>
@@ -319,7 +321,7 @@ function DisplayCard({ req }: { req: DisplayRequest }) {
           {req.kind !== 'chart' && <span className="mono secondary" style={{ fontSize: 11 }}>{req.path}</span>}
         </div>
       </div>
-      {req.kind === 'chart' && <pre className="chat-codeblock selectable" style={{ maxHeight: 160 }}>{req.spec}</pre>}
+      {req.kind === 'chart' && <VegaChart spec={req.spec} fallback={<pre className="chat-codeblock selectable" style={{ maxHeight: 160 }}>{req.spec}</pre>} />}
       {caption && <div className="secondary" style={{ fontSize: 12 }}>{caption}</div>}
     </div>
   );

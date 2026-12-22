@@ -1191,7 +1191,7 @@ struct TranscriptItemView: View {
                 }
             }
         case .assistantText(let text):
-            assistantText(text)
+            TranscriptProse(text: text)
         case .question(let q):
             TranscriptQuestionCard(question: q)
         case .thinking(let text) where TranscriptRow.isNarration(text):
@@ -1261,46 +1261,6 @@ struct TranscriptItemView: View {
         .font(.system(size: 10, weight: .semibold))
         .tracking(1.2)
         .textCase(.uppercase)
-    }
-
-    /// Assistant prose, rendered as full markdown (Claude's answers are
-    /// markdown-heavy — headings, lists, fenced code) with the Claude reading
-    /// look. The old inline-only `AttributedString` couldn't render block
-    /// elements: lists showed their literal markers and code fences ran together.
-    @ViewBuilder
-    private func assistantText(_ text: String) -> some View {
-        #if os(iOS) || os(visionOS)
-        let bodySize: CGFloat = 17     // a reading surface on the phone
-        let serif = true
-        #else
-        let bodySize: CGFloat = 14     // a dense dev tool on the Mac
-        let serif = false
-        #endif
-        let segments = TranscriptTables.segments(text)
-        if segments.count == 1, case .markdown(let only) = segments[0] {
-            markdown(only, bodySize: bodySize, serif: serif)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            // Tables drawn by `TranscriptTableView` (see `TranscriptTable`).
-            VStack(alignment: .leading, spacing: bodySize * 0.85) {
-                ForEach(segments.indices, id: \.self) { k in
-                    switch segments[k] {
-                    case .markdown(let m): markdown(m, bodySize: bodySize, serif: serif)
-                    case .table(let t): TranscriptTableView(table: t, bodySize: bodySize)
-                    }
-                }
-            }
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private func markdown(_ text: String, bodySize: CGFloat, serif: Bool) -> some View {
-        Markdown(TranscriptMarkdownCache.content(text))
-            .markdownTheme(.claudeReader(bodySize: bodySize, serif: serif))
-            .markdownCodeSyntaxHighlighter(TranscriptCodeHighlighter(dark: colorScheme == .dark))
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Output shown up to `limit` characters; past that, a visible note of
@@ -2326,6 +2286,51 @@ private struct CollapsibleRow<Content: View>: View {
                     .padding(.leading, 18)
             }
         }
+    }
+}
+
+// MARK: - Prose
+
+/// An agent's prose, rendered as full markdown (Claude's answers are
+/// markdown-heavy — headings, lists, fenced code, tables, Mermaid diagrams)
+/// with the Claude reading look: in the chat, and in the inbox's letter.
+struct TranscriptProse: View {
+    let text: String
+    #if os(iOS) || os(visionOS)
+    var bodySize: CGFloat = 17     // a reading surface on the phone
+    var serif = true
+    #else
+    var bodySize: CGFloat = 14     // a dense dev tool on the Mac
+    var serif = false
+    #endif
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let segments = TranscriptTables.segments(text)
+        Group {
+            if segments.count == 1, case .markdown(let only) = segments[0] {
+                markdown(only)
+            } else {
+                // Tables drawn by `TranscriptTableView` (see `TranscriptTable`).
+                VStack(alignment: .leading, spacing: bodySize * 0.85) {
+                    ForEach(segments.indices, id: \.self) { k in
+                        switch segments[k] {
+                        case .markdown(let m): markdown(m)
+                        case .table(let t): TranscriptTableView(table: t, bodySize: bodySize)
+                        }
+                    }
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func markdown(_ text: String) -> some View {
+        Markdown(TranscriptMarkdownCache.content(text))
+            .markdownTheme(.claudeReader(bodySize: bodySize, serif: serif))
+            .markdownCodeSyntaxHighlighter(TranscriptCodeHighlighter(dark: colorScheme == .dark))
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

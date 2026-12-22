@@ -289,6 +289,22 @@ struct DecisionInboxTests {
         #expect(d.earlier.compactMap { if case .userText(let t) = $0.kind { return t }; return nil } == ["first", "second"])
     }
 
+    @Test("the letter carries the charts drawn in its own turn")
+    func charts() {
+        func chart(_ id: Int, _ title: String) -> TranscriptItem {
+            TranscriptItem(id: id, kind: .toolUse(name: "mcp__display__show_chart", summary: "",
+                detail: #"{"title":"\#(title)","spec":{"mark":"bar"}}"#), timestamp: nil)
+        }
+        let d = DecisionInboxModel.detail(from: [
+            TranscriptItem(id: 1, kind: .userText("first"), timestamp: nil), chart(2, "old"),
+            TranscriptItem(id: 3, kind: .userText("second"), timestamp: nil), chart(4, "new"),
+            TranscriptItem(id: 5, kind: .toolUse(name: "Bash", summary: "ls", detail: "{}"), timestamp: nil),
+            TranscriptItem(id: 6, kind: .assistantText("Here it is."), timestamp: nil),
+        ], signature: "x")
+        #expect(d.charts.map(\.title) == ["new"])
+        #expect(d.message == "Here it is.")
+    }
+
     @Test("question keys: single-select arrows+Enter; multi-select toggles then Right; Submit tab last")
     func keys() {
         let single = TranscriptQuestion(question: "a", header: "", multiSelect: false,
@@ -375,6 +391,9 @@ struct DecisionInboxTests {
     @Test("one line: markdown's marks and newlines go")
     func oneLine() {
         #expect(DecisionInboxModel.oneLine("I did it.\n\n- **Headline:** new\n# Next") == "I did it. Headline: new Next")
+        #expect(DecisionInboxModel.oneLine("Faster:\n\n| Path | ms |\n| :-- | --: |\n| `/a` | **9** |\n\n```mermaid\nA-->B\n```\nNext?")
+                == "Faster: Path · ms /a · 9 Next?")
+        #expect(DecisionInboxModel.oneLine("```\nmake test\n```") == "make test")
     }
 
     private static let proceed = { (cmd: String) in """

@@ -905,14 +905,14 @@ private struct DecisionReader: View {
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.acHairline, lineWidth: 1))
             }
         case .taskAsk:
-            MarkdownBlocks(text: model.host?.inboxTasks.first { $0.id == decision.taskID }?.pendingQuestion ?? decision.preview)
-                .textSelection(.enabled)
+            prose(model.host?.inboxTasks.first { $0.id == decision.taskID }?.pendingQuestion ?? decision.preview)
         default:
             if let m = detail?.message, !m.isEmpty {
-                MarkdownBlocks(text: m).textSelection(.enabled)
+                prose(m)
             } else if detail == nil {
                 Text(decision.preview).font(.system(size: 13.5)).foregroundStyle(.secondary)
             }
+            ForEach(Array((detail?.charts ?? []).enumerated()), id: \.offset) { DisplayCard(request: $1) }
             if let qs = detail?.questions, !qs.isEmpty {
                 questionsView(qs)
             } else if let p = detail?.prompt {
@@ -921,6 +921,15 @@ private struct DecisionReader: View {
                 failureView
             }
         }
+    }
+
+    /// The agent's words as the chat shows them: tables, code and diagrams too.
+    private func prose(_ text: String) -> some View {
+        #if os(iOS) || os(visionOS)
+        TranscriptProse(text: text, bodySize: 16, serif: false)
+        #else
+        TranscriptProse(text: text, bodySize: 13.5)
+        #endif
     }
 
     private var consent: DecisionConsent? {
@@ -940,7 +949,7 @@ private struct DecisionReader: View {
                             .tracking(0.6)
                             .foregroundStyle(.tertiary)
                     }
-                    Text(q.question)
+                    Text(TranscriptTable.inline(q.question))
                         .font(.system(size: 15, weight: .semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     if q.multiSelect {
@@ -1326,7 +1335,7 @@ private struct OptionRow: View {
                         }
                     }
                     if !detail.isEmpty {
-                        Text(detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(TranscriptTable.inline(detail)).font(.system(size: 12)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

@@ -1,3 +1,4 @@
+import { MermaidDiagram } from './Diagrams';
 import { safeHref } from '../../../ui/kit';
 // A small markdown renderer for assistant prose — the macOS app renders
 // replies with MarkdownUI's `.claudeReader` theme (ClaudeTranscriptView.swift).
@@ -250,6 +251,11 @@ function DocOnDoc({ size }: { size: number }) {
 }
 
 function CodeFence({ lang, text }: { lang: string; text: string }) {
+  return lang.trim().toLowerCase() === 'mermaid'
+    ? <MermaidDiagram source={text} fallback={<PlainFence lang={lang} text={text} />} /> : <PlainFence lang={lang} text={text} />;
+}
+
+function PlainFence({ lang, text }: { lang: string; text: string }) {
   const l = lang.trim().toLowerCase();
   const label = LANG_PLACEHOLDERS.includes(l) ? null : l;
   return (

@@ -52,6 +52,7 @@ enum DecisionInboxPreview {
         case "inbox-question": model.open("s:" + ids.question.uuidString)
         case "inbox-approval": model.open("s:" + ids.approval.uuidString)
         case "inbox-turn": model.open("s:" + ids.turn.uuidString)
+        case "inbox-rich": model.open("s:" + ids.rich.uuidString)
         case "inbox-consent": model.open("c:" + ids.consent.uuidString)
         default: break
         }
@@ -91,7 +92,7 @@ enum DecisionInboxPreview {
     }
     #endif
 
-    struct IDs { var question = UUID(), approval = UUID(), turn = UUID(), consent = UUID() }
+    struct IDs { var question = UUID(), approval = UUID(), turn = UUID(), consent = UUID(), rich = UUID() }
 
     static func fixture(empty: Bool) -> (InboxPreviewHost, IDs) {
         let h = InboxPreviewHost()
@@ -179,6 +180,36 @@ enum DecisionInboxPreview {
             """, ago: 600),
         ]
         h.replies[t.id] = "I rewrote the hero and pushed it to feat/hero-copy."
+
+        let r = session("Speed up the slow endpoints", .claude, api, .idle, ago: 700, unread: true)
+        ids.rich = r.id
+        h.transcripts[r.id] = [
+            user("Find out why the API is slow and fix the worst of it.", ago: 3200),
+            TranscriptItem(id: 0, kind: .toolUse(name: "mcp__display__show_chart", summary: "", detail: #"""
+            {"title":"p95 latency","spec":{"data":{"values":[{"e":"/orders","w":"Before","ms":840},{"e":"/orders","w":"After","ms":95},{"e":"/invoices","w":"Before","ms":610},{"e":"/invoices","w":"After","ms":120},{"e":"/search","w":"Before","ms":1200},{"e":"/search","w":"After","ms":1150}]},"mark":"bar","height":180,"encoding":{"x":{"field":"e","type":"nominal","title":null,"axis":{"labelAngle":0}},"xOffset":{"field":"w","sort":["Before","After"]},"y":{"field":"ms","type":"quantitative","title":"ms"},"color":{"field":"w","type":"nominal","sort":["Before","After"],"title":null}}}}
+            """#), timestamp: now.addingTimeInterval(-710)),
+            say("""
+            I profiled the three slow endpoints and shipped the index.
+
+            | Endpoint | Before | After |
+            | :-- | --: | --: |
+            | `/orders` | 840 ms | **95 ms** |
+            | `/invoices` | 610 ms | **120 ms** |
+            | `/search` | 1,200 ms | 1,150 ms |
+
+            `/search` barely moved, because it never reaches the index:
+
+            ```mermaid
+            flowchart LR
+              A[Request] --> B{Has filters?}
+              B -- yes --> C[(Index)]
+              B -- no --> D[Full scan]
+            ```
+
+            Want me to rewrite the unfiltered search next?
+            """, ago: 700),
+        ]
+        h.replies[r.id] = "I profiled the three slow endpoints and shipped the index."
 
         let f = session("Nightly e2e suite", .codex, web, .needsYou, ago: 1500)
         h.sessions[h.sessions.count - 1].providerError = "quota"

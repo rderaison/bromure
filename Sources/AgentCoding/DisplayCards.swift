@@ -809,14 +809,6 @@ enum VegaBundle {
 }
 
 enum VegaRenderer {
-    /// The card a page sits on (`acCard`), light then dark. iOS's web views
-    /// are clear, and need none.
-    #if os(macOS)
-    static let ground = "#ffffff #191d26"
-    #else
-    static let ground = ""
-    #endif
-
     /// The charts' own look, as a Mod's (ModStyle). A spec's `config` wins.
     static let theme = """
     const theme = dark => {
@@ -874,13 +866,11 @@ enum VegaRenderer {
         // Inside <script type="application/json">: only "</" can end it early.
         let safe = spec.replacingOccurrences(of: "</", with: "<\\/")
         let size = fill ? "html, body, #c { height: 100%; }" : ""
-        let grounds = ground.split(separator: " ")
-        let paint = grounds.isEmpty ? "transparent" : String(grounds[dark ? 1 : 0])
         return """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
-          html, body { margin: 0; padding: 0; background: \(paint); overflow: hidden;
+          html, body { margin: 0; padding: 0; background: transparent; overflow: hidden;
                        font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
           #c { width: 100%; } \(size)
           #vg-tooltip-element { font-family: -apple-system, sans-serif; }
@@ -972,7 +962,7 @@ struct VegaWebView: NSViewRepresentable {
         VegaWebCoordinator.configure(cfg, coordinator: context.coordinator)
         let wv = ChartWebView(frame: .zero, configuration: cfg)
         wv.passScroll = !fill
-        wv.underPageBackgroundColor = .clear   // the card shows through (public API)
+        wv.showWhatIsUnder()
         wv.navigationDelegate = context.coordinator
         context.coordinator.load(wv, spec: spec, dark: dark, fill: fill)
         return wv
@@ -1416,19 +1406,14 @@ private struct WidgetSurface: WidgetRepresentable {
             const root = document.getElementById('widgets');
             const notify = x => window.webkit.messageHandlers.panel.postMessage(x);
             const read = s => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(s), c => c.charCodeAt(0))));
-            // On a Mac a web view paints white under a clear page: it paints the card it's on.
-            const ground = root.dataset.ground;
-            window.updatePanel = (s, dark) => {
-              if (ground) document.body.style.background = ground.split(' ')[dark ? 1 : 0];
-              mountWidgets(root, read(s), dark, notify);
-            };
+            window.updatePanel = (s, dark) => mountWidgets(root, read(s), dark, notify);
             updatePanel(root.dataset.spec, root.dataset.dark === 'true');
             new ResizeObserver(() => notify(Math.ceil(root.getBoundingClientRect().height))).observe(root);
             """, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
         #if os(macOS)
         let web = ChartWebView(frame: .zero, configuration: config)
-        web.underPageBackgroundColor = .clear
+        web.showWhatIsUnder()
         #else
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false
@@ -1452,7 +1437,7 @@ private struct WidgetSurface: WidgetRepresentable {
         web.loadHTMLString("""
         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-        <body style="margin:0"><div id="widgets" data-spec="\(encoded)" data-dark="\(dark)" data-ground="\(VegaRenderer.ground)">Widget renderer unavailable</div></body>
+        <body style="margin:0"><div id="widgets" data-spec="\(encoded)" data-dark="\(dark)">Widget renderer unavailable</div></body>
         """, baseURL: nil)
     }
 

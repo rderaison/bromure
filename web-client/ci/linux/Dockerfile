@@ -43,7 +43,8 @@ COPY --from=tools --chown=node:node check-release-age.mjs /home/node/check-relea
 RUN node /home/node/check-release-age.mjs --min-hours 12 package-lock.json \
  && npm ci --no-audit --no-fund
 
-COPY --from=widgets --chown=node:node widget-kit.js widget-kit.d.ts /home/node/Sources/AgentCoding/Resources/vega/
+COPY --from=widgets --chown=node:node vega /home/node/Sources/AgentCoding/Resources/vega
+COPY --from=widgets --chown=node:node mermaid /home/node/Sources/AgentCoding/Resources/mermaid
 COPY --chown=node:node . .
 COPY --from=tunnel /out /home/node/tunnel-bin
 ENV ARCHES=x64,arm64 \

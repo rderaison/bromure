@@ -45,7 +45,7 @@ const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 
 export function inboxFixture(empty: boolean) {
   const h = new PreviewHost();
-  const ids = { question: '', approval: '', turn: '', consent: '' };
+  const ids = { question: '', approval: '', turn: '', consent: '', rich: '' };
   const api = id(), web = id(), infra = id();
   h.names.set(api, 'api'); h.names.set(web, 'web'); h.names.set(infra, 'infra');
   const now = Date.now();
@@ -121,6 +121,15 @@ export function inboxFixture(empty: boolean) {
   ]);
   h.replies.set(t.id, 'I rewrote the hero and pushed it to feat/hero-copy.');
 
+  const r = session('Speed up the slow endpoints', 'claude', api, 'idle', 700, true);
+  ids.rich = r.id;
+  h.transcripts.set(r.id, [
+    user('Find out why the API is slow and fix the worst of it.', 3200),
+    { id: 'chart', kind: { t: 'toolUse', name: 'mcp__display__show_chart', summary: '', detail: "{\"title\":\"p95 latency\",\"spec\":{\"data\":{\"values\":[{\"e\":\"/orders\",\"w\":\"Before\",\"ms\":840},{\"e\":\"/orders\",\"w\":\"After\",\"ms\":95},{\"e\":\"/invoices\",\"w\":\"Before\",\"ms\":610},{\"e\":\"/invoices\",\"w\":\"After\",\"ms\":120},{\"e\":\"/search\",\"w\":\"Before\",\"ms\":1200},{\"e\":\"/search\",\"w\":\"After\",\"ms\":1150}]},\"mark\":\"bar\",\"height\":180,\"encoding\":{\"x\":{\"field\":\"e\",\"type\":\"nominal\",\"title\":null,\"axis\":{\"labelAngle\":0}},\"xOffset\":{\"field\":\"w\",\"sort\":[\"Before\",\"After\"]},\"y\":{\"field\":\"ms\",\"type\":\"quantitative\",\"title\":\"ms\"},\"color\":{\"field\":\"w\",\"type\":\"nominal\",\"sort\":[\"Before\",\"After\"],\"title\":null}}}}" }, timestamp: now - 710_000 },
+    say("I profiled the three slow endpoints and shipped the index.\n\n| Endpoint | Before | After |\n| :-- | --: | --: |\n| `/orders` | 840 ms | **95 ms** |\n| `/invoices` | 610 ms | **120 ms** |\n| `/search` | 1,200 ms | 1,150 ms |\n\n`/search` barely moved, because it never reaches the index:\n\n```mermaid\nflowchart LR\n  A[Request] --> B{Has filters?}\n  B -- yes --> C[(Index)]\n  B -- no --> D[Full scan]\n```\n\nWant me to rewrite the unfiltered search next?", 700),
+  ]);
+  h.replies.set(r.id, 'I profiled the three slow endpoints and shipped the index.');
+
   const f = session('Nightly e2e suite', 'codex', web, 'needsYou', 1500);
   f.providerError = 'quota';
 
@@ -146,7 +155,7 @@ export function InboxShot({ which }: { which: string }) {
     const m = new DecisionInboxModel(h, memoryStore());
     m.refresh();
     const open = { 'inbox-question': 's:' + ids.question, 'inbox-approval': 's:' + ids.approval,
-      'inbox-turn': 's:' + ids.turn, 'inbox-consent': 'c:' + ids.consent }[which];
+      'inbox-turn': 's:' + ids.turn, 'inbox-rich': 's:' + ids.rich, 'inbox-consent': 'c:' + ids.consent }[which];
     void (async () => {
       for (const d of [...m.needsYou]) await m.load(d.id);
       if (open) m.open(open);

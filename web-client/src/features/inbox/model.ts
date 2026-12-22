@@ -6,6 +6,7 @@
 // (read on demand from the transcript and the screen), what the user put
 // away ("Done"), and the ranking. Keep it in step with the Swift.
 
+import { displayRequest, type DisplayRequest } from '../stage/chat/rows';
 import type { AgentSession } from '../../core/remote/types';
 import type { CodingTask } from '../boards/model';
 import type { TranscriptItem, TranscriptQuestion } from '../stage/transcript/types';
@@ -68,6 +69,8 @@ export interface DecisionDetail {
   earlier: TranscriptItem[];
   message?: string;
   messageAt?: number;
+  /** The charts it drew in that turn (`show_chart`), oldest first. */
+  charts: DisplayRequest[];
   questions: TranscriptQuestion[];
   askedAt?: number;
   answeredHost: boolean;
@@ -452,8 +455,21 @@ export class DecisionInboxModel {
   }
 
   static oneLine(s: string): string {
-    const flat = s.split(/\r\n|[\r\n\u0085\u000b\u000c\u2028\u2029]/).map(line => {
+    // A fence's insides (code, a diagram's source) aren't words, unless
+    // there's nothing else.
+    const outside: string[] = [], inside: string[] = [];
+    let fenced = false;
+    for (const line of s.split(/\r\n|[\r\n\u0085\u000b\u000c\u2028\u2029]/)) {
+      if (/^[ \t]*(```|~~~)/.test(line)) fenced = !fenced;
+      else if (line) (fenced ? inside : outside).push(line);
+    }
+    const flat = (outside.length ? outside : inside).map(line => {
       let l = line.trim();
+      // A table's row: its cells; the rule under its header: nothing.
+      if (l.startsWith('|')) {
+        const cells = l.split('|').map(c => c.trim()).filter(Boolean);
+        return cells.every(c => /^[-: ]+$/.test(c)) ? '' : cells.join(' · ');
+      }
       for (const mark of ['- ', '* ', '• ', '> ', '### ', '## ', '# ']) if (l.startsWith(mark)) { l = l.slice(mark.length); break; }
       return l;
     }).filter(Boolean).join(' ');
@@ -533,7 +549,7 @@ export class DecisionInboxModel {
 
   /** The last turns, the message that asks, and a question round still open at the end. */
   static detail(items: TranscriptItem[], signature: string, readAt = Date.now(), earlierTurns = 6): DecisionDetail {
-    const d: DecisionDetail = { earlier: [], questions: [], answeredHost: false, signature, readAt };
+    const d: DecisionDetail = { earlier: [], questions: [], charts: [], answeredHost: false, signature, readAt };
     let end = items.length;
     const round: TranscriptQuestion[] = [];
     while (end > 0) {
@@ -557,6 +573,10 @@ export class DecisionInboxModel {
       const k = turn[i].kind;
       if (k.t === 'assistantText') { d.message = k.text; d.messageAt = turn[i].timestamp; break; }
     }
+    d.charts = turn.flatMap(x => {
+      const shown = x.kind.t === 'toolUse' ? displayRequest(x.kind.name, x.kind.detail) : null;
+      return shown?.kind === 'chart' ? [shown] : [];
+    }).slice(-4);
     const before = lastUser >= 0 ? tail.slice(0, lastUser + 1) : [];
     const convo = before.filter(it => {
       const k = it.kind;

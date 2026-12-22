@@ -126,6 +126,8 @@ struct DecisionDetail: Equatable {
     /// The agent's message that asks (or that ended its turn), whole.
     var message: String?
     var messageAt: Date?
+    /// The charts it drew in that turn (`show_chart`), oldest first.
+    var charts: [DisplayRequest] = []
     /// The AskUserQuestion round waiting, in order.
     var questions: [TranscriptQuestion] = []
     /// When the round was asked (its first question's time), if known.
@@ -563,9 +565,22 @@ final class DecisionInboxModel {
     }
 
     static func oneLine(_ s: String) -> String {
-        let flat = s.split(whereSeparator: \.isNewline)
+        // A fence's insides (code, a diagram's source) aren't words, unless
+        // there's nothing else.
+        var fenced = false, outside: [Substring] = [], inside: [Substring] = []
+        for line in s.split(whereSeparator: \.isNewline) {
+            let l = line.drop { $0 == " " || $0 == "\t" }
+            if l.hasPrefix("```") || l.hasPrefix("~~~") { fenced.toggle(); continue }
+            if fenced { inside.append(line) } else { outside.append(line) }
+        }
+        let flat = (outside.isEmpty ? inside : outside)
             .map { line -> String in
                 var l = line.trimmingCharacters(in: .whitespaces)
+                // A table's row: its cells; the rule under its header: nothing.
+                if l.hasPrefix("|") {
+                    let cells = l.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                    return cells.allSatisfy { $0.allSatisfy { "-: ".contains($0) } } ? "" : cells.joined(separator: " · ")
+                }
                 // Markdown's line marks read as noise on one line.
                 for mark in ["- ", "* ", "• ", "> ", "### ", "## ", "# "] where l.hasPrefix(mark) {
                     l = String(l.dropFirst(mark.count)); break
@@ -677,6 +692,11 @@ final class DecisionInboxModel {
             d.message = text
             d.messageAt = m.timestamp
         }
+        d.charts = Array(turn.compactMap { item -> DisplayRequest? in
+            guard case .toolUse(let name, _, let detail) = item.kind,
+                  let shown = DisplayRequest.parse(name: name, detail: detail), case .chart = shown else { return nil }
+            return shown
+        }.suffix(4))
         // Before it: the conversation, user and agent turns only.
         let before = lastUser.map { tail[...$0] } ?? tail[tail.startIndex..<tail.startIndex]
         let convo = before.filter {

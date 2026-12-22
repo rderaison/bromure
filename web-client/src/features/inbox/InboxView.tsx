@@ -7,7 +7,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { SF } from '../../ui/icons';
 import { AgentAvatar } from '../sidebar/AgentAvatar';
-import { MarkdownBlocks } from './MarkdownBlocks';
+import '../stage/chat/chat.css';
+import { Markdown, renderInline } from '../stage/chat/Markdown';
+import { DisplayCard } from '../stage/chat/ItemViews';
 import { useMonoTrack } from '../../ui/monoTrack';
 import { toolDisplayName } from '../stage/sessionState';
 import { modKey } from '../../platform';
@@ -661,12 +663,13 @@ function LetterContent({ model, decision: d, snap, busy, picked, toggle, words }
   }
   if (d.kind === 'taskAsk') {
     const t = model.host?.tasks().find(x => x.id === d.taskID);
-    return <MarkdownBlocks text={t?.pendingQuestion ?? d.preview} />;
+    return <Markdown text={t?.pendingQuestion ?? d.preview} />;
   }
   return (
     <>
-      {detail?.message ? <MarkdownBlocks text={detail.message} />
+      {detail?.message ? <Markdown text={detail.message} />
         : !detail ? <div className="ib-preview-body">{d.preview}</div> : null}
+      {detail?.charts.map((c, i) => <DisplayCard key={i} req={c} />)}
       {detail && detail.questions.length > 0 ? <Questions qs={detail.questions} picked={picked} toggle={toggle} words={words} busy={busy} />
         : detail?.prompt ? <PromptView p={detail.prompt} busy={busy} onPick={i => { void model.pick(d.id, i); }} />
         : (d.kind === 'failure' || d.kind === 'signIn') ? (
@@ -691,7 +694,7 @@ function Questions({ qs, picked, toggle, words, busy }: {
       {qs.map((q, qi) => (
         <div key={qi} className="ib-question">
           {q.header && <div className="ib-qheader">{q.header.toUpperCase()}</div>}
-          <div className="ib-q">{q.question}</div>
+          <div className="ib-q">{renderInline(q.question)}</div>
           {q.multiSelect && <div className="ib-meta">Pick any that apply</div>}
           <div className="ib-options">
             {q.options.map((o, oi) => {

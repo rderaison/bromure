@@ -124,16 +124,13 @@
 .ib-letter { display: flex; flex-direction: column; gap: 14px; padding: 22px; border-radius: 18px;
   background: color-mix(in srgb, var(--control-bg) 65%, transparent);
   box-shadow: inset 0 0 0 1px var(--ac-hairline), 0 6px 14px rgba(0, 0, 0, 0.04); }
+/* The agent's words, as the chat draws them, a touch smaller. */
+.ib-letter { --chat-card-fill: rgba(142, 142, 147, .07); --chat-card-stroke: var(--ac-hairline); }
+.ib-letter .md { font-size: 13.5px; line-height: 19.4px; }
 .ib-letter-head { display: flex; align-items: center; gap: 10px; }
 .ib-letter-who { display: flex; flex-direction: column; gap: 1px; }
 .ib-letter-name { font-size: 13px; font-weight: 600; }
 .ib-letter-date { font-size: 11.5px; color: var(--label-tertiary); }
-/* MarkdownBlocks (CodingKanbanView.swift). */
-.ib-mdb { display: flex; flex-direction: column; line-height: 1.25; }
-.ib-mdb-bullets { display: flex; flex-direction: column; gap: 2px; }
-.ib-mdb-bullet { display: flex; gap: 6px; }
-.ib-mdb .md-code { font-family: var(--font-mono); letter-spacing: var(--ib-mono-track, 0); font-size: inherit; background: none; padding: 0; }
-.ib-mdb-code { margin: 0; padding: 6px; border-radius: 5px; background: rgb(var(--ib-fg) / 0.05); font-family: var(--font-mono); letter-spacing: var(--ib-mono-track, 0); white-space: pre-wrap; }
 .ib-consent, .ib-preview-body { font-size: 13.5px; line-height: 16px; white-space: pre-wrap; }
 .ib-preview-body { color: var(--label-secondary); }
 .ib-questions { display: flex; flex-direction: column; gap: 18px; padding-top: 4px; }

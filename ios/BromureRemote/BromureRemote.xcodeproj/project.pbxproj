@@ -59,6 +59,7 @@
 		F38E2E91AC4B5EE138219F87 /* ControlClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6C007D30FAFCF0D0BC92F95 /* ControlClient.swift */; };
 		8E457A83AB41E210BF09C3C6 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */; };
 		B878DE1A106F71E141BE1166 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDCC7578E83999395F752CAF /* ConversationView.swift */; };
+		E31EF24D923EE48420A57342 /* DashboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = B311E06198C3E8DD704BF617 /* DashboardLayout.swift */; };
 		FF91CCCDBDE37A7A99A3C876 /* DecisionInbox+Remote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182CEF10197809284718D392 /* DecisionInbox+Remote.swift */; };
 		2C493EC6F3C42C3787EC57CE /* DecisionInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A29BAB64E0E43665655B8EC /* DecisionInbox.swift */; };
 		A35D3F13C6E4F016F8AD4436 /* DecisionInboxPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7DA42899B47A5E9DC0DED4 /* DecisionInboxPreview.swift */; };
@@ -109,6 +110,7 @@
 		F15DC6AB7BAE7B7A310ACE60 /* Mitm__SubscriptionFakeMint.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76192940A3616F1EE0F4E56A /* Mitm__SubscriptionFakeMint.swift */; };
 		AD266798BBB080664E84AD70 /* Mitm__SupplyChainPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE2FBEDD33B118F9C4238D7 /* Mitm__SupplyChainPolicy.swift */; };
 		C46EAD94103A7DFA39B00F4A /* Mitm__TraceRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01E67908022893BC04C5048F /* Mitm__TraceRecord.swift */; };
+		8D1586E5CBAB440C7FBA6EA2 /* ModCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61146FE2881470851A1F3D98 /* ModCharts.swift */; };
 		9830CFB853F2FA4D5CE61573 /* P2P__ControlPlaneClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D779938B58750E7E3F93AB6 /* P2P__ControlPlaneClient.swift */; };
 		E19D161E660D842460884A1D /* P2P__DeviceChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD28A0CCEEF284164E0CB6C4 /* P2P__DeviceChannel.swift */; };
 		0E24C6E6070AC85F09B19E77 /* P2P__DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90679C57063443419D23E8D1 /* P2P__DeviceIdentity.swift */; };
@@ -256,6 +258,7 @@
 		A6C007D30FAFCF0D0BC92F95 /* ControlClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ControlClient.swift"; path = "Sources/BromureRemote/_shared/ControlClient.swift"; sourceTree = "<group>"; };
 		F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Conversation.swift"; path = "Sources/BromureRemote/_shared/Conversation.swift"; sourceTree = "<group>"; };
 		EDCC7578E83999395F752CAF /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConversationView.swift"; path = "Sources/BromureRemote/_shared/ConversationView.swift"; sourceTree = "<group>"; };
+		B311E06198C3E8DD704BF617 /* DashboardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DashboardLayout.swift"; path = "Sources/BromureRemote/_shared/DashboardLayout.swift"; sourceTree = "<group>"; };
 		182CEF10197809284718D392 /* DecisionInbox+Remote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInbox+Remote.swift"; path = "Sources/BromureRemote/_shared/DecisionInbox+Remote.swift"; sourceTree = "<group>"; };
 		9A29BAB64E0E43665655B8EC /* DecisionInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInbox.swift"; path = "Sources/BromureRemote/_shared/DecisionInbox.swift"; sourceTree = "<group>"; };
 		2B7DA42899B47A5E9DC0DED4 /* DecisionInboxPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInboxPreview.swift"; path = "Sources/BromureRemote/_shared/DecisionInboxPreview.swift"; sourceTree = "<group>"; };
@@ -306,6 +309,7 @@
 		76192940A3616F1EE0F4E56A /* Mitm__SubscriptionFakeMint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__SubscriptionFakeMint.swift"; path = "Sources/BromureRemote/_shared/Mitm__SubscriptionFakeMint.swift"; sourceTree = "<group>"; };
 		9BE2FBEDD33B118F9C4238D7 /* Mitm__SupplyChainPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__SupplyChainPolicy.swift"; path = "Sources/BromureRemote/_shared/Mitm__SupplyChainPolicy.swift"; sourceTree = "<group>"; };
 		01E67908022893BC04C5048F /* Mitm__TraceRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__TraceRecord.swift"; path = "Sources/BromureRemote/_shared/Mitm__TraceRecord.swift"; sourceTree = "<group>"; };
+		61146FE2881470851A1F3D98 /* ModCharts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModCharts.swift"; path = "Sources/BromureRemote/_shared/ModCharts.swift"; sourceTree = "<group>"; };
 		4D779938B58750E7E3F93AB6 /* P2P__ControlPlaneClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "P2P__ControlPlaneClient.swift"; path = "Sources/BromureRemote/_shared/P2P__ControlPlaneClient.swift"; sourceTree = "<group>"; };
 		FD28A0CCEEF284164E0CB6C4 /* P2P__DeviceChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "P2P__DeviceChannel.swift"; path = "Sources/BromureRemote/_shared/P2P__DeviceChannel.swift"; sourceTree = "<group>"; };
 		90679C57063443419D23E8D1 /* P2P__DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "P2P__DeviceIdentity.swift"; path = "Sources/BromureRemote/_shared/P2P__DeviceIdentity.swift"; sourceTree = "<group>"; };
@@ -477,6 +481,7 @@
 				A6C007D30FAFCF0D0BC92F95 /* ControlClient.swift */,
 				F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */,
 				EDCC7578E83999395F752CAF /* ConversationView.swift */,
+				B311E06198C3E8DD704BF617 /* DashboardLayout.swift */,
 				182CEF10197809284718D392 /* DecisionInbox+Remote.swift */,
 				9A29BAB64E0E43665655B8EC /* DecisionInbox.swift */,
 				2B7DA42899B47A5E9DC0DED4 /* DecisionInboxPreview.swift */,
@@ -527,6 +532,7 @@
 				76192940A3616F1EE0F4E56A /* Mitm__SubscriptionFakeMint.swift */,
 				9BE2FBEDD33B118F9C4238D7 /* Mitm__SupplyChainPolicy.swift */,
 				01E67908022893BC04C5048F /* Mitm__TraceRecord.swift */,
+				61146FE2881470851A1F3D98 /* ModCharts.swift */,
 				4D779938B58750E7E3F93AB6 /* P2P__ControlPlaneClient.swift */,
 				FD28A0CCEEF284164E0CB6C4 /* P2P__DeviceChannel.swift */,
 				90679C57063443419D23E8D1 /* P2P__DeviceIdentity.swift */,
@@ -752,6 +758,7 @@
 				F38E2E91AC4B5EE138219F87 /* ControlClient.swift in Sources */,
 				8E457A83AB41E210BF09C3C6 /* Conversation.swift in Sources */,
 				B878DE1A106F71E141BE1166 /* ConversationView.swift in Sources */,
+				E31EF24D923EE48420A57342 /* DashboardLayout.swift in Sources */,
 				FF91CCCDBDE37A7A99A3C876 /* DecisionInbox+Remote.swift in Sources */,
 				2C493EC6F3C42C3787EC57CE /* DecisionInbox.swift in Sources */,
 				A35D3F13C6E4F016F8AD4436 /* DecisionInboxPreview.swift in Sources */,
@@ -802,6 +809,7 @@
 				F15DC6AB7BAE7B7A310ACE60 /* Mitm__SubscriptionFakeMint.swift in Sources */,
 				AD266798BBB080664E84AD70 /* Mitm__SupplyChainPolicy.swift in Sources */,
 				C46EAD94103A7DFA39B00F4A /* Mitm__TraceRecord.swift in Sources */,
+				8D1586E5CBAB440C7FBA6EA2 /* ModCharts.swift in Sources */,
 				9830CFB853F2FA4D5CE61573 /* P2P__ControlPlaneClient.swift in Sources */,
 				E19D161E660D842460884A1D /* P2P__DeviceChannel.swift in Sources */,
 				0E24C6E6070AC85F09B19E77 /* P2P__DeviceIdentity.swift in Sources */,

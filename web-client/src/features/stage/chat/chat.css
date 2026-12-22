@@ -103,6 +103,11 @@
 .md-fence-head { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border-bottom: 1px solid color-mix(in srgb, var(--separator) 40%, transparent); }
 .md-fence-lang { font-family: var(--font-mono); font-size: 9.8px; font-weight: 500; line-height: 12px; color: var(--label-secondary); letter-spacing: var(--chat-mono-track, 0); }
 .md-fence-body { margin: 0; padding: 11.15px 12px; overflow-x: auto; font-family: var(--font-mono); font-size: 12.04px; line-height: 16.7px; letter-spacing: var(--chat-mono-track, 0); }
+/* Diagrams.tsx */
+.chat-vega { width: 100%; margin: 6px 0 2px; }
+.chat-vega svg { display: block; max-width: 100%; }
+#vg-tooltip-element { font-family: inherit; border-radius: 8px; }
+.chat-mermaid { display: block; max-width: 100%; height: auto; margin: 0.4em 0 0.85em; }
 .md-table-wrap { overflow-x: auto; margin: 0.5em 0 0.9em; }
 .md-table-wrap:first-child { margin-top: 0; }   /* a leading table: the Mac spaces segments, not a reply's top */
 .md-table { border-collapse: separate; border-spacing: 0; border: 1px solid rgba(128,128,128,.22); border-radius: 8px; overflow: hidden; font-size: 13.3px; }

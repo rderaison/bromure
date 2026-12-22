@@ -247,6 +247,9 @@ describe('Decisions inbox', () => {
 
   it("one line: markdown's marks and newlines go", () => {
     expect(DecisionInboxModel.oneLine('I did it.\n\n- **Headline:** new\n# Next')).toBe('I did it. Headline: new Next');
+    expect(DecisionInboxModel.oneLine('Faster:\n\n| Path | ms |\n| :-- | --: |\n| `/a` | **9** |\n\n```mermaid\nA-->B\n```\nNext?'))
+      .toBe('Faster: Path · ms /a · 9 Next?');
+    expect(DecisionInboxModel.oneLine('```\nmake test\n```')).toBe('make test');
   });
 
   it('another permission box with the same Yes/No is another dialog: nothing pressed', async () => {

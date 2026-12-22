@@ -55,7 +55,7 @@ enum MermaidRenderer {
         const host = document.getElementById('d');
         host.innerHTML = svg;
         const s = host.querySelector('svg');
-        if (s) { s.style.maxWidth = '100%'; s.style.height = 'auto'; s.removeAttribute('height'); }
+        if (s) { s.style.maxWidth = 'min(100%, ' + s.viewBox.baseVal.width + 'px)'; s.style.height = 'auto'; s.removeAttribute('height'); }
         const h = Math.ceil(host.getBoundingClientRect().height) + 4;
         window.webkit.messageHandlers.mermaidSize.postMessage(h);
       } catch (e) {
@@ -135,6 +135,16 @@ final class MermaidWebCoordinator: NSObject, WKScriptMessageHandler, WKNavigatio
 }
 
 #if canImport(AppKit)
+extension WKWebView {
+    /// The card shows through a clear page. On a Mac a web view paints white
+    /// under one, whatever `underPageBackgroundColor` says; the switch for it
+    /// has no public name, so it's only thrown where it exists.
+    func showWhatIsUnder() {
+        underPageBackgroundColor = .clear
+        if responds(to: Selector(("_setDrawsBackground:"))) { setValue(false, forKey: "drawsBackground") }
+    }
+}
+
 struct MermaidWebView: NSViewRepresentable {
     let source: String
     let dark: Bool
@@ -148,7 +158,7 @@ struct MermaidWebView: NSViewRepresentable {
         let cfg = WKWebViewConfiguration()
         MermaidWebCoordinator.configure(cfg, coordinator: context.coordinator)
         let wv = WKWebView(frame: .zero, configuration: cfg)
-        wv.underPageBackgroundColor = .clear   // let the card color show through (public API)
+        wv.showWhatIsUnder()
         wv.navigationDelegate = context.coordinator
         context.coordinator.load(wv, source: source, dark: dark)
         return wv

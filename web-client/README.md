@@ -88,7 +88,7 @@ under `/client/` (SPA fallback to index.html, `/client/assets/` immutable,
 `ci/web/security-headers.conf`). The edge routes `path_beg /client` here and
 owns `Referrer-Policy: no-referrer`. Locally:
 ```bash
-docker buildx build --load --build-context tools=../tools --build-context widgets=../Sources/AgentCoding/Resources/vega -t bwc -f ci/web/Dockerfile . && docker run --rm -p 8080:8080 bwc   # → http://localhost:8080/client/
+docker buildx build --load --build-context tools=../tools --build-context widgets=../Sources/AgentCoding/Resources -t bwc -f ci/web/Dockerfile . && docker run --rm -p 8080:8080 bwc   # → http://localhost:8080/client/
 ```
 
 ## Linux packaging
@@ -136,7 +136,7 @@ sudo apt update && sudo apt install bromure-client
 ```
 Locally, the same as Jenkins:
 ```bash
-docker buildx build --load --build-context tools=../tools --build-context widgets=../Sources/AgentCoding/Resources/vega -t bcl-builder -f ci/linux/Dockerfile . && docker run --name bcl bcl-builder
+docker buildx build --load --build-context tools=../tools --build-context widgets=../Sources/AgentCoding/Resources -t bcl-builder -f ci/linux/Dockerfile . && docker run --name bcl bcl-builder
 docker cp bcl:/home/node/artifacts ./ci-out && docker rm bcl
 sh ci/linux/smoke-host.sh ./ci-out ./ci-out/smoke      # the .deb for this machine's arch
 ```

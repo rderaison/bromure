@@ -218,14 +218,12 @@ could not be carried over, or that works differently, and why.
 - **New Branch…** is a reduced sheet: no git-state probe, no "Start from" base
   branch picker, no `.worktreeinclude` note. It starts the worktree session
   through the same route.
-- **Display MCP cards** (show_media / show_chart / send_file) show the
-  request (title, path, caption, chart spec) instead of the picture/chart:
-  reading guest files as images and a Vega renderer aren't ported. Claude
-  Code's `mcp__easel__chart` calls with inline data show a card with that
-  data; the Mac's EaselChart translator comes with the Vega renderer.
+- **Display MCP cards**: a chart (show_chart) is drawn; show_media and
+  send_file show the request (title, path, caption) instead of the picture
+  or file. Claude Code's `mcp__easel__chart` calls with inline data show a
+  card with that data; the Mac's EaselChart translator isn't ported.
 - **Markdown** is a small built-in renderer (no MarkdownUI): code fences get a
-  light keyword/string/comment highlighter instead of highlight.js themes;
-  ```mermaid fences render as code, not diagrams.
+  light keyword/string/comment highlighter instead of highlight.js themes.
 - **Reply chunking / render windowing** (2000-char row pieces, lazy-stack
   budgets) isn't needed in the DOM: replies render whole, a huge reply (>40k
   chars) or long message of yours collapses with Show all.
