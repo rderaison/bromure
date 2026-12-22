@@ -931,7 +931,10 @@ public actor Daemon {
     /// never into the daemon's own folders.
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, syncMode: String?, testLoginUser: String?) / case ("GET", let p) where HostFolders.isRoute(p): h=efd791cb4fc2827c @06479732a
     func hostFolders(_ requestPath: String) -> ControlResponse {
-        let r = HostFolders.answer(requestPath, home: Self.hostFoldersHome(), confined: true, excluding: hostFoldersExcluded())
+        // Bromure's own folders, and where their filesystem is mounted again (ShareRules.aliases).
+        let mounts = ShareRules.mounts() ?? []
+        let excluded = hostFoldersExcluded().flatMap { ShareRules.aliases(of: ShareRules.resolved($0) ?? $0, in: mounts) }
+        let r = HostFolders.answer(requestPath, home: Self.hostFoldersHome(), confined: true, excluding: excluded)
         return ControlResponse(r.status, JSONValue(foundation: r.body) ?? .object([:]))
     }
 
@@ -2586,6 +2589,8 @@ public actor Daemon {
                     FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': taken back, but \(error); its next boot is refused\n".utf8))
                 }
                 let qc = try machineConfig(rec, checked: false)
+                // Its shares as the rules see them now (ShareRules): said, not stopped.
+                if let warning = adoptedShareWarning(rec) { FileHandle.standardError.write(Data(warning.utf8)) }
                 // Its network is the socketpair end the fd store kept;
                 // without it (no systemd store) the VM has no network back.
                 let storeName = "net-" + rec.shortId

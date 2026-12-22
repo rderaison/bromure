@@ -13,8 +13,12 @@ import Foundation
 /// 3. A folder that holds one of Bromure's own: refused as 1 (the whole home
 ///    of a single-user server, ~/.local, /, /var/lib).
 ///
-/// Judged after realpath; a path that doesn't exist yet by its nearest
-/// existing parent. Read-only or not makes no difference.
+/// Judged where the folder really is: every link followed, one component at
+/// a time (a dangling one by its target), a part that doesn't exist yet
+/// taken as written; and Bromure's own folders also found where the same
+/// filesystem is mounted again (a bind mount: /opt/bromure/state is
+/// /var/lib/bromure-ac on a shared server). What can't be told is refused.
+/// Read-only or not makes no difference.
 enum ShareRules {
     /// A folder refused, said in one plain sentence.
     struct Refusal: Error, LocalizedError, CustomStringConvertible, Equatable {
@@ -26,26 +30,36 @@ enum ShareRules {
         var description: String { reason }
     }
 
-    /// `path` where it really is: realpath, or for a path that doesn't exist
-    /// (yet), its nearest existing parent's realpath with the rest put back
-    /// (no link can hide in what doesn't exist). nil for a path that isn't
-    /// a full one.
+    /// `path` with no link left in it: each component looked at in turn
+    /// (lstat), a link replaced by its target (a dangling one too) and
+    /// looked at again, ".." taken against what's resolved so far (which
+    /// holds no link), a component that doesn't exist kept as written. nil
+    /// for a path that isn't a full one, a loop of links, or a component
+    /// that can't be looked at (EACCES): what can't be told isn't judged.
     // @port-skip linux-only: ShareRules
     static func resolved(_ path: String) -> String? {
         guard path.hasPrefix("/"), !path.contains("\0") else { return nil }
-        var head = path, rest: [String] = []
-        while true {
-            if let r = realpath(head, nil) {
-                defer { free(r) }
-                let base = String(cString: r)
-                guard !rest.isEmpty else { return base }
-                return ((base as NSString).appendingPathComponent(rest.reversed().joined(separator: "/")) as NSString).standardizingPath
+        var todo = Array(path.split(separator: "/").map(String.init).reversed())
+        var parts: [String] = []
+        var hops = 0
+        while let c = todo.popLast() {
+            if c == "." { continue }
+            if c == ".." { if !parts.isEmpty { parts.removeLast() }; continue }
+            let here = "/" + (parts + [c]).joined(separator: "/")
+            var st = stat()
+            guard lstat(here, &st) == 0 else {
+                guard errno == ENOENT || errno == ENOTDIR else { return nil }
+                parts.append(c)
+                continue
             }
-            guard head != "/" else { return nil }
-            rest.append((head as NSString).lastPathComponent)
-            head = (head as NSString).deletingLastPathComponent
-            if head.isEmpty { head = "/" }
+            guard st.st_mode & S_IFMT == S_IFLNK else { parts.append(c); continue }
+            hops += 1
+            guard hops <= 40, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: here),
+                  !target.isEmpty, !target.contains("\0") else { return nil }
+            if target.hasPrefix("/") { parts = [] }
+            todo.append(contentsOf: target.split(separator: "/").map(String.init).reversed())
         }
+        return "/" + parts.joined(separator: "/")
     }
 
     /// `inner` is `outer` or under it (both resolved).
@@ -54,27 +68,115 @@ enum ShareRules {
         inner == outer || inner.hasPrefix(outer == "/" ? "/" : outer + "/")
     }
 
-    /// The verdict on one folder: the path to hand virtiofsd (as judged, so
-    /// a link swapped in afterwards isn't followed somewhere else), or why
-    /// not. `home` nil: none can be read (every new share is outside).
-    /// `alreadyShared`: what the workspace shares now (at start: all of it).
+    /// One line of /proc/self/mountinfo: which filesystem (major:minor),
+    /// the folder of it mounted (root), and where (point).
+    struct Mount: Equatable {
+        let device: String, root: String, point: String
+    }
+
+    /// The mounts as /proc/self/mountinfo lists them (its \ooo escapes
+    /// undone); nil when it can't be read.
     // @port-skip linux-only: ShareRules
-    static func judge(_ path: String, home: String?, excluded: [String], alreadyShared: [String]) -> Result<String, Refusal> {
+    static func mounts(_ text: String? = try? String(contentsOfFile: "/proc/self/mountinfo", encoding: .utf8)) -> [Mount]? {
+        guard let text, !text.isEmpty else { return nil }
+        func unescape(_ s: Substring) -> String {
+            var out = [UInt8](), b = Array(s.utf8), i = 0
+            while i < b.count {
+                if b[i] == 92, i + 3 < b.count, let v = UInt8(String(decoding: b[i + 1...i + 3], as: UTF8.self), radix: 8) {
+                    out.append(v); i += 4
+                } else { out.append(b[i]); i += 1 }
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+        let found = text.split(separator: "\n").compactMap { line -> Mount? in
+            let f = line.split(separator: " ")
+            guard f.count >= 5 else { return nil }
+            return Mount(device: String(f[2]), root: unescape(f[3]), point: unescape(f[4]))
+        }
+        return found.isEmpty ? nil : found
+    }
+
+    /// Every path `folder` (resolved) can also be reached by: where its
+    /// filesystem is mounted again with it in view, and where a part of it
+    /// is mounted on its own. `folder` itself first.
+    // @port-skip linux-only: ShareRules
+    static func aliases(of folder: String, in mounts: [Mount]) -> [String] {
+        // The mount it's under: the deepest mount point holding it (the
+        // last one listed wins: mounted over).
+        guard let m = mounts.enumerated().filter({ within($0.element.point, folder) })
+            .max(by: { ($0.element.point.count, $0.offset) < ($1.element.point.count, $1.offset) })?.element else { return [folder] }
+        func join(_ a: String, _ rest: Substring) -> String { a == "/" ? (rest.isEmpty ? "/" : String(rest)) : a + rest }
+        let inFS = join(m.root, folder.dropFirst(m.point == "/" ? 0 : m.point.count))
+        var out = [folder]
+        for o in mounts where o.device == m.device {
+            // Mounted with it in view: it is there too.
+            if within(o.root, inFS) {
+                let alias = join(o.point, inFS.dropFirst(o.root == "/" ? 0 : o.root.count))
+                if !out.contains(alias) { out.append(alias) }
+            // A part of it mounted on its own: that mount point is inside it.
+            } else if within(inFS, o.root), !out.contains(o.point) {
+                out.append(o.point)
+            }
+        }
+        return out
+    }
+
+    /// A folder's identity: the same directory reached by two paths (a bind
+    /// mount) has the same.
+    struct FileID: Hashable { let dev: UInt64, ino: UInt64 }
+
+    // @port-skip linux-only: ShareRules
+    static func fileID(_ path: String) -> FileID? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileID(dev: UInt64(st.st_dev), ino: UInt64(st.st_ino))
+    }
+
+    /// The verdict on one folder: the path to hand virtiofsd (link-free as
+    /// judged, so a link swapped in afterwards isn't followed somewhere
+    /// else), or why not. `home` nil: none can be opened (every new share
+    /// is outside). `alreadyShared`: what the workspace shares now (at
+    /// start: all of it). `mounts` nil: they can't be read, so nothing can
+    /// be shared.
+    // @port-skip linux-only: ShareRules
+    static func judge(_ path: String, home: String?, excluded: [String], alreadyShared: [String],
+                      mounts: [Mount]? = mounts(), id: (String) -> FileID? = fileID) -> Result<String, Refusal> {
         func no(_ why: String) -> Result<String, Refusal> { .failure(Refusal(folder: path, reason: why)) }
-        guard let at = resolved(path) else { return no("“\(path)” can't be shared: a shared folder needs its full path.") }
-        for own in excluded.compactMap(resolved) {
-            if within(own, at) {
-                return no("“\(path)” can't be shared: it is inside Bromure's own data (\(own)), which no workspace may see.")
+        guard path.hasPrefix("/") else { return no("“\(path)” can't be shared: a shared folder needs its full path.") }
+        guard let at = resolved(path) else {
+            return no("“\(path)” can't be shared: this server can't look at every folder on its way to tell where it leads.")
+        }
+        guard let mounts else {
+            return no("“\(path)” can't be shared: this server can't read where its folders are mounted, so it can't tell its own data apart.")
+        }
+        func inside(_ own: String) -> Result<String, Refusal> {
+            no("“\(path)” can't be shared: it is inside Bromure's own data (\(own)), which no workspace may see.")
+        }
+        let owns = excluded.compactMap(resolved)
+        for own in owns {
+            for alias in aliases(of: own, in: mounts) {
+                if within(alias, at) { return inside(own) }
+                if within(at, alias) {
+                    return no("“\(path)” can't be shared: it holds Bromure's own data (\(own)), which no workspace may see; share a folder inside it instead.")
+                }
             }
-            if within(at, own) {
-                return no("“\(path)” can't be shared: it holds Bromure's own data (\(own)), which no workspace may see; share a folder inside it instead.")
-            }
+        }
+        // The same folder by a path no mount line tells: it or a parent is
+        // one of Bromure's own, by identity.
+        var ids: [FileID: String] = [:]
+        for own in owns { if let i = id(own) { ids[i] = own } }
+        var p = at
+        while true {
+            if let i = id(p), let own = ids[i] { return inside(own) }
+            if p == "/" { break }
+            p = (p as NSString).deletingLastPathComponent
+            if p.isEmpty { p = "/" }
         }
         if let root = home.flatMap(resolved), within(root, at) { return .success(at) }
         let kept = alreadyShared.contains { $0 == path || Profile.folderKey($0) == Profile.folderKey(path) || resolved($0) == at }
         if kept { return .success(at) }
         guard let home else {
-            return no("“\(path)” can't be shared: only folders in your home folder can be added, and this server can't read yours.")
+            return no("“\(path)” can't be shared: only folders in your home folder can be added, and this server can't open yours.")
         }
         return no("“\(path)” can't be shared: only folders in your home folder (\(home)) can be added.")
     }
@@ -83,7 +185,8 @@ enum ShareRules {
     /// or the first refusal.
     // @port-skip linux-only: ShareRules
     static func check(_ paths: [String], home: String?, excluded: [String], alreadyShared: [String]) throws -> [String] {
-        try paths.map { try judge($0, home: home, excluded: excluded, alreadyShared: alreadyShared).get() }
+        let now = mounts()
+        return try paths.map { try judge($0, home: home, excluded: excluded, alreadyShared: alreadyShared, mounts: now).get() }
     }
 
     /// The save-side rule (ProfileStore.shareGuard): `profile`'s folders,
@@ -106,8 +209,7 @@ extension Daemon {
         let state = ShareRules.resolved(config.stateDir) ?? config.stateDir
         ProfileStore.shareGuard = { store, profile, already in
             guard let root = ShareRules.resolved(store.rootDir.path), ShareRules.within(state, root) else { return }
-            let home = Daemon.hostFoldersHome()
-            try ShareRules.checkSave(profile, alreadyShared: already, home: home.isEmpty ? nil : home,
+            try ShareRules.checkSave(profile, alreadyShared: already, home: Daemon.shareHome(),
                                      excluded: Daemon.hostFoldersExcluded(config))
         }
     }
@@ -128,8 +230,30 @@ extension Daemon {
                 return at
             }
         }
-        let home = Daemon.hostFoldersHome()
-        return try ShareRules.check(folders, home: home.isEmpty ? nil : home,
+        return try ShareRules.check(folders, home: Daemon.shareHome(),
                                     excluded: Daemon.hostFoldersExcluded(config), alreadyShared: folders)
+    }
+
+    /// The home folder new shares may come from: hostFoldersHome when this
+    /// daemon can open it; nil (none) when there's none, it's gone, or it
+    /// can't be opened (an --existing account's /home under ProtectHome).
+    // @port-skip linux-only: ShareRules
+    static func shareHome() -> String? {
+        let home = hostFoldersHome()
+        guard !home.isEmpty, let dir = opendir(home) else { return nil }
+        closedir(dir)
+        return home
+    }
+
+    /// A VM taken back running (a daemon restarted or upgraded) whose
+    /// shares these rules refuse: said by name. It keeps them, mounted,
+    /// until it's restarted, and its next start is refused; it isn't
+    /// stopped for it. nil when its shares are fine.
+    // @port-skip linux-only: ShareRules at adoption
+    func adoptedShareWarning(_ rec: VMRecord) -> String? {
+        do { _ = try judgedShareFolders(rec); return nil } catch {
+            return "bromure-ac daemon: '\(rec.name)': taken back running with a shared folder these rules refuse (\(error)); "
+                + "it keeps it until it's restarted, and won't start again with it\n"
+        }
     }
 }
