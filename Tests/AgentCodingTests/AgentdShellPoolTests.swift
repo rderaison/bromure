@@ -116,6 +116,55 @@ struct AgentdShellPoolTests {
         #expect(out["missing"] as? Int == 0)
     }
 
+    /// "The machine didn't answer" in the Files pane: four slow commands held
+    /// all four connections of a sandboxed workspace until they ended.
+    @Test("a running command's slot is replaced at once, up to a limit, and once only")
+    func slowCommandsLeaveThePoolFull() throws {
+        let out = try run("""
+            import struct
+            m._SANDBOX_READY.set()
+            m.sandbox_gate = lambda through_sentry_hold=False: (True, "")
+            m._version_mismatch = lambda req: False
+            gate = threading.Event()
+            class R: stdout = "ok"; stderr = ""; returncode = 0
+            def slow(*a, **k):
+                gate.wait(20)
+                return R
+            m._ws_run = slow
+            body = json.dumps({"cmd": "sleep 60"}).encode()
+            class Sock:
+                def __init__(self): self.buf = struct.pack(">I", len(body)) + body
+                def recv(self, n):
+                    b, self.buf = self.buf[:n], self.buf[n:]
+                    return b
+                def recv_into(self, view, n=0):
+                    n = n or len(view)
+                    b, self.buf = self.buf[:n], self.buf[n:]
+                    view[:len(b)] = b
+                    return len(b)
+                def sendall(self, b): pass
+                def close(self): pass
+            count = [0]
+            lock = threading.Lock()
+            def replenish():
+                with lock: count[0] += 1
+            n = m.COMMANDS_REPLACED_AT_ONCE + 3
+            ts = [threading.Thread(target=m._shell_handle_connection, args=(Sock(), replenish)) for _ in range(n)]
+            for t in ts: t.start()
+            wait_for(lambda: count[0] >= m.COMMANDS_REPLACED_AT_ONCE)
+            time.sleep(0.2)
+            out["running"], out["limit"], out["all"] = count[0], m.COMMANDS_REPLACED_AT_ONCE, n
+            gate.set()
+            for t in ts: t.join(10)
+            out["ended"] = count[0]
+            # The slots are given back: the next one is replaced at once again.
+            out["free"] = m._COMMANDS_RUNNING._value
+            """)
+        #expect(out["running"] as? Int == out["limit"] as? Int, "replaced while they run, no further than the limit")
+        #expect(out["ended"] as? Int == out["all"] as? Int, "each replaced once")
+        #expect(out["free"] as? Int == out["limit"] as? Int)
+    }
+
     /// Review finding on d8685b65: a terminal requested before the sandbox was
     /// ready replenished twice (before the sandbox wait, then on claim), and
     /// each replenish is one more slot: the pool grew past its size.

@@ -2245,9 +2245,20 @@ def _untar_confined(archive, dest):
             "skipped": skipped[:20], "skippedCount": len(skipped)}
 
 
+# Commands and file ops whose connection was replaced while they still run.
+# Replaced only once they ended, four slow ones (a git status in a big
+# repository) held the whole pool, and everything else the host asked of the
+# workspace timed out ("the shell agent didn't answer"). Past this many, the
+# next ones are replaced as they end, so a host that keeps asking can't pile
+# up processes without end.
+COMMANDS_REPLACED_AT_ONCE = 16
+_COMMANDS_RUNNING = threading.BoundedSemaphore(COMMANDS_REPLACED_AT_ONCE)
+
+
 def _shell_handle_connection(vsock_sock, replenish_fn):
     """Wait for a command from the host, execute it, return the result."""
     replenished = False
+    counted = False
     version_exit = False
     try:
         hdr = _recv_exact(vsock_sock, 4)
@@ -2313,6 +2324,10 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
                 # the host uses to find out why the workspace is slow. Refill
                 # first, then block.
                 replenished = True
+                replenish_fn()
+            elif (not req.get("interactive")
+                    and _COMMANDS_RUNNING.acquire(blocking=False)):
+                counted = replenished = True
                 replenish_fn()
             ready, why = sandbox_gate(through_sentry_hold=bool(req.get("interactive")))
             if not ready:
@@ -2452,6 +2467,8 @@ def _shell_handle_connection(vsock_sock, replenish_fn):
             vsock_sock.close()
         except OSError:
             pass
+        if counted:
+            _COMMANDS_RUNNING.release()
         if not replenished:
             replenish_fn()
         if version_exit:
