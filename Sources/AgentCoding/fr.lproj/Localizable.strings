@@ -1172,6 +1172,7 @@
 "Restart Now" = "Redémarrer maintenant";
 "New workspace — %@" = "Nouvel espace de travail — %@";
 "New SSH key generated" = "Nouvelle clé SSH générée";
+"Saved, with a read-only folder" = "Enregistré, avec un dossier en lecture seule";
 "Add this public key to your Git host:\n\n%@" = "Ajoutez cette clé publique à votre hôte Git :\n\n%@";
 "Couldn't create the workspace" = "Impossible de créer l’espace de travail";
 "Edit automation" = "Modifier l’automatisation";

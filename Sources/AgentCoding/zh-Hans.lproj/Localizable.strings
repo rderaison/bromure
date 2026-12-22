@@ -1172,6 +1172,7 @@
 "Restart Now" = "立即重启";
 "New workspace — %@" = "新工作区 — %@";
 "New SSH key generated" = "已生成新的 SSH 密钥";
+"Saved, with a read-only folder" = "已保存，其中有只读文件夹";
 "Add this public key to your Git host:\n\n%@" = "将此公钥添加到你的 Git 托管服务：\n\n%@";
 "Couldn't create the workspace" = "无法创建工作区";
 "Edit automation" = "编辑自动化";

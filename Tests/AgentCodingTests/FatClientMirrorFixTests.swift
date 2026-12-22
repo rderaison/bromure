@@ -12,6 +12,15 @@ struct FatClientMirrorFixTests {
 
     // MARK: Console presence
 
+    @Test("A read-only shared folder is said when the shared folders changed")
+    func folderNotice() {
+        let r: [String: Any] = ["ok": true, "notices": ["a", "b"]]
+        #expect(RemoteHostController.folderNotice(r, opened: nil, saved: ["/srv/p"]) == "a\n\nb")
+        #expect(RemoteHostController.folderNotice(r, opened: [], saved: ["/srv/p"]) != nil)
+        #expect(RemoteHostController.folderNotice(r, opened: ["/srv/p"], saved: ["/srv/p"]) == nil)
+        #expect(RemoteHostController.folderNotice(["ok": true], opened: [], saved: ["/srv/p"]) == nil)
+    }
+
     @Test("only mirror-window input is reported to the remote as console use")
     func mirrorInputIsWhatTheRemoteHears() {
         let p = ConsolePresence()

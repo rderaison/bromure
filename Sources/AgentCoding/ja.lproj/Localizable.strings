@@ -1172,6 +1172,7 @@
 "Restart Now" = "今すぐ再起動";
 "New workspace — %@" = "新規ワークスペース — %@";
 "New SSH key generated" = "新しい SSH 鍵を生成しました";
+"Saved, with a read-only folder" = "保存しました（読み取り専用のフォルダがあります）";
 "Add this public key to your Git host:\n\n%@" = "この公開鍵を Git ホストに追加してください：\n\n%@";
 "Couldn't create the workspace" = "ワークスペースを作成できませんでした";
 "Edit automation" = "自動化を編集";

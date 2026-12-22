@@ -283,11 +283,13 @@ extension Daemon {
     }
 
     /// What a save tells about the folders it accepted (`notices` beside
-    /// the saved workspace; also logged): those read-only here.
+    /// the saved workspace; also logged): those read-only here, but not
+    /// one the workspace shares read-only anyway.
     // @port-skip linux-only: ShareRules notice at save
     static func shareNotices(_ saved: [String: Any]) -> [String] {
         let folders = saved["folderPaths"] as? [String] ?? []
-        let notes = readOnlyHere(folders).map {
+        let marked = Set((saved["readOnlyFolderPaths"] as? [String] ?? []).map(Profile.folderKey))
+        let notes = readOnlyHere(folders.filter { !Profile.isReadOnly($0, keys: marked) }).map {
             "“\($0)” is read-only on this server: the workspace can read it but not write to it."
         }
         for n in notes { FileHandle.standardError.write(Data(("bromure-ac daemon: \(saved["name"] as? String ?? "?"): " + n + "\n").utf8)) }

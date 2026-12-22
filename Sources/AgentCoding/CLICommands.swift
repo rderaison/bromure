@@ -879,6 +879,7 @@ struct WorkspacesCreate: ParsableCommand {
         let sid = resp.json["shortId"] as? String ?? ""
         let nm = resp.json["name"] as? String ?? (body["name"] as? String ?? "?")
         print("Created workspace \(nm)\(sid.isEmpty ? "" : " (\(sid))").")
+        printNotices(resp.json)
         if let pub = resp.json["sshPublicKey"] as? String, !pub.isEmpty {
             print("\nSSH public key (add to your Git host):\n\(pub)")
         }
@@ -960,7 +961,14 @@ struct WorkspacesEdit: ParsableCommand {
             throw ExitCode(1)
         }
         print("Saved workspace \(resp.json["name"] as? String ?? workspace).")
+        printNotices(resp.json)
     }
+}
+
+/// What the server says about a save it accepted (a shared folder it can
+/// only read): on stderr, the output stays as scripts read it.
+private func printNotices(_ json: [String: Any]) {
+    for n in json["notices"] as? [String] ?? [] { FileHandle.standardError.write(Data("Note: \(n)\n".utf8)) }
 }
 
 struct WorkspacesReboot: ParsableCommand {

@@ -1173,6 +1173,7 @@
 "Restart Now" = "Restart Now";
 "New workspace — %@" = "New workspace — %@";
 "New SSH key generated" = "New SSH key generated";
+"Saved, with a read-only folder" = "Saved, with a read-only folder";
 "Add this public key to your Git host:\n\n%@" = "Add this public key to your Git host:\n\n%@";
 "Couldn't create the workspace" = "Couldn't create the workspace";
 "Edit automation" = "Edit automation";

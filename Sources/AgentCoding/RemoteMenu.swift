@@ -193,6 +193,9 @@ final class RemoteMenuApp {
                 if let pub = resp.json["sshPublicKey"] as? String, !pub.isEmpty {
                     tui.pager(title: "SSH public key", body: "Add this to your Git host:\n\n\(pub)")
                 }
+                if let n = resp.json["notices"] as? [String], !n.isEmpty {
+                    tui.pager(title: "Created \(name)", body: n.joined(separator: "\n\n"))
+                }
                 let sid = resp.json["shortId"] as? String ?? ""
                 if tui.confirm("Created \(name)\(sid.isEmpty ? "" : " (\(sid))"). Start it now?",
                                defaultYes: true),
@@ -414,7 +417,11 @@ final class RemoteMenuApp {
             tui.pager(title: "Save \(name)", body: "Couldn't reach the agent."); return false
         }
         if resp.status == 200, (resp.json["ok"] as? Bool) == true {
-            tui.toast("Saved \(name)")
+            if let n = resp.json["notices"] as? [String], !n.isEmpty {
+                tui.pager(title: "Saved \(name)", body: n.joined(separator: "\n\n"))
+            } else {
+                tui.toast("Saved \(name)")
+            }
             return true
         }
         tui.pager(title: "Save \(name)",
@@ -1351,7 +1358,7 @@ final class RemoteMenuApp {
                 let resp = try client.request(
                     "PUT", "/profiles/\(ControlClient.encodeSegment(id))", body: edited)
                 if resp.status == 200, (resp.json["ok"] as? Bool) == true {
-                    putResult = "Saved \(name)."
+                    putResult = (["Saved \(name)."] + (resp.json["notices"] as? [String] ?? [])).joined(separator: "\n\n")
                 } else {
                     putResult = (resp.json["error"] as? String) ?? "Save failed (HTTP \(resp.status))."
                 }

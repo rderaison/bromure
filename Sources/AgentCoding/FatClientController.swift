@@ -3216,6 +3216,14 @@ final class RemoteHostController {
             || old.awsCredentials != new.awsCredentials
     }
 
+    /// What the server says about the shared folders a save accepted ("… is
+    /// read-only on this server"), or nil. It says so at every save; the
+    /// person hears it when the folders changed (`opened` nil: a new one).
+    nonisolated static func folderNotice(_ resp: [String: Any], opened: [String]?, saved: [String]) -> String? {
+        guard saved != opened ?? [], let notices = resp["notices"] as? [String], !notices.isEmpty else { return nil }
+        return notices.joined(separator: "\n\n")
+    }
+
     /// Create a brand-new workspace on the remote from an editor document
     /// (`POST /profiles` → 201). Returns the response body (`id`, `shortId`,
     /// and `sshPublicKey` when the doc asked for a generated key).
@@ -4538,7 +4546,7 @@ final class RemoteHostWindow: NSWindow {
     /// A settings save still resolving, by workspace (its window may be
     /// closed already): a reopen waits for it, so the new editor reads what
     /// the save left in force and the old save can't touch the new window.
-    private var settingsSaves: [Profile.ID: Task<String?, Error>] = [:]
+    private var settingsSaves: [Profile.ID: Task<[String: Any], Error>] = [:]
     /// The Trace Inspector (MITM proxy logs) — the same `TraceInspectorView` the
     /// local window opens, backed by a `RemoteTraceStore` that fetches the
     /// remote's records + decrypted bodies over the tunnel. One per host window.
@@ -5614,13 +5622,13 @@ final class RemoteHostWindow: NSWindow {
         // One save at a time: a second document could land before the first.
         guard live?.isSaving != true, settingsSaves[id] == nil else { return }
         live?.beginSave()
-        let save = Task { @MainActor () throws -> String? in
+        let save = Task { @MainActor () throws -> [String: Any] in
             do {
                 await c.firewallCommitsSent()
                 let resp = try await c.saveProfileDoc(id, doc)
                 live?.keep()
                 session?.close()
-                return resp["sshPublicKey"] as? String
+                return resp
             } catch {
                 live?.saveFailed()
                 throw error
@@ -5630,14 +5638,16 @@ final class RemoteHostWindow: NSWindow {
         Task { @MainActor [weak self] in
             defer { if self?.settingsSaves[id] == save { self?.settingsSaves[id] = nil } }
             do {
-                let pub = try await save.value
-                if generateSSH, let pub, !pub.isEmpty {
+                let resp = try await save.value
+                if generateSSH, let pub = resp["sshPublicKey"] as? String, !pub.isEmpty {
                     let a = NSAlert()
                     a.messageText = NSLocalizedString("New SSH key generated", comment: "")
                     a.informativeText = String(format: NSLocalizedString(
                         "Add this public key to your Git host:\n\n%@", comment: ""), pub)
                     a.runModal()
                 }
+                Self.presentFolderNotice(RemoteHostController.folderNotice(
+                    resp, opened: original?.folderPaths, saved: edited.folderPaths))
                 // Some settings are baked into the VM at boot — a running
                 // workspace won't reflect them until it restarts. Offer that
                 // now, mirroring the local editor's restart prompt. Only when
@@ -5653,6 +5663,15 @@ final class RemoteHostWindow: NSWindow {
                     NSLocalizedString("Couldn't save the workspace", comment: ""), error)
             }
         }
+    }
+
+    /// A shared folder the server can only read, said once it's saved.
+    private static func presentFolderNotice(_ notice: String?) {
+        guard let notice else { return }
+        let a = NSAlert()
+        a.messageText = NSLocalizedString("Saved, with a read-only folder", comment: "after saving a workspace: the server can't write to a shared folder")
+        a.informativeText = notice
+        a.runModal()
     }
 
     private func promptRestartToApply(_ id: Profile.ID) {
@@ -5948,6 +5967,7 @@ final class RemoteHostWindow: NSWindow {
                         "Add this public key to your Git host:\n\n%@", comment: ""), pub)
                     a.runModal()
                 }
+                Self.presentFolderNotice(RemoteHostController.folderNotice(resp, opened: nil, saved: edited.folderPaths))
             } catch {
                 Self.presentRemoteError(
                     NSLocalizedString("Couldn't create the workspace", comment: ""), error)

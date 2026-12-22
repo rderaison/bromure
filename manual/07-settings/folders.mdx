@@ -42,14 +42,20 @@ Each row shows the folder's name and its full path, a **Read-only** switch, and 
 
 When you edit a machine or the Preferences of another server — from the Mac app, or from the iPhone, iPad and Vision Pro client — **Add folder…** shows that server's folders instead of your own, because the folder has to be on the computer that runs the machine. Double-click a folder to open it (tap it on iPhone and iPad), or type a path and press Return. **Add** shares the selected folder, or the open one if none is selected; its path is shown next to the button.
 
-A Mac server shows any folder Bromure can read there. The first time, macOS may ask for access on that Mac's own screen. A Linux server shows only the home folder of the user Bromure runs as, and what's inside it.
+A Mac server shows any folder Bromure can read there. The first time, macOS may ask for access on that Mac's own screen. A Linux server shows only the home folder of the user Bromure runs as, and what's inside it. On a server several people use, it shows the folders its administrator listed instead.
 
 ### What a Linux server refuses to share
 
 - **Bromure's own folders**, which hold its keys and the machines' disks, and any folder that contains them. On most servers that includes the whole home folder: share a folder inside it instead.
-- **New folders outside the home folder.** A machine that already shares one keeps it.
+- **New folders outside the home folder**, except in the folders the server's administrator listed. A machine that already shares one keeps it.
 
 Saving the settings with such a folder fails, with a message that names it. A machine that already shares one of Bromure's own folders doesn't start until you remove that folder from its settings.
+
+### On a Linux server several people use
+
+Your own home folder usually can't be shared there. The server's administrator can list folders everyone may share from, in `/etc/bromure-ac/share-roots`: pick one in the folder picker, or type its path.
+
+These folders are read-only unless the administrator made them writable: the machine can read the files but not change them. When that's the case, Bromure tells you once you've saved. Ask your administrator if you need to write there.
 
 A server running an older Bromure can't list its folders: type the folder's full path, or update it.
 

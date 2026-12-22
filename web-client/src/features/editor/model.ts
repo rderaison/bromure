@@ -184,6 +184,13 @@ export function wholeDocument(edited: Doc): Doc {
   return out;
 }
 
+/** RemoteHostController.folderNotice — what the server says about the shared
+ *  folders a save accepted, when they changed (`opened` undefined: a new one). */
+export function folderNotice(resp: Doc, opened: string[] | undefined, saved: string[] | undefined): string | null {
+  const notices = Array.isArray(resp.notices) ? resp.notices.filter((n: unknown) => typeof n === 'string') : [];
+  return notices.length && !deepEqual(opened ?? [], saved ?? []) ? notices.join('\n\n') : null;
+}
+
 /** RemoteHostController.restartRequiringChanges — fields baked in at boot. */
 export function restartRequiringChanges(old: Doc, now: Doc): boolean {
   return ['memoryGB', 'homeImageGB', 'networkMode', 'bridgedInterfaceID', 'folderPaths', 'tool', 'authMode',

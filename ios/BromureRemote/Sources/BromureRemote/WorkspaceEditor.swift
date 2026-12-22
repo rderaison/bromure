@@ -41,6 +41,9 @@ struct WorkspaceEditorSheet: View {
     @State private var generatedKey: String?
     /// Save touched a boot-baked field on a running workspace — offer restart.
     @State private var offerRestart: Profile.ID?
+    /// A shared folder the server can only read: with the restart offer when
+    /// there is one, else on its own, after the key.
+    @State private var folderNotice: String?
 
     struct LoadedEditor {
         var profile: Profile
@@ -95,13 +98,21 @@ struct WorkspaceEditorSheet: View {
         }
         .alert("Restart to apply these changes?", isPresented: Binding(
             get: { offerRestart != nil },
-            set: { if !$0 { offerRestart = nil; onClose() } })) {
+            set: { if !$0 { folderNotice = nil; offerRestart = nil; onClose() } })) {
             Button("Restart Now") {
                 if let id = offerRestart { controller.restartWorkspace(id) }
             }
             Button("Later", role: .cancel) {}
         } message: {
             Text("Some settings you changed (like networking, memory, or shared folders) are baked into the VM at boot, so the running workspace won't pick them up until it restarts.")
+                + Text(verbatim: folderNotice.map { "\n\n" + $0 } ?? "")
+        }
+        .alert("Saved, with a read-only folder", isPresented: Binding(
+            get: { folderNotice != nil && generatedKey == nil && offerRestart == nil },
+            set: { if !$0 { folderNotice = nil; onClose() } })) {
+            Button("OK") {}
+        } message: {
+            Text(verbatim: folderNotice ?? "")
         }
         .alert("Couldn't save the workspace", isPresented: Binding(
             get: { saveError != nil },
@@ -207,6 +218,8 @@ struct WorkspaceEditorSheet: View {
                 } else {
                     resp = try await controller.createProfileDoc(doc)
                 }
+                folderNotice = RemoteHostController.folderNotice(
+                    resp, opened: original?.folderPaths, saved: edited.folderPaths)
                 // Some settings only apply on a fresh boot — offer the restart
                 // now, exactly like the desktop editors.
                 if let id = editing, let original,
@@ -216,7 +229,7 @@ struct WorkspaceEditorSheet: View {
                 }
                 if generateSSH, let pub = resp["sshPublicKey"] as? String, !pub.isEmpty {
                     generatedKey = pub   // onClose runs when the alert dismisses
-                } else if offerRestart == nil {
+                } else if offerRestart == nil, folderNotice == nil {
                     onClose()
                 }
             } catch {
@@ -229,7 +242,7 @@ struct WorkspaceEditorSheet: View {
     /// dismissal — unless the restart offer is also queued, which then owns
     /// the dismissal.
     private func finishAfterKeyAlert() {
-        if offerRestart == nil { onClose() }
+        if offerRestart == nil, folderNotice == nil { onClose() }
     }
 }
 

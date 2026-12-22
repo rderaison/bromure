@@ -19,7 +19,7 @@ import { Lights } from '../../app/windows';
 import { isMod } from '../../platform';
 import { useRemote } from '../../app/store';
 import {
-  CATEGORIES, GROUPS, GROUP_ORDER, TEMPLATE_ID, category, deepEqual, restartRequiringChanges,
+  CATEGORIES, GROUPS, GROUP_ORDER, TEMPLATE_ID, category, deepEqual, folderNotice, restartRequiringChanges,
   searchCategories, settingsDocument, val, wholeDocument, type CategoryID, type Doc,
 } from './model';
 import { EditorCtx, type EditorCtxValue, type EditorMode, type StorageInfo } from './ctx';
@@ -258,6 +258,7 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
         if (r?.ok !== true) throw new Error(r?.error ?? 'create failed');
         host.refreshSoon();
         close();
+        folderAlert(folderNotice(r, undefined, doc.folderPaths));
         if (generateSSH && r.sshPublicKey) window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail: sshAlert(r.sshPublicKey) }));
       } else {
         const held = { ...doc };
@@ -273,6 +274,7 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
         const restart = restartRequiringChanges(loaded.opened, held) && (state === 'running' || state === 'booting');
         close();
         if (generateSSH && r.sshPublicKey) window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail: sshAlert(r.sshPublicKey) }));
+        folderAlert(folderNotice(r, loaded.opened.folderPaths, held.folderPaths));
         if (restart) window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail: restartAlert(host, target.workspaceID!, String(doc.name)) }));
       }
     } catch (e: any) {
@@ -405,6 +407,13 @@ export function AlertSheet({ spec, onDone }: { spec: AlertSpec; onDone: () => vo
 function sshAlert(pub: string): AlertSpec {
   return { title: 'New SSH key generated', message: `Add this public key to your Git host:\n\n${pub}`, selectable: true,
     buttons: [{ label: 'OK', prominent: true }] };
+}
+
+/** A shared folder the server can only read, said once it's saved. */
+function folderAlert(notice: string | null) {
+  if (!notice) return;
+  const detail: AlertSpec = { title: 'Saved, with a read-only folder', message: notice, buttons: [{ label: 'OK', prominent: true }] };
+  window.dispatchEvent(new CustomEvent('bromure:editor-alert', { detail }));
 }
 
 function restartAlert(host: RemoteHost, id: string, name: string): AlertSpec {
