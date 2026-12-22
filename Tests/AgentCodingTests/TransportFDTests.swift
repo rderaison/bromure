@@ -268,3 +268,14 @@ struct TransportFDTests {
         ch.close(); close(guest)
     }
 }
+
+@Suite("Router port mapping")
+struct PortMappingFateTests {
+    @Test("a mapping that arrives after serving stopped or moved is released, unless the same port is served again")
+    func fate() {
+        #expect(P2PBroker.mappingFate(cancelled: false, servingPort: 2222, port: 2222) == .keep)
+        #expect(P2PBroker.mappingFate(cancelled: true, servingPort: nil, port: 2222) == .release)
+        #expect(P2PBroker.mappingFate(cancelled: true, servingPort: 2200, port: 2222) == .release)
+        #expect(P2PBroker.mappingFate(cancelled: true, servingPort: 2222, port: 2222) == .leave)
+    }
+}
