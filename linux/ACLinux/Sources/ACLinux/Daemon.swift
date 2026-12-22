@@ -426,6 +426,8 @@ public actor Daemon {
     // @port ACAppDelegate.applicationDidFinishLaunching(_: Notification) h=138d76020eb95fdb @a6207770d
     public static func start(_ config: DaemonConfig) async throws -> Daemon {
         await SysopsSession.configure(multiUser: config.multiUser)
+        // What a workspace may share, on every save (ShareRules.swift).
+        installShareGuard(config)
         raiseFDLimit()
         // A state dir with no registry and no workspaces yet: a new user's
         // (one who upgrades with none, on purpose, gets no first workspace).
@@ -910,7 +912,12 @@ public actor Daemon {
     /// is: this daemon's state, data and runtime folders, its image and its
     /// secrets (a single-user daemon's are under the home folder).
     // @port-skip linux-only: HostFolders.answer's excluding, from DaemonConfig and the XDG data dir
-    func hostFoldersExcluded() -> [String] {
+    func hostFoldersExcluded() -> [String] { Self.hostFoldersExcluded(config) }
+
+    /// hostFoldersExcluded for `config` (the save-side ShareRules, set
+    /// before there's a daemon).
+    // @port-skip linux-only: see hostFoldersExcluded
+    static func hostFoldersExcluded(_ config: DaemonConfig) -> [String] {
         let env = ProcessInfo.processInfo.environment
         let data = env["XDG_DATA_HOME"].flatMap { $0.isEmpty ? nil : $0 }
             ?? (env["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()) + "/.local/share"
@@ -2524,9 +2531,12 @@ public actor Daemon {
                      .init(tag: "bromure-outbox", hostPath: dir + "/outbox")]
         // Host folders (a managed machine's, a workspace's shared folders):
         // the fstab's share-<N> slots.
-        let readOnly = readOnlyShares(rec)
-        for (i, folder) in shareFolders(rec).enumerated() {
-            qc.shares.append(.init(tag: "share-\(i + 1)", hostPath: folder, readOnly: readOnly.contains(folder)))
+        // A boot's: judged now (ShareRules), virtiofsd given the path as
+        // judged, not as written (a link swapped in since isn't followed).
+        let readOnly = readOnlyShares(rec), folders = shareFolders(rec)
+        let paths = checked ? try judgedShareFolders(rec) : folders
+        for (i, folder) in folders.enumerated() {
+            qc.shares.append(.init(tag: "share-\(i + 1)", hostPath: paths[i], readOnly: readOnly.contains(folder)))
         }
         qc.macAddress = rec.mac
         qc.extraDisks = [.init(path: dir + "/home.img")]

@@ -133,6 +133,9 @@ extension Daemon {
                 }
                 saved = s
             }
+        } catch let r as ShareRules.Refusal {
+            // -v of a folder this server won't share: said, nothing saved.
+            return .failure(VMRunRefusal(response: .error(403, r.reason, ["refusedFolder": .string(r.folder)])))
         } catch {
             FileHandle.standardError.write(Data("[vm run] couldn't save profile: \(error)\n".utf8))
             return .failure(VMRunRefusal(response: .error(500, "Failed to create VM: couldn't save its workspace: \(error)")))
@@ -283,13 +286,19 @@ extension Daemon {
             return nil
         }
         return "This shared server's daemon can't see \(path): its sandbox hides \(hidden) (and /home, /root, /run/user, /tmp, /var/tmp). "
-            + "It can share folders elsewhere on the server (e.g. /srv, /opt, /mnt, read-only), and writes only under \(stateDir)."
+            + "Remove it from the workspace's folders; a workspace on this server can add folders only from its home folder."
     }
 
     /// `rec`'s workspace folders the daemon can't see (a shared server's),
     /// as the launch's refusal; nil when there's none.
     // @port-skip linux-only: the multi-user unit's sandbox
     func hiddenSharedFolders(_ rec: VMRecord) -> SharedFolderHidden? {
+        // Bromure's own folders, or one holding them (ShareRules), first.
+        do { _ = try judgedShareFolders(rec) } catch let r as ShareRules.Refusal {
+            return SharedFolderHidden(folders: [r.folder], reason: r.reason)
+        } catch {
+            return SharedFolderHidden(folders: shareFolders(rec), reason: "\(error)")
+        }
         let hidden = shareFolders(rec).compactMap { f in
             Self.hiddenFolderRefusal(f, multiUser: config.multiUser, stateDir: config.stateDir).map { (f, $0) }
         }
