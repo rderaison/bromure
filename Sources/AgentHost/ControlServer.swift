@@ -55,16 +55,11 @@ final class ControlServer: @unchecked Sendable {
     }
 
     private func acceptLoop() {
-        while true {
-            let c = accept(listenFD, nil, nil)
-            if c < 0 {
-                if errno == EINTR { continue }
-                AgentHostLog.log("control: accept failed: \(String(cString: strerror(errno)))")
-                return
-            }
-            var one: Int32 = 1
-            setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.handle(fd: c) }
+        AcceptLoop.run(listenFD, failed: { AgentHostLog.log("control: accept failed: \($0)") }) { [weak self] c in
+            // A thread each, not the shared pool: a terminal or a machine
+            // link holds its own for as long as it lives, and past 64 of
+            // them no request was answered.
+            Thread.detachNewThread { self?.handle(fd: c) }
         }
     }
 
@@ -130,7 +125,9 @@ final class ControlServer: @unchecked Sendable {
         func reply(_ status: Int, _ body: [String: Any]) { respond(fd, status, body, gzip: req.gzip) }
         func replyResult(_ r: Result<[String: Any], HostError>) {
             switch r {
-            case .success(let b): reply(200, b)
+            case .success(let b):
+                // A send still under way: 202, like Bromure AC's own.
+                reply(b["delivery"] as? String == "pending" && b["ok"] as? Bool == false ? 202 : 200, b)
             case .failure(let e): reply(e.status, ["error": e.message])
             }
         }
@@ -185,7 +182,7 @@ final class ControlServer: @unchecked Sendable {
 
         case ("POST", "/agent-sessions/run"):
             // An automation's run: {tool, cwd, slug, name, message?, base?}.
-            guard let slug = req.body["slug"] as? String, Worktrees.isBranchSlug(slug) else {
+            guard let slug = req.body["slug"] as? String, WorktreeNames.isBranchSlug(slug) else {
                 reply(400, ["error": "a branch slug is required"]); return
             }
             let r = engine.startRun(cwd: (req.body["cwd"] as? String) ?? "~", slug: slug,
@@ -473,6 +470,7 @@ final class ControlServer: @unchecked Sendable {
     private static func statusText(_ s: Int) -> String {
         switch s {
         case 200: return "OK"
+        case 202: return "Accepted"
         case 400: return "Bad Request"
         case 404: return "Not Found"
         case 409: return "Conflict"

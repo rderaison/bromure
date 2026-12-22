@@ -76,10 +76,17 @@ func buildTable(index int, tty string, root int, members []*procInfo) []Proc {
 	if len(by) == 0 {
 		return nil
 	}
+	// A process whose parent ended may name one that took over its id since:
+	// a parent that started later isn't one. (Such pairs also made rings,
+	// which the walks below never left.)
+	parent := func(p *procInfo) (*procInfo, bool) {
+		a, ok := by[p.ppid]
+		return a, ok && a != p && !a.start.After(p.start)
+	}
 	kids := map[int][]*procInfo{}
 	var tops []*procInfo
 	for _, p := range by {
-		if _, ok := by[p.ppid]; ok && p.pid != root && p.ppid != p.pid {
+		if _, ok := parent(p); ok && p.pid != root {
 			kids[p.ppid] = append(kids[p.ppid], p)
 		} else {
 			tops = append(tops, p)
@@ -123,7 +130,7 @@ func buildTable(index int, tty string, root int, members []*procInfo) []Proc {
 				continue
 			}
 			top := true
-			for a, ok := by[p.ppid]; ok && a.pid != p.pid; a, ok = by[a.ppid] {
+			for a, ok := parent(p); ok; a, ok = parent(a) {
 				if !isShell(a.exe) {
 					top = false
 					break

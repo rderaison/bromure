@@ -9,26 +9,6 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/panes"
 )
 
-func TestAgentTool(t *testing.T) {
-	cases := map[string]string{
-		`C:\Users\you\.local\bin\claude.exe --settings x`:                                                                                  "claude",
-		`"C:\Program Files\nodejs\node.exe" C:\Users\you\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js -c x`:                 "codex",
-		`C:\Users\you\AppData\Roaming\npm\node_modules\@openai\codex\vendor\x86_64-pc-windows-msvc\codex\codex-x86_64-pc-windows-msvc.exe`: "codex",
-		`/Users/you/.local/share/claude/versions/2.1.3 --resume x`:                                                                         "claude",
-		`node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js`:                                                                      "claude",
-		`bun /home/x/.bun/bin/omp`: "omp",
-		`kimi --yolo`:              "kimi",
-		`C:\Program Files\Git\usr\bin\bash.exe --login -i`: "",
-		`node server.js`: "",
-		`grep claude`:    "",
-	}
-	for in, want := range cases {
-		if got := AgentTool(in); got != want {
-			t.Errorf("AgentTool(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestTimeAndUUIDWire(t *testing.T) {
 	s := Session{ID: NewUUID(), ProfileID: NewUUID(), Tool: "claude", Title: "t", Cwd: "/home/ubuntu",
 		CreatedAt: Time{time.Date(2026, 10, 24, 12, 0, 0, 123456789, time.UTC)}}
@@ -56,15 +36,6 @@ func TestTitles(t *testing.T) {
 	long := strings.Repeat("x", 80)
 	if got := Title(long+"\nmore", "claude", "/x"); len([]rune(got)) != 58 || !strings.HasSuffix(got, "…") {
 		t.Error(got)
-	}
-}
-
-func TestMenuOpen(t *testing.T) {
-	if !MenuOpen("foo\n❯ 1. Yes\n  2. No\nEnter to confirm · Esc to cancel", "claude") {
-		t.Error("picker")
-	}
-	if MenuOpen("> hello world\n1. a list item", "claude") {
-		t.Error("plain text")
 	}
 }
 

@@ -1,15 +1,13 @@
 package agents
 
 import (
-	"bufio"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/hostexec"
@@ -96,7 +94,7 @@ func lastLine(s string) string {
 // runInstaller runs one installer, its output streamed line by line (ANSI
 // stripped, \r as a line end: progress bars).
 func runInstaller(s Spec, onLine func(string)) bool {
-	var cmd *exec.Cmd
+	var argv []string
 	env := hostexec.AgentEnv()
 	env = hostexec.EnvSet(env, "PATH", searchPath())
 	env = hostexec.EnvSet(env, "NO_COLOR", "1")
@@ -107,56 +105,67 @@ func runInstaller(s Spec, onLine func(string)) bool {
 		// with nothing to answer: Codex asks before replacing an older
 		// install unless told it's non-interactive.
 		env = hostexec.EnvSet(env, "CODEX_NON_INTERACTIVE", "1")
-		cmd = exec.Command(powershell(), "-NoLogo", "-NoProfile", "-NonInteractive",
+		argv = []string{powershell(), "-NoLogo", "-NoProfile", "-NonInteractive",
 			"-ExecutionPolicy", "Bypass", "-Command",
-			"$ProgressPreference = 'SilentlyContinue'; "+s.Install)
+			"$ProgressPreference = 'SilentlyContinue'; " + s.Install}
 	} else {
-		cmd = exec.Command("/bin/bash", "-c", "set -o pipefail; "+s.Install)
+		argv = []string{"/bin/bash", "-c", "set -o pipefail; " + s.Install}
 		env = hostexec.EnvSet(env, "PATH", "/usr/bin:/bin:/usr/sbin:/sbin:"+hostexec.EnvGet(env, "PATH"))
 	}
-	cmd.Env = env
-	cmd.Dir = paths.Home()
-	hideWindow(cmd)
-	pr, pw := io.Pipe()
-	cmd.Stdout = pw
-	cmd.Stderr = pw
-	if err := cmd.Start(); err != nil {
-		onLine("Couldn't start the installer: " + err.Error())
-		return false
+	lines := &lineWriter{onLine: onLine}
+	r := hostexec.RunProc(hostexec.ProcSpec{Path: argv[0], Args: argv[1:], Env: env, Dir: paths.Home(),
+		Timeout: 15 * time.Minute, Output: lines})
+	lines.flush()
+	switch {
+	case r.TimedOut:
+		onLine("The installer didn't finish in 15 minutes.")
+	case r.Status == 127 && r.Stderr != "":
+		onLine("Couldn't start the installer: " + r.Stderr)
 	}
-	go func() {
-		sc := bufio.NewScanner(pr)
-		sc.Buffer(make([]byte, 64<<10), 1<<20)
-		sc.Split(scanLinesCR)
-		for sc.Scan() {
-			if l := strings.TrimSpace(ansi.ReplaceAllString(sc.Text(), "")); l != "" {
-				onLine(l)
-			}
-		}
-	}()
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var err error
-	select {
-	case err = <-done:
-	case <-time.After(15 * time.Minute):
-		_ = cmd.Process.Kill()
-		err = <-done
-	}
-	pw.Close()
-	return err == nil
+	return r.Status == 0 && !r.TimedOut
 }
 
-func scanLinesCR(data []byte, atEOF bool) (int, []byte, error) {
-	for i, b := range data {
-		if b == '\n' || b == '\r' {
-			return i + 1, data[:i], nil
+// lineWriter hands output on a line at a time.
+type lineWriter struct {
+	mu     sync.Mutex
+	buf    []byte
+	done   bool
+	onLine func(string)
+}
+
+// maxLine is where a line that never ends is cut.
+const maxLine = 64 << 10
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.done {
+		return len(p), nil // left running by an installer given up on
+	}
+	for _, b := range p {
+		if b == '\n' || b == '\r' || len(w.buf) >= maxLine {
+			w.emit()
+		}
+		if b != '\n' && b != '\r' {
+			w.buf = append(w.buf, b)
 		}
 	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
+	return len(p), nil
+}
+
+func (w *lineWriter) emit() {
+	if l := strings.TrimSpace(ansi.ReplaceAllString(string(w.buf), "")); l != "" {
+		w.onLine(l)
 	}
-	return 0, nil, nil
+	w.buf = w.buf[:0]
+}
+
+// flush hands on the last line, which needn't end in a newline.
+func (w *lineWriter) flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.emit()
+	w.done = true
 }
 
 // powershell is Windows PowerShell (always there), by full path.

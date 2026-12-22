@@ -130,10 +130,13 @@ func Install(ctx context.Context, r *Release) error {
 
 // Download fetches the installer to a temporary folder and checks its
 // SHA-256; its path.
-func Download(ctx context.Context, r *Release) (string, error) {
+func Download(ctx context.Context, r *Release) (path string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", r.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", r.URL, nil)
+	if err != nil {
+		return "", err
+	}
 	resp, err := Client.Do(req)
 	if err != nil {
 		return "", err
@@ -146,6 +149,11 @@ func Download(ctx context.Context, r *Release) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer func() {
+		if err != nil {
+			os.RemoveAll(dir)
+		}
+	}()
 	dst := filepath.Join(dir, "BromureSidecar-setup.exe")
 	f, err := os.Create(dst)
 	if err != nil {
@@ -153,12 +161,13 @@ func Download(ctx context.Context, r *Release) (string, error) {
 	}
 	h := sha256.New()
 	_, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, 512<<20))
-	f.Close()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return "", err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, r.SHA256) {
-		os.RemoveAll(dir)
 		return "", fmt.Errorf("download: SHA-256 mismatch (%s)", got)
 	}
 	return dst, nil

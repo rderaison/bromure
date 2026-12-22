@@ -11,7 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -24,6 +24,7 @@ import (
 
 	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
+	"github.com/rderaison/bromure/sidecar/internal/store"
 )
 
 // ClientKeyComment is the comment on the published client key line.
@@ -37,8 +38,14 @@ func ClientKey() (ed25519.PrivateKey, error) {
 	keyMu.Lock()
 	defer keyMu.Unlock()
 	p := paths.ClientKey()
-	if d, err := os.ReadFile(p); err == nil && len(d) == ed25519.SeedSize {
+	d, err := os.ReadFile(p)
+	if err == nil && len(d) == ed25519.SeedSize {
 		return ed25519.NewKeyFromSeed(d), nil
+	}
+	// The servers know this machine by it: one that is there but couldn't
+	// be read this time isn't replaced.
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
@@ -47,7 +54,7 @@ func ClientKey() (ed25519.PrivateKey, error) {
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
 	}
-	if err := writeFileAtomic(p, seed); err != nil {
+	if err := store.WriteFile(p, seed, 0o600); err != nil {
 		return nil, err
 	}
 	_ = paths.ProtectFile(p)
@@ -90,14 +97,6 @@ func Fingerprint(k ssh.PublicKey) string {
 
 // MARK: known_hosts
 
-// HostToken is a known_hosts host token: host (port 22) or [host]:port.
-func HostToken(address string, port int) string {
-	if port == 22 {
-		return address
-	}
-	return fmt.Sprintf("[%s]:%d", address, port)
-}
-
 // PeerToken is the pin alias of an account device reached over P2P (its
 // endpoint changes every session; its identity doesn't).
 func PeerToken(deviceID string) string { return "bromure-peer-" + deviceID }
@@ -111,10 +110,10 @@ func DefaultKnownHosts() KnownHosts { return KnownHosts{Path: paths.KnownHosts()
 
 var khMu sync.Mutex
 
-func (k KnownHosts) lines() []string {
+func (k KnownHosts) lines() ([]string, error) {
 	b, err := os.ReadFile(k.Path)
-	if err != nil {
-		return nil
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
 	var out []string
 	for _, l := range strings.FieldsFunc(string(b), func(r rune) bool { return r == '\n' || r == '\r' }) {
@@ -122,7 +121,7 @@ func (k KnownHosts) lines() []string {
 			out = append(out, l)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func firstToken(line string) string {
@@ -136,7 +135,8 @@ func firstToken(line string) string {
 func (k KnownHosts) PinnedLine(token string) string {
 	khMu.Lock()
 	defer khMu.Unlock()
-	for _, l := range k.lines() {
+	lines, _ := k.lines()
+	for _, l := range lines {
 		if firstToken(l) == token {
 			return l
 		}
@@ -158,15 +158,16 @@ func (k KnownHosts) Pinned(token string) ssh.PublicKey {
 	return pk
 }
 
-// HasPin reports whether token is pinned.
-func (k KnownHosts) HasPin(token string) bool { return k.PinnedLine(token) != "" }
-
 // Pin replaces any prior entry for token with key.
 func (k KnownHosts) Pin(token string, key ssh.PublicKey) error {
 	khMu.Lock()
 	defer khMu.Unlock()
+	lines, err := k.lines()
+	if err != nil {
+		return err
+	}
 	var kept []string
-	for _, l := range k.lines() {
+	for _, l := range lines {
 		if firstToken(l) != token {
 			kept = append(kept, l)
 		}
@@ -175,7 +176,7 @@ func (k KnownHosts) Pin(token string, key ssh.PublicKey) error {
 	if err := os.MkdirAll(filepath.Dir(k.Path), 0o700); err != nil {
 		return err
 	}
-	return writeFileAtomic(k.Path, []byte(strings.Join(kept, "\n")+"\n"))
+	return store.WriteFile(k.Path, []byte(strings.Join(kept, "\n")+"\n"), 0o600)
 }
 
 // MARK: connections
@@ -210,7 +211,7 @@ var (
 // Options for ClientWith.
 type Options struct {
 	User string
-	// Token is the known_hosts token (HostToken / PeerToken).
+	// Token is the known_hosts token (PeerToken).
 	Token string
 	// Strict: the host key MUST match an existing pin; otherwise
 	// accept-new (pin on first contact, refuse a changed key).
@@ -458,16 +459,4 @@ func firstLine(s string) string {
 		}
 	}
 	return s
-}
-
-func writeFileAtomic(p string, data []byte) error {
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }

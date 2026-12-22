@@ -83,6 +83,15 @@ func sessErr(err error) Response {
 	return Errorf(500, "%v", err)
 }
 
+// commandStatus is a verb's HTTP status: 202 for a send still under way
+// (as Bromure AC answers one).
+func commandStatus(out map[string]any) int {
+	if out["ok"] == false {
+		return 202
+	}
+	return 200
+}
+
 // Route dispatches one request.
 func (a *API) Route(req *Request) Response {
 	p, b := req.Path, req.Body
@@ -156,6 +165,32 @@ func (a *API) Route(req *Request) Response {
 			return sessErr(err)
 		}
 		return JSON(200, map[string]any{"ok": true, "id": id, "window": w})
+
+	case req.Method == "POST" && p == "/agent-sessions/run":
+		// An automation's run: {tool, cwd, slug, name, message?, base?}.
+		slug := str(b["slug"])
+		if !worktrees.IsBranchSlug(slug) {
+			return Errorf(400, "a branch slug is required")
+		}
+		tool, cwd, name := str(b["tool"]), str(b["cwd"]), str(b["name"])
+		if tool == "" {
+			tool = "claude"
+		}
+		if cwd == "" {
+			cwd = "~"
+		}
+		if name == "" {
+			name = slug
+		}
+		id, w, branch, err := e.StartRun(cwd, slug, name, tool, str(b["message"]), str(b["base"]))
+		if err != nil {
+			return sessErr(err)
+		}
+		out := map[string]any{"ok": true, "id": id, "window": w}
+		if branch != "" {
+			out["branch"] = branch
+		}
+		return JSON(200, out)
 
 	case req.Method == "POST" && p == "/agent-sessions/folders":
 		path, _ := b["path"].(string)
@@ -252,7 +287,7 @@ func (a *API) Route(req *Request) Response {
 		if err != nil {
 			return sessErr(err)
 		}
-		return JSON(200, out)
+		return JSON(commandStatus(out), out)
 
 	case req.Method == "POST" && strings.HasPrefix(p, "/sessions/") && strings.HasSuffix(p, "/tab"):
 		action, _ := b["action"].(string)
@@ -298,7 +333,7 @@ func (a *API) Route(req *Request) Response {
 		if !okText || !okTarget {
 			return JSON(400, map[string]any{"typeRoute": true, "error": "target and text required"})
 		}
-		out, confirmed := e.TypeRouteConfirmed(target, text)
+		out, confirmed := e.TypeRoute(target, text)
 		return JSON(200, map[string]any{"typeRoute": true, "output": out, "confirmed": confirmed})
 
 	case req.Method == "POST" && strings.HasPrefix(p, "/vms/") && strings.HasSuffix(p, "/transcript-chunk"):

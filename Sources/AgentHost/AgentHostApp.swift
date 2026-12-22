@@ -387,8 +387,17 @@ final class AgentHostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate(ignoringOtherApps: true)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         DispatchQueue.global().async {
-            if case .success(let s) = SessionEngine.shared.start(.init(tool: "claude", cwd: url.path)) {
-                DispatchQueue.main.async { Self.openTerminal(window: s.window) }
+            let started = SessionEngine.shared.start(.init(tool: "claude", cwd: url.path))
+            DispatchQueue.main.async {
+                switch started {
+                case .success(let s): Self.openTerminal(window: s.window)
+                case .failure(let e):
+                    let alert = NSAlert()
+                    alert.messageText = "Couldn't start Claude"
+                    alert.informativeText = e.message
+                    NSApp.activate(ignoringOtherApps: true)
+                    alert.runModal()
+                }
             }
         }
     }

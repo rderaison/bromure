@@ -68,7 +68,11 @@ func reloadRunning() {
 	if len(list) == 0 {
 		return
 	}
-	ks := loadKeySet()
+	ks, err := loadKeySet()
+	if err != nil {
+		logx.Printf("ssh: authorized_keys: %v", err)
+		return // who could sign in still can
+	}
 	for _, s := range list {
 		s.mu.Lock()
 		s.keys = ks
@@ -89,7 +93,11 @@ func Start(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Couldn't start the SSH server: couldn't bind 127.0.0.1:%d: %w", cfg.Port, err)
 	}
-	s := &Server{cfg: cfg, ln: ln, signer: signer, keys: loadKeySet(), conns: map[net.Conn]bool{}}
+	keys, err := loadKeySet()
+	if err != nil {
+		logx.Printf("ssh: authorized_keys: %v", err)
+	}
+	s := &Server{cfg: cfg, ln: ln, signer: signer, keys: keys, conns: map[net.Conn]bool{}}
 	runMu.Lock()
 	running[s] = true
 	runMu.Unlock()

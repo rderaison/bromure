@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -24,6 +26,27 @@ type ProcSpec struct {
 	Dir     string
 	Stdin   []byte
 	Timeout time.Duration
+	// Output gets both streams as they come, instead of Result.
+	Output io.Writer
+}
+
+// lockedBuffer: past a timeout a grandchild may still write while the
+// result is read.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 // RunProc runs a process to completion with a timeout, capturing both
@@ -38,9 +61,12 @@ func RunProc(s ProcSpec) Result {
 	cmd := exec.Command(s.Path, s.Args...)
 	cmd.Env = s.Env
 	cmd.Dir = s.Dir
-	var out, errb bytes.Buffer
+	var out, errb lockedBuffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
+	if s.Output != nil {
+		cmd.Stdout, cmd.Stderr = s.Output, s.Output
+	}
 	if s.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(s.Stdin)
 	}

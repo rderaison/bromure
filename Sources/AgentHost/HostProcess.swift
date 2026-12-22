@@ -9,71 +9,104 @@ enum HostProcess {
         var timedOut = false
     }
 
-    static func run(executable: String, args: [String], env: [String: String],
-                    cwd: String? = nil, stdin: Data? = nil, timeout: TimeInterval) -> Result {
+    /// How long the streams of a command that has ended may stay open: a
+    /// child it left behind holds them, for as long as it lives.
+    static let leftoverGrace: TimeInterval = 2
+
+    /// Runs on the calling thread: it waits, reads both streams and stops
+    /// the command at its time. (The shared pool's threads did that, 64 at
+    /// most: with a client's streams and slow commands on it, none was left
+    /// to read a new command's output or to stop it.)
+    /// `onOutput` gets both streams' data as it comes.
+    static func run(executable: String, args: [String], env: [String: String], cwd: String? = nil,
+                    stdin: Data? = nil, timeout: TimeInterval, onOutput: ((Data) -> Void)? = nil) -> Result {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = args
         p.environment = env
         if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
-        let out = Pipe(), err = Pipe()
-        p.standardOutput = out
-        p.standardError = err
+        let pipes = [Pipe(), Pipe()]
+        p.standardOutput = pipes[0]
+        p.standardError = pipes[1]
         let inPipe = stdin == nil ? nil : Pipe()
         p.standardInput = inPipe ?? FileHandle.nullDevice
-        // Every descriptor is closed here, by hand, before returning. Left to
-        // deallocation they outlive the call by the whole `timeout`: the
-        // scheduled killer below holds the Process (and so its pipes) until
-        // its deadline even once cancelled. At a few tmux calls a second that
-        // kept ~100 descriptors open at rest, a burst away from the 256
-        // limit — past it every dial to an attached server fails (EMFILE).
-        // (stdin's writing end belongs to its writer below once the child
-        // runs: closing it from two threads could close a reused number.)
-        func closeAll(stdinWriter: Bool) {
-            for pipe in [out, err] {
-                try? pipe.fileHandleForReading.close()
-                try? pipe.fileHandleForWriting.close()
-            }
-            try? inPipe?.fileHandleForReading.close()
-            if !stdinWriter { try? inPipe?.fileHandleForWriting.close() }
-        }
+        let ended = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in ended.signal() }
+        // Every descriptor is closed by hand before returning, not when the
+        // Process happens to go: a few tmux calls a second add up to the
+        // 256 limit, past which every dial fails (EMFILE). (stdin's writing
+        // end belongs to its writer below once the child runs: closing it
+        // from two threads could close a reused number.)
+        defer { for pipe in pipes { try? pipe.fileHandleForReading.close() } }
         do { try p.run() } catch {
-            closeAll(stdinWriter: false)
+            for pipe in pipes { try? pipe.fileHandleForWriting.close() }
+            try? inPipe?.fileHandleForReading.close()
+            try? inPipe?.fileHandleForWriting.close()
             return Result(status: 127, stdout: "", stderr: "\(executable): \(error.localizedDescription)")
         }
+        // Ours: open here, they would keep the streams from ever ending.
+        for pipe in pipes { try? pipe.fileHandleForWriting.close() }
+        try? inPipe?.fileHandleForReading.close()
         if let stdin, let inPipe {
-            DispatchQueue.global().async {
-                try? inPipe.fileHandleForWriting.write(contentsOf: stdin)
-                try? inPipe.fileHandleForWriting.close()
+            let h = inPipe.fileHandleForWriting
+            // The command may end without reading it all.
+            _ = fcntl(h.fileDescriptor, F_SETNOSIGPIPE, 1)
+            Thread.detachNewThread {
+                try? h.write(contentsOf: stdin)
+                try? h.close()
             }
         }
-        // Drain both pipes concurrently: a child that fills one while we
-        // block reading the other would deadlock.
-        var outData = Data(), errData = Data()
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        group.enter()
-        DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
 
-        var timedOut = false
-        let killer = DispatchWorkItem {
-            guard p.isRunning else { return }
-            timedOut = true
-            p.terminate()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
-                if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+        var data = [Data(), Data()]
+        var fds = pipes.map { pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0) }
+        var buf = [UInt8](repeating: 0, count: 65536)
+        var stopAt = Date().addingTimeInterval(max(1, timeout))
+        var signals = [SIGTERM, SIGKILL]
+        var timedOut = false, over = false
+        while true {
+            let reading = fds.contains { $0.fd >= 0 }
+            if over && !reading { break }
+            let now = Date()
+            if now >= stopAt {
+                if over { break }                 // a leftover child still holds the streams
+                timedOut = true
+                if signals.isEmpty { break }      // not even SIGKILL: stuck in the kernel
+                stop(p.processIdentifier, signals.removeFirst())
+                stopAt = now.addingTimeInterval(2)
+            }
+            guard reading else {
+                if ended.wait(timeout: .now() + max(0, stopAt.timeIntervalSinceNow)) == .success { over = true }
+                continue
+            }
+            for i in fds.indices { fds[i].revents = 0 }
+            let ready = poll(&fds, nfds_t(fds.count), 50)
+            if ready > 0 {
+                for i in fds.indices where fds[i].fd >= 0 && fds[i].revents != 0 {
+                    let n = read(fds[i].fd, &buf, buf.count)
+                    if n > 0 {
+                        data[i].append(contentsOf: buf[0..<n])
+                        onOutput?(Data(buf[0..<n]))
+                    } else if n == 0 || (errno != EINTR && errno != EAGAIN) {
+                        fds[i].fd = -1
+                    }
+                }
+            }
+            if !over, ended.wait(timeout: .now()) == .success {
+                over = true
+                stopAt = Date().addingTimeInterval(leftoverGrace)
             }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + max(1, timeout), execute: killer)
-        p.waitUntilExit()
-        killer.cancel()
-        group.wait()
-        closeAll(stdinWriter: true)
-        return Result(status: p.terminationStatus,
-                      stdout: String(decoding: outData, as: UTF8.self),
-                      stderr: String(decoding: errData, as: UTF8.self),
+        return Result(status: over ? p.terminationStatus : SIGKILL,
+                      stdout: String(decoding: data[0], as: UTF8.self),
+                      stderr: String(decoding: data[1], as: UTF8.self),
                       timedOut: timedOut)
+    }
+
+    /// The command and what it started, when they are a process group of
+    /// their own.
+    private static func stop(_ pid: pid_t, _ sig: Int32) {
+        guard pid > 0 else { return }
+        if getpgid(pid) == pid { kill(-pid, sig) } else { kill(pid, sig) }
     }
 
     /// Lift the open-file limit from launchd's 256 to the hard limit (capped):
@@ -89,157 +122,24 @@ enum HostProcess {
     }
 }
 
-/// The environment of everything the agent host runs for a client: the
-/// user's own login PATH (so `git`, `claude`, `node` resolve as in their
-/// terminal) behind our `bin/` of compatibility shims.
-enum HostEnvironment {
-    private static let lock = NSLock()
-    private static var loginPath = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
+/// Splits a stream's chunks into lines, at \n or \r (installers draw
+/// progress bars with carriage returns). Empty lines are dropped.
+struct LineSplitter {
+    private var pending = Data()
 
-    /// Ask the user's login shell for its PATH once (in the background — a
-    /// slow .zshrc must not hold up launch). Marker-delimited: rc files print.
-    static func captureLoginPath() {
-        DispatchQueue.global(qos: .utility).async {
-            let r = HostProcess.run(executable: Tmux.userShell,
-                                    args: ["-l", "-i", "-c", "printf '\\n@@PATH@@%s@@\\n' \"$PATH\""],
-                                    env: ["HOME": AgentHostPaths.userHome, "USER": NSUserName(),
-                                          "TERM": "dumb", "LANG": "en_US.UTF-8"],
-                                    timeout: 15)
-            guard let s = r.stdout.range(of: "@@PATH@@"),
-                  let e = r.stdout.range(of: "@@", range: s.upperBound..<r.stdout.endIndex) else {
-                AgentHostLog.log("env: couldn't read the login PATH (status \(r.status))")
-                return
-            }
-            let path = String(r.stdout[s.upperBound..<e.lowerBound])
-            guard !path.isEmpty else { return }
-            lock.lock(); loginPath = path; lock.unlock()
-            AgentHostLog.log("env: login PATH captured")
+    mutating func append(_ data: Data) -> [String] {
+        pending.append(data)
+        var lines: [String] = []
+        while let nl = pending.firstIndex(where: { $0 == 10 || $0 == 13 }) {
+            if nl > pending.startIndex { lines.append(String(decoding: pending[..<nl], as: UTF8.self)) }
+            pending = Data(pending[(nl + 1)...])
         }
+        return lines
     }
 
-    static func forCommands() -> [String: String] {
-        lock.lock(); let path = loginPath; lock.unlock()
-        return [
-            "HOME": AgentHostPaths.userHome,
-            "USER": NSUserName(),
-            "LOGNAME": NSUserName(),
-            "SHELL": Tmux.userShell,
-            "LANG": "en_US.UTF-8",
-            "TERM": "xterm-256color",
-            "PATH": AgentHostPaths.binDir.path + ":" + path,
-        ]
-    }
-
-    /// `bin/tmux` (our server, whatever tmux the user has) and `bin/ps`
-    /// (GNU's `etimes`, which the client's liveness probe asks for and BSD
-    /// ps lacks). Rewritten at every launch: the app may have moved.
-    static func writeShims() {
-        AgentHostPaths.linkStableExecutable()
-        let tmux = """
-        #!/bin/sh
-        # Bromure Sidecar: our tmux server, on its own socket.
-        exec \(shellQuote(Tmux.binary)) -L \(Tmux.socketName) -f \(shellQuote(AgentHostPaths.tmuxConf.path)) "$@"
-
-        """
-        // BSD ps prints etime as [[dd-]hh:]mm:ss; GNU's etimes is seconds.
-        let ps = #"""
-        #!/bin/bash
-        # Bromure Sidecar: GNU ps's `etimes` (elapsed seconds) on BSD ps.
-        # And a terminal's processes (`-t TTY -o a=,b=`) oldest first: the
-        # client takes the first non-shell foreground process as the tab's
-        # agent, which holds on Linux (pids ascend) but not here — Claude
-        # keeps a `caffeinate` child in the foreground, and a wrapped pid
-        # listed it first, so a young helper passed for the agent.
-        tty=0; spec=""; nx=0
-        for a in "$@"; do
-          if [ $nx = 1 ]; then spec="$a"; nx=0; continue; fi
-          case "$a" in -t) tty=1 ;; -o) nx=1 ;; esac
-        done
-        if [ $tty = 1 ] && [ -n "$spec" ] && [[ "$spec" != *etime* ]] && [[ "$spec" =~ ^([a-z]+=,)*[a-z]+=$ ]]; then
-          args=(); nx=0
-          for a in "$@"; do
-            if [ $nx = 1 ]; then args+=("etime=,$a"); nx=0; continue; fi
-            [ "$a" = "-o" ] && nx=1
-            args+=("$a")
-          done
-          /bin/ps "${args[@]}" | awk '{
-            f = $1; d = 0
-            if (index(f, "-")) { split(f, a, "-"); d = a[1]; f = a[2] }
-            n = split(f, t, ":"); s = 0
-            for (j = 1; j <= n; j++) s = s * 60 + t[j]
-            sub(/^[ \t]*[^ \t]+[ \t]+/, "")
-            printf "%d\t%s\n", d * 86400 + s, $0
-          }' | sort -s -t "$(printf '\t')" -k1,1nr | cut -f2-
-          exit ${PIPESTATUS[0]}
-        fi
-        case " $* " in *etimes*) ;; *) exec /bin/ps "$@" ;; esac
-        args=()
-        for a in "$@"; do args+=("${a//etimes/etime}"); done
-        /bin/ps "${args[@]}" | awk '{
-          out = ""
-          for (i = 1; i <= NF; i++) {
-            f = $i
-            if (f ~ /^([0-9]+-)?([0-9]+:)?[0-9]+:[0-9]+$/) {
-              d = 0
-              if (index(f, "-")) { split(f, a, "-"); d = a[1]; f = a[2] }
-              n = split(f, t, ":"); s = 0
-              for (j = 1; j <= n; j++) s = s * 60 + t[j]
-              f = d * 86400 + s
-            }
-            out = out (i > 1 ? " " : "") f
-          }
-          print out
-        }'
-
-        """#
-        // BSD find has no -printf (the file browser lists folders with
-        // `-printf '%y%f\0'`): such calls go to our own `__find` (a readdir
-        // walk, FindCommand). Nor can BSD's -newerXt parse GNU's "@<epoch>"
-        // (the client floors transcripts with `-newermt @N`): turned into a
-        // date BSD reads. An epoch in 1970's first day (`@0` = "no floor")
-        // goes in as 1970-01-02: as a LOCAL date west of Greenwich it was
-        // 1969, which BSD find rejects ("Can't parse date/time") — so every
-        // transcript lookup for a resumed agent printed nothing.
-        let find = #"""
-        #!/bin/bash
-        # Bromure Sidecar: GNU find's -printf and `-newermt @<epoch>` on macOS.
-        for a in "$@"; do
-          [ "$a" = "-printf" ] && exec \#(shellQuote(AgentHostPaths.stableExecutable)) __find "$@"
-        done
-        args=(); conv=0
-        for a in "$@"; do
-          if [ $conv = 1 ] && [[ "$a" == @* ]]; then
-            e="${a#@}"
-            [[ "$e" =~ ^[0-9]+$ ]] && [ "$e" -lt 86400 ] && e=86400
-            a=$(/bin/date -r "$e" '+%Y-%m-%d %H:%M:%S')
-          fi
-          conv=0
-          case "$a" in -newer[amcB]t) conv=1 ;; esac
-          args+=("$a")
-        done
-        exec /usr/bin/find "${args[@]}"
-
-        """#
-        // GNU stat's -c FORMAT (the review window asks for %s, the size).
-        let stat = #"""
-        #!/bin/bash
-        # Bromure Sidecar: GNU stat's `-c FORMAT` on BSD stat.
-        args=(); fmt=0
-        for a in "$@"; do
-          if [ $fmt = 1 ]; then args+=("-f" "${a//%s/%z}"); fmt=0; continue; fi
-          case "$a" in
-            -c) fmt=1 ;;
-            -c*) f="${a#-c}"; args+=("-f" "${f//%s/%z}") ;;
-            *) args+=("$a") ;;
-          esac
-        done
-        exec /usr/bin/stat "${args[@]}"
-
-        """#
-        for (name, body) in [("tmux", tmux), ("ps", ps), ("find", find), ("stat", stat)] {
-            let url = AgentHostPaths.binDir.appendingPathComponent(name)
-            try? body.write(to: url, atomically: true, encoding: .utf8)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        }
+    /// The last line, when nothing ended it.
+    mutating func finish() -> String? {
+        defer { pending = Data() }
+        return pending.isEmpty ? nil : String(decoding: pending, as: UTF8.self)
     }
 }

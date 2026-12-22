@@ -72,7 +72,8 @@ func runShim(o shimOptions) int {
 	if o.now == nil {
 		o.now = time.Now
 	}
-	connectHub := func() net.Conn {
+	// nil when the agent has gone meanwhile: nobody is left to serve.
+	connectHub := func(open func() bool) net.Conn {
 		delay := 200 * time.Millisecond
 		for {
 			c, err := net.Dial("unix", o.socket)
@@ -81,6 +82,9 @@ func runShim(o shimOptions) int {
 					return c
 				}
 				_ = c.Close()
+			}
+			if !open() {
+				return nil
 			}
 			time.Sleep(delay)
 			delay *= 2
@@ -151,7 +155,10 @@ func runShim(o shimOptions) int {
 	buf := make([]byte, 64<<10)
 	var carry []shimCall // held by a local stream: to send again
 	for {
-		c := connectHub()
+		c := connectHub(stream.isInputOpen)
+		if c == nil {
+			return 0
+		}
 		gen := stream.open(c)
 		if len(carry) > 0 {
 			logx.Printf("delegation: %d held call(s) go to the relay", len(carry))

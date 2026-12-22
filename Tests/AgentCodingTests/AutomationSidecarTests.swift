@@ -104,7 +104,7 @@ struct AutomationSidecarTests {
         let perSession = try #require(server.range(of: "case (\"POST\", let p) where p.hasPrefix(\"/agent-sessions/\"):"))
         #expect(run.lowerBound < perSession.lowerBound)
         // The Mac's own approval setting applies: the run adds no flags.
-        let sessions = try Self.src("Sources/AgentHost/Sessions.swift")
+        let sessions = try Self.src("Sources/AgentHost/SessionBranchCommands.swift")
         let startRun = try #require(sessions.range(of: "func startRun("))
         let body = sessions[startRun.lowerBound...].prefix(1500)
         #expect(!body.contains("extraArgs"))
@@ -373,7 +373,7 @@ struct AutomationSidecarTests {
         let routes = try Self.src("sidecar/internal/control/routes.go")
         #expect(routes.contains("e.TranscriptExact(id)"))
         #expect(routes.contains("\"exact\": true"))
-        let go = try Self.src("sidecar/internal/sessions/commands.go")
+        let go = try Self.src("sidecar/internal/sessions/transcript.go")
         let pick = try #require(go.range(of: "func PickTranscript("))
         let body = go[pick.lowerBound...].prefix(900)
         let stop = try #require(body.range(of: "if exact {\n\t\treturn \"\"\n\t}"))

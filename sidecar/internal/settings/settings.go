@@ -8,13 +8,18 @@
 package settings
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
+	"github.com/rderaison/bromure/sidecar/internal/store"
 )
 
 // Well-known keys.
@@ -34,27 +39,48 @@ var (
 	mu     sync.Mutex
 	values map[string]json.RawMessage
 	mtime  time.Time
+	file   *store.File
 )
 
-func loadLocked() {
+// loadLocked brings values up to date with the file; on an error they stay
+// what they were.
+func loadLocked() error {
 	p := paths.SettingsFile()
-	st, err := os.Stat(p)
-	if err != nil {
-		if values == nil {
-			values = map[string]json.RawMessage{}
-		}
-		return
+	if values == nil {
+		values = map[string]json.RawMessage{}
+		mtime = time.Time{}
 	}
-	if values != nil && st.ModTime().Equal(mtime) {
-		return
+	if file == nil || file.Path != p {
+		file = &store.File{Path: p}
+	}
+	st, err := os.Stat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.ModTime().Equal(mtime) {
+		return nil
 	}
 	data, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	mtime = st.ModTime()
 	m := map[string]json.RawMessage{}
-	if err == nil {
-		_ = json.Unmarshal(data, &m)
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &m); err != nil {
+			logx.Printf("settings: %s: %v", p, err)
+			file.Damaged()
+			return nil
+		}
+	}
+	if m == nil { // "null"
+		m = map[string]json.RawMessage{}
 	}
 	values = m
-	mtime = st.ModTime()
+	return nil
 }
 
 func saveLocked() error {
@@ -62,15 +88,10 @@ func saveLocked() error {
 	if err != nil {
 		return err
 	}
-	p := paths.SettingsFile()
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	if err := file.Write(data); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, p); err != nil {
-		return err
-	}
-	if st, err := os.Stat(p); err == nil {
+	if st, err := os.Stat(file.Path); err == nil {
 		mtime = st.ModTime()
 	}
 	return nil
@@ -80,7 +101,7 @@ func saveLocked() error {
 func Get(key string, out any) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	loadLocked()
+	_ = loadLocked()
 	raw, ok := values[key]
 	if !ok {
 		return false
@@ -92,7 +113,10 @@ func Get(key string, out any) bool {
 func Set(key string, v any) error {
 	mu.Lock()
 	defer mu.Unlock()
-	loadLocked()
+	// Unread, the file would be replaced by this one setting.
+	if err := loadLocked(); err != nil {
+		return err
+	}
 	if v == nil {
 		delete(values, key)
 	} else {
@@ -112,7 +136,7 @@ func Remove(key string) error { return Set(key, nil) }
 func Has(key string) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	loadLocked()
+	_ = loadLocked()
 	_, ok := values[key]
 	return ok
 }
@@ -163,5 +187,6 @@ func ResetForTest() {
 	mu.Lock()
 	values = nil
 	mtime = time.Time{}
+	file = nil
 	mu.Unlock()
 }

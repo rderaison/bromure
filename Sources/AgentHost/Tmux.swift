@@ -89,6 +89,8 @@ enum Tmux {
 
     struct Window {
         var index: Int
+        /// tmux's id for it ("@3"), never reused; an index is.
+        var windowID: String
         var name: String
         var display: String
         var cwd: String
@@ -116,7 +118,7 @@ enum Tmux {
         "window_index", "window_name", "@display", "pane_current_path", "pane_tty",
         "pane_id", "pane_pid", "window_active", "@bromure_status", "@bromure_session",
         "@bromure_transcript", "@bromure_agent_session", "@worktree", "@parent_branch", "@root_repo",
-        "@bromure_active_at",
+        "@bromure_active_at", "window_id",
     ]
 
     static func listWindows() -> [Window]? {
@@ -126,7 +128,7 @@ enum Tmux {
         return r.out.split(separator: "\n").compactMap { line in
             let f = line.components(separatedBy: sep)
             guard f.count == fields.count, let idx = Int(f[0]) else { return nil }
-            return Window(index: idx, name: f[1], display: f[2], cwd: f[3], tty: f[4],
+            return Window(index: idx, windowID: f[16], name: f[1], display: f[2], cwd: f[3], tty: f[4],
                           paneID: f[5], panePID: Int32(f[6]) ?? 0, active: f[7] == "1",
                           status: f[8], sessionID: f[9], transcriptPath: f[10], agentSessionID: f[11],
                           worktree: f[12], parentBranch: f[13], rootRepo: f[14],
@@ -165,68 +167,33 @@ enum Tmux {
         run(["select-window", "-t", "\(session):\(idx)"])
     }
 
-    /// Type `text` into the window's prompt, then Enter — split like the
-    /// client's own `typeCommand`, so a TUI sees a paste followed by a key.
-    /// Never while the agent has a menu or approval dialog up (a digit or
-    /// Return would answer it): the text waits — checked every few seconds
-    /// for up to `patience` — and is checked again before the Enter.
-    /// `agentInFront`: an agent holds the window's foreground (its tty's
-    /// foreground process group) -- checked before the paste and again
-    /// before the Enter. A session's message never goes to the shell its
-    /// agent left (it exited, or was suspended), which would run it (CWE-863).
-    static func type(_ idx: Int, _ text: String, agent: String? = nil, patience: TimeInterval = 600,
-                     agentInFront: () -> Bool) {
-        let deadline = Date().addingTimeInterval(patience)
-        while menuOpen(idx, agent: agent) {
-            guard Date() < deadline else {
-                AgentHostLog.log("tmux: a dialog stayed open in window \(idx) — message not typed")
-                return
-            }
-            Thread.sleep(forTimeInterval: 3)
-        }
-        guard agentInFront() else {
-            AgentHostLog.log("tmux: no agent in front in window \(idx) — message not typed")
-            return
-        }
-        // Paths a client names for a Linux guest (drops, inbox) are under
-        // /home/ubuntu; here they live in the real home. One paste (bracketed
-        // when the agent asked for it, LF kept), not keystrokes: tmux refuses
-        // a send-keys over 16 KB, and a CR typed is Return.
-        let body = HostExec.mapHome(text).replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+    /// Paste `body` into a pane. One paste (bracketed when the agent asked
+    /// for it, LF kept), not keystrokes: tmux refuses a send-keys over 16 KB.
+    static func paste(_ body: String, into pane: String) -> Bool {
         let buffer = "bromure-msg-\(UUID().uuidString.prefix(8))"
-        guard run(["load-buffer", "-b", buffer, "-"], stdin: Data(body.utf8)).status == 0 else {
-            AgentHostLog.log("tmux: couldn't load the message for window \(idx) — not typed")
-            return
-        }
-        guard run(["paste-buffer", "-p", "-r", "-d", "-b", buffer, "-t", "\(session):\(idx)"]).status == 0 else {
+        guard run(["load-buffer", "-b", buffer, "-"], stdin: Data(body.utf8)).status == 0 else { return false }
+        guard run(["paste-buffer", "-p", "-r", "-d", "-b", buffer, "-t", pane]).status == 0 else {
             run(["delete-buffer", "-b", buffer])
-            AgentHostLog.log("tmux: couldn't paste the message into window \(idx) — not typed")
-            return
+            return false
         }
-        Thread.sleep(forTimeInterval: 0.6)
-        if menuOpen(idx, agent: agent) {
-            AgentHostLog.log("tmux: a dialog opened in window \(idx) before Enter — not submitted")
-            return
-        }
-        guard agentInFront() else {
-            AgentHostLog.log("tmux: the agent left window \(idx) before Enter — not submitted")
-            return
-        }
-        run(["send-keys", "-t", "\(session):\(idx)", "Enter"])
+        return true
     }
 
-    /// Whether a menu, picker or approval dialog is on the window's screen.
-    static func menuOpen(_ idx: Int, agent: String? = nil) -> Bool {
-        let r = run(["capture-pane", "-p", "-t", "\(session):\(idx)"])
-        return r.status == 0 && AgentPhrases.menuOpen(r.out, agent: agent)
+    /// Whether a menu, picker or approval dialog is on a captured screen.
+    static func menuOpen(screen: String, agent: String?) -> Bool {
+        // A tall window that is still mostly blank (an agent's first dialog,
+        // drawn at the top) has its bottom rows empty: they don't count.
+        let end = screen.lastIndex { !$0.isWhitespace }.map(screen.index(after:)) ?? screen.startIndex
+        return AgentPhrases.menuOpen(String(screen[..<end]), agent: agent)
     }
 
-    static func sendKeys(_ idx: Int, _ keys: [String]) {
+    /// tmux key names, one at a time; false when one didn't go in.
+    static func sendKeys(_ idx: Int, _ keys: [String]) -> Bool {
         for k in keys {
-            run(["send-keys", "-t", "\(session):\(idx)", k])
+            guard run(["send-keys", "-t", "\(session):\(idx)", k]).status == 0 else { return false }
             Thread.sleep(forTimeInterval: 0.3)
         }
+        return true
     }
 
     /// The `sh -c` command that attaches a client terminal to window `window`

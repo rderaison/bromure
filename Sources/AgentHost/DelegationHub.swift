@@ -126,13 +126,9 @@ final class DelegationHub: @unchecked Sendable {
         guard rc == 0, listen(fd, 32) == 0 else { close(fd); throw HostError.failed("bind \(path)") }
         chmod(path, 0o600)
         Thread.detachNewThread { [weak self] in
-            while true {
-                let c = accept(fd, nil, nil)
-                if c < 0 { if errno == EINTR { continue }; return }
-                var one: Int32 = 1
-                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+            AcceptLoop.run(fd, failed: { AgentHostLog.log("delegation: accept failed: \($0)") }) { c in
                 guard let self else { close(c); return }
-                if self.relay(c) { continue }   // the SSH channel owns it now
+                if self.relay(c) { return }   // the SSH channel owns it now
                 self.lock.lock(); self.fallbacks.add(c); self.lock.unlock()
                 Thread.detachNewThread { [weak self] in
                     Self.serveLocally(c)
@@ -228,7 +224,10 @@ enum DelegationShim {
         }()
         signal(SIGPIPE, SIG_IGN)
 
-        func connectHub() -> Int32 {
+        // nil when the agent has gone meanwhile: nobody is left to serve.
+        // (Its closing stdin isn't seen while a line waits for the hub.)
+        let input = InputState()
+        func connectHub() -> Int32? {
             var delay = 0.2
             while true {
                 let fd = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -248,6 +247,7 @@ enum DelegationShim {
                     return fd
                 }
                 close(fd)
+                if input.closed || getppid() == 1 { return nil }
                 Thread.sleep(forTimeInterval: delay)
                 delay = min(delay * 2, 5)
             }
@@ -280,6 +280,7 @@ enum DelegationShim {
                     if r == .sent || r == .ownedByReader { break }
                 }
             }
+            input.close()
             stream.inputClosed()
         }
 
@@ -300,7 +301,7 @@ enum DelegationShim {
         var buf = [UInt8](repeating: 0, count: 65536)
         var carry: [DelegationShimCalls.Call] = []   // held by a local stream: to send again
         while true {
-            let fd = connectHub()
+            guard let fd = connectHub() else { return 0 }
             let gen = stream.open(fd)
             if !carry.isEmpty {
                 AgentHostLog.log("delegation: \(carry.count) held call(s) go to the relay")
@@ -337,5 +338,11 @@ enum DelegationShim {
             if !open { return 0 }
             Thread.sleep(forTimeInterval: 0.2)
         }
+    }
+    private final class InputState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ended = false
+        var closed: Bool { lock.lock(); defer { lock.unlock() }; return ended }
+        func close() { lock.lock(); ended = true; lock.unlock() }
     }
 }

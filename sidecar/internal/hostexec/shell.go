@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/settings"
@@ -28,28 +29,26 @@ type Shell struct {
 var (
 	shellMu    sync.Mutex
 	shellCache *Shell
-	shellMiss  bool
+	shellMiss  time.Time
 )
 
 // FindShell locates bash; nil when there is none (Windows without Git for
-// Windows). Looked up once, again after Rescan.
+// Windows). Found, it is kept; not found, it is looked for again a little
+// later: the user installs Git with the Sidecar running.
 func FindShell() *Shell {
 	shellMu.Lock()
 	defer shellMu.Unlock()
-	if shellCache != nil || shellMiss {
+	if shellCache != nil || time.Since(shellMiss) < shellRetry {
 		return shellCache
 	}
 	shellCache = findShell()
-	shellMiss = shellCache == nil
+	if shellCache == nil {
+		shellMiss = time.Now()
+	}
 	return shellCache
 }
 
-// Rescan forgets the cached lookup (after the user installed Git).
-func Rescan() {
-	shellMu.Lock()
-	shellCache, shellMiss = nil, false
-	shellMu.Unlock()
-}
+const shellRetry = 10 * time.Second
 
 func findShell() *Shell {
 	if runtime.GOOS != "windows" {

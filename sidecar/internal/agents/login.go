@@ -155,7 +155,7 @@ func watchLogin(c panes.Client, l *login) {
 			_ = c.KillWindow(l.window)
 			return
 		case <-deadline:
-			Cancel(l.Tool, "The sign-in timed out.")
+			finishWith(l, "The sign-in timed out.")
 			_ = c.KillWindow(l.window)
 			return
 		case <-tick.C:
@@ -210,6 +210,15 @@ func finish(l *login, status int, output string) {
 	logx.Printf("login: %s sign-in ended (%d)", l.Tool, status)
 }
 
+// finishWith ends l, unless it ended already, for a reason of ours.
+func finishWith(l *login, why string) {
+	lmu.Lock()
+	defer lmu.Unlock()
+	if l.Phase == "starting" || l.Phase == "waiting" {
+		l.Phase, l.Message = "failed", why
+	}
+}
+
 // SubmitCode types Claude's pasted code into its prompt.
 func SubmitCode(tool, code string) (map[string]any, error) {
 	c := strings.TrimSpace(code)
@@ -217,9 +226,12 @@ func SubmitCode(tool, code string) (map[string]any, error) {
 		return nil, &LoginError{400, "code required"}
 	}
 	lmu.Lock()
-	l := logins[tool]
+	window := -1
+	if l := logins[tool]; l != nil && (l.Phase == "starting" || l.Phase == "waiting") {
+		window = l.window
+	}
 	lmu.Unlock()
-	if l == nil || l.window < 0 || (l.Phase != "starting" && l.Phase != "waiting") {
+	if window < 0 {
 		return nil, &LoginError{400, "no sign-in under way"}
 	}
 	cl, err := Panes()
@@ -227,10 +239,12 @@ func SubmitCode(tool, code string) (map[string]any, error) {
 		return nil, &LoginError{500, err.Error()}
 	}
 	defer cl.Close()
-	if err := cl.SendKeys(l.window, []string{c}, true); err != nil {
+	if err := cl.SendKeys(window, []string{c}, true); err != nil {
 		return nil, &LoginError{500, err.Error()}
 	}
-	_ = cl.SendKeys(l.window, []string{"Enter"}, false)
+	if err := cl.SendKeys(window, []string{"Enter"}, false); err != nil {
+		return nil, &LoginError{500, err.Error()}
+	}
 	return LoginState(tool), nil
 }
 
@@ -246,11 +260,7 @@ func Cancel(tool string, reason string) {
 		return
 	}
 	l.Phase, l.Message = "failed", reason
-	select {
-	case <-l.cancel:
-	default:
-		close(l.cancel)
-	}
+	close(l.cancel)
 }
 
 var (

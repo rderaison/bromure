@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -334,8 +333,6 @@ func tmuxOut(f panes.Client, env map[string]string, stdin string, args ...string
 	st := r.main(args)
 	return out.String(), errb.String(), st
 }
-
-var _ = io.Discard
 
 func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "bromure-shims-test-")

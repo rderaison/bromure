@@ -19,6 +19,7 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/hostexec"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
+	"github.com/rderaison/bromure/sidecar/internal/store"
 	"github.com/rderaison/bromure/sidecar/internal/vpath"
 )
 
@@ -66,10 +67,7 @@ func writeJSON(p string, v any) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(p+".tmp", data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(p+".tmp", p)
+	return store.WriteFile(p, data, 0o644)
 }
 
 // Report is what the hook tells the daemon (`POST /sidecar/hook`).
@@ -152,8 +150,9 @@ func PinTranscript(win int, pane, transcript string) {
 	// `[ -f ]` inside an exec, whose output maps it back to /home/ubuntu.
 	record := vpath.Default().MapForBash(transcript) + "\n" + pane + " \n"
 	p := filepath.Join(dir, "transcript-"+strconv.Itoa(win)+".path")
-	_ = os.WriteFile(p+".tmp", []byte(record), 0o644)
-	_ = os.Rename(p+".tmp", p)
+	if err := store.WriteFile(p, []byte(record), 0o644); err != nil {
+		logx.Printf("hook: %s: %v", p, err)
+	}
 }
 
 // PQFile is the pending-question dump for a folder: ~/.bromure/pq-<enc>.json

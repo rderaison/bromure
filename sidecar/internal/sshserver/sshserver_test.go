@@ -529,3 +529,26 @@ func TestRemoteMenuAttaches(t *testing.T) {
 		t.Fatal("menu didn't quit")
 	}
 }
+
+func TestUnreadableKeysAreKept(t *testing.T) {
+	was := paths.DataDir()
+	paths.SetDataDirForTest(t.TempDir())
+	t.Cleanup(func() { paths.SetDataDirForTest(was) })
+	// A folder in its place can't be read as a file.
+	if err := os.MkdirAll(paths.AuthorizedKeys(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	SetManagedKeys(AccountKeyMarker, []string{"ssh-ed25519 AAAA x"})
+	if RemoveAuthorizedKey("1") == nil {
+		t.Fatal("removed a key from a file that couldn't be read")
+	}
+	if st, err := os.Stat(paths.AuthorizedKeys()); err != nil || !st.IsDir() {
+		t.Fatal("authorized_keys was replaced")
+	}
+	if err := os.MkdirAll(paths.HostKey(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOrCreateHostKey(); err == nil {
+		t.Fatal("a host key that couldn't be read was replaced")
+	}
+}

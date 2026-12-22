@@ -36,11 +36,6 @@ const StatusFailedLine = "!! (git status failed)"
 // StatusFailed is appended to such a status.
 const StatusFailed = " || echo '" + StatusFailedLine + "'"
 
-// FailedStatus is shell: true when value holds the failure line.
-func FailedStatus(value string) string {
-	return "printf '%s\\n' " + value + " | grep -qxF '" + StatusFailedLine + "'"
-}
-
 // DirtySubmodules prints ` M <path>` for every checked-out submodule
 // under dir with uncommitted work, nested ones included.
 func DirtySubmodules(dir string, nul bool) string {

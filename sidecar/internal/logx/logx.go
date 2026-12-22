@@ -46,14 +46,3 @@ func Printf(format string, a ...any) {
 		file.WriteString(line)
 	}
 }
-
-// Once logs a line the first time key is seen (gaps in the shims show up
-// without flooding the log).
-var seen sync.Map
-
-func Once(key, format string, a ...any) {
-	if _, dup := seen.LoadOrStore(key, true); dup {
-		return
-	}
-	Printf(format, a...)
-}

@@ -88,17 +88,23 @@ func FileOp(spec map[string]any) map[string]any {
 			"eof": offset+int64(n) >= size, "exit_code": 0}
 	case "write":
 		s, _ := spec["data"].(string)
-		data, _ := base64.StdEncoding.DecodeString(s)
-		if b, _ := spec["append"].(bool); b {
-			if f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0); err == nil {
-				defer f.Close()
-				if _, err := f.Write(data); err != nil {
-					return fail(errText(err))
-				}
-				return map[string]any{"exit_code": 0}
-			}
+		data, err := base64.StdEncoding.DecodeString(s)
+		if err != nil {
+			return fail("the data isn't base64")
 		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
+		how := os.O_TRUNC
+		if b, _ := spec["append"].(bool); b {
+			how = os.O_APPEND
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|how, 0o644)
+		if err != nil {
+			return fail(errText(err))
+		}
+		_, err = f.Write(data)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
 			return fail(errText(err))
 		}
 		return map[string]any{"exit_code": 0}

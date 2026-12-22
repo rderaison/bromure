@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -44,10 +45,13 @@ type Mapper struct {
 	Windows bool
 }
 
+var defMu sync.Mutex
 var def *Mapper
 
 // Default is the mapper for this machine.
 func Default() *Mapper {
+	defMu.Lock()
+	defer defMu.Unlock()
 	if def == nil {
 		home, _ := os.UserHomeDir()
 		if runtime.GOOS == "windows" {
@@ -61,7 +65,11 @@ func Default() *Mapper {
 }
 
 // SetDefaultForTest replaces Default().
-func SetDefaultForTest(m *Mapper) { def = m }
+func SetDefaultForTest(m *Mapper) {
+	defMu.Lock()
+	def = m
+	defMu.Unlock()
+}
 
 // --- Windows helpers -------------------------------------------------------
 
@@ -300,37 +308,6 @@ func isPathEnd(c byte) bool {
 		return true
 	}
 	return false
-}
-
-// MapTextToVirtual is the inverse for text AC reads (tmux shim output,
-// transcripts' paths): the real home becomes /home/ubuntu, drive paths
-// /c/...; on Windows only whole path tokens are touched.
-func (m *Mapper) MapTextToVirtual(text string) string {
-	if !m.Windows {
-		return strings.ReplaceAll(text, m.Home, GuestHome)
-	}
-	home := winClean(m.Home)
-	var b strings.Builder
-	for {
-		i := indexFold(text, home)
-		if i < 0 {
-			b.WriteString(text)
-			return b.String()
-		}
-		j := i + len(home)
-		if j < len(text) && text[j] != '\\' && text[j] != '/' && !isPathEnd(text[j]) {
-			b.WriteString(text[:j])
-			text = text[j:]
-			continue
-		}
-		b.WriteString(text[:i])
-		k := j
-		for k < len(text) && !isPathEnd(text[k]) {
-			k++
-		}
-		b.WriteString(GuestHome + strings.ReplaceAll(text[j:k], `\`, "/"))
-		text = text[k:]
-	}
 }
 
 func indexFold(s, sub string) int {

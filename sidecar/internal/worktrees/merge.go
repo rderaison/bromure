@@ -1,7 +1,6 @@
 package worktrees
 
 import (
-	"regexp"
 	"strings"
 )
 
@@ -10,13 +9,6 @@ import (
 
 // Q is POSIX single-quoting.
 func Q(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-var safeRemote = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`)
-
-// IsSafeRemoteName: one plain token, never an option.
-func IsSafeRemoteName(s string) bool {
-	return safeRemote.MatchString(s) && !strings.Contains(s, "..") && !strings.HasSuffix(s, "/")
-}
 
 // IsSafeBranchName is what `git check-ref-format --branch` accepts, and
 // nothing git would read as an option.

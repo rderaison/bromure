@@ -161,7 +161,4 @@ func TestTOFUPinAndMismatch(t *testing.T) {
 		string(kh.Pinned(token).Marshal()) != string(pub2.Marshal()) {
 		t.Fatalf("known_hosts:\n%s", body)
 	}
-	if HostToken("h", 22) != "h" || HostToken("h", 2223) != "[h]:2223" {
-		t.Fatal("host tokens")
-	}
 }

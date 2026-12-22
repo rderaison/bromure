@@ -19,8 +19,8 @@ func spawnHost(exe string) error {
 	return cmd.Process.Release()
 }
 
-// lockFile takes an exclusive, non-blocking flock held until unlock.
-func lockFile(path string) (func(), error) {
+// LockFile takes an exclusive, non-blocking flock held until unlock.
+func LockFile(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err

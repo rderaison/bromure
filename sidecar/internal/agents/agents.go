@@ -6,9 +6,7 @@
 package agents
 
 import (
-	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -237,13 +235,9 @@ func detect(tool string) Phase {
 	if argv == nil {
 		return Phase{State: "missing"}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], "--version")...)
-	cmd.Env = hostexec.EnvSet(hostexec.AgentEnv(), "PATH", searchPath())
-	hideWindow(cmd)
-	out, _ := cmd.Output()
-	first := strings.SplitN(strings.ReplaceAll(string(out), "\r", ""), "\n", 2)[0]
+	out := hostexec.RunProc(hostexec.ProcSpec{Path: argv[0], Args: append(argv[1:], "--version"),
+		Env: hostexec.EnvSet(hostexec.AgentEnv(), "PATH", searchPath()), Timeout: 15 * time.Second}).Stdout
+	first := strings.SplitN(strings.ReplaceAll(out, "\r", ""), "\n", 2)[0]
 	return Phase{State: "installed", Version: VersionNumber(first), Path: Find(tool)}
 }
 
