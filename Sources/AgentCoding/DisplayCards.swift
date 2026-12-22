@@ -1274,11 +1274,16 @@ struct ModPanel: View {
 @MainActor @Observable
 final class ModImports {
     static let shared = ModImports()
-    private(set) var open: Set<String> = []
+    /// How many shelves show each: a chat can be in two windows.
+    private var shelves: [String: Int] = [:]
+    var open: Set<String> { Set(shelves.keys) }
     private(set) var asked: String?
-    func ask(_ shelf: String) { asked = shelf }
-    fileprivate func enter(_ shelf: String) { open.insert(shelf) }
-    fileprivate func leave(_ shelf: String) { open.remove(shelf) }
+    func ask(_ shelf: String) { if shelves[shelf] != nil { asked = shelf } }
+    fileprivate func enter(_ shelf: String) { shelves[shelf, default: 0] += 1 }
+    fileprivate func leave(_ shelf: String) {
+        guard let n = shelves[shelf] else { return }
+        shelves[shelf] = n > 1 ? n - 1 : nil
+    }
     fileprivate func taken() { asked = nil }
 }
 
@@ -1292,6 +1297,7 @@ struct ModShelf: View {
     @State private var busy = false
     @State private var problem: String?
     @State private var removing: AgentMod?
+    @State private var entered: String?
     private let scope: String
     let items: [TranscriptItem]
     @AppStorage private var pin: String
@@ -1344,8 +1350,13 @@ struct ModShelf: View {
 
     var body: some View {
         VStack(spacing: 0) { shelf }
-            .onAppear { ModImports.shared.enter(name) }
-            .onDisappear { ModImports.shared.leave(name) }
+            // The session can be known only after the chat shows.
+            .onChange(of: name, initial: true) { old, new in
+                if old != new { ModImports.shared.leave(old) }
+                ModImports.shared.enter(new)
+                entered = new
+            }
+            .onDisappear { entered.map(ModImports.shared.leave); entered = nil }
             .onChange(of: ModImports.shared.asked) { _, asked in
                 guard asked == name else { return }
                 ModImports.shared.taken()
