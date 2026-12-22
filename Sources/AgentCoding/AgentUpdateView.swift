@@ -1,11 +1,158 @@
 import SwiftUI
 
-/// Workspaces > Update Agents: each workspace's agents, reinstalled and restarted.
-struct AgentUpdateView: View {
-    @Bindable var model: AgentUpdateModel
+/// Workspaces > Update Agents…: which agents and where, then how it goes.
+struct AgentUpdateScreen: View {
+    let flow: AgentUpdateFlow
     /// Whose workspaces: this Mac, or a server's name.
     let machine: String
-    let retry: ([UUID]?) -> Void
+    let close: () -> Void
+
+    var body: some View {
+        if let pick = flow.pick {
+            AgentUpdatePicker(pick: pick, machine: machine, update: flow.update, close: close)
+        } else {
+            AgentUpdateView(model: flow.model, machine: machine, asking: flow.asking, retry: flow.retry, cancel: flow.stop, close: close)
+        }
+    }
+}
+
+private struct AgentUpdateHeader: View {
+    let machine: String
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(NSLocalizedString("Update Agents", comment: "agent update window")).font(.system(size: 20, weight: .bold))
+                Text(machine).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Text(text).font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24).padding(.top, 34).padding(.bottom, 14)
+    }
+}
+
+/// The choice before an update.
+struct AgentUpdatePicker: View {
+    let pick: AgentUpdatePick
+    let machine: String
+    let update: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            AgentUpdateHeader(machine: machine, text: NSLocalizedString("Running agents restart with their conversation as soon as they’re idle.", comment: "agent update"))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    title(NSLocalizedString("Agents", comment: ""))
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                        ForEach(pick.tools, id: \.self) { tool($0) }
+                    }
+                    HStack {
+                        title(NSLocalizedString("Workspaces", comment: ""))
+                        Spacer()
+                        Button(pick.allOn ? NSLocalizedString("Deselect All", comment: "agent update") : NSLocalizedString("Select All", comment: "")) {
+                            pick.setAll(!pick.allOn)
+                        }
+                        .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Color.accentColor)
+                        .disabled(!pick.rows.contains(where: pick.available))
+                    }
+                    .padding(.top, 10)
+                    ForEach(pick.rows) { row($0) }
+                }
+                .padding(.horizontal, 24).padding(.bottom, 14)
+            }
+            Divider()
+            HStack(spacing: 10) {
+                Text(String(format: NSLocalizedString("%d of %d workspaces", comment: "agent update progress"), pick.chosenRows.count, pick.rows.count))
+                    .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+                Spacer()
+                Button(NSLocalizedString("Cancel", comment: ""), action: close).keyboardShortcut(.cancelAction)
+                Button(NSLocalizedString("Update", comment: "agent update"), action: update)
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(pick.chosenRows.isEmpty)
+            }
+            .controlSize(.large)
+            .padding(.horizontal, 24).padding(.vertical, 14)
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 380)
+        #endif
+        .background(Color.platformWindowBackground)
+    }
+
+    private func title(_ s: String) -> some View {
+        Text(s).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+    }
+
+    private func check(_ on: Bool) -> some View {
+        Image(systemName: on ? "checkmark.circle.fill" : "circle")
+            .font(.system(size: 15)).foregroundStyle(on ? Color.accentColor : Color.secondary.opacity(0.6))
+    }
+
+    private func tool(_ t: Profile.Tool) -> some View {
+        let on = !pick.skippedTools.contains(t)
+        return Button { pick.toggle(t) } label: {
+            HStack(spacing: 8) {
+                AgentAvatar(tool: t, size: 18)
+                Text(t.displayName).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 4)
+                check(on)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(BoardPanel())
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func row(_ r: AgentUpdateModel.Row) -> some View {
+        let on = pick.isOn(r), can = pick.available(r)
+        return Button { pick.toggle(r) } label: {
+            HStack(spacing: 10) {
+                check(on)
+                Circle().fill(Color(hex: r.accentHex)).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    if let s = Self.state(r) { Text(s).font(.system(size: 11)).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 8)
+                HStack(spacing: 4) {
+                    ForEach(r.agents) { a in
+                        AgentAvatar(tool: a.tool, size: 18).opacity(on && !pick.skippedTools.contains(a.tool) ? 1 : 0.3)
+                            .accessibilityLabel(a.tool.displayName)
+                    }
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(BoardPanel())
+        .opacity(can ? 1 : 0.55)
+        .disabled(!can)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    static func state(_ r: AgentUpdateModel.Row) -> String? {
+        switch r.power {
+        case .on: return nil
+        case .off, .suspended: return NSLocalizedString("Started for the update, then put back", comment: "agent update; a workspace that is off or suspended")
+        case .offline: return NSLocalizedString("Not connected", comment: "")
+        }
+    }
+}
+
+/// Each workspace's agents, reinstalled and restarted.
+struct AgentUpdateView: View {
+    @Bindable var model: AgentUpdateModel
+    let machine: String
+    var asking = false
+    let retry: () -> Void
     let cancel: () -> Void
     let close: () -> Void
 
@@ -18,19 +165,13 @@ struct AgentUpdateView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(NSLocalizedString("Update Agents", comment: "agent update window")).font(.system(size: 20, weight: .bold))
-                    Text(machine).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Text(NSLocalizedString("Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle.", comment: "agent update"))
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            AgentUpdateHeader(machine: machine, text: NSLocalizedString("Running agents restart with their conversation as soon as they’re idle.", comment: "agent update"))
+            if asking {
+                ProgressView().controlSize(.small).padding(.top, 40)
+            } else {
+                ProgressView(value: Double(finished), total: Double(max(model.rows.count, 1)))
+                    .progressViewStyle(.linear).padding(.horizontal, 24)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24).padding(.top, 34).padding(.bottom, 14)
-            ProgressView(value: Double(finished), total: Double(max(model.rows.count, 1)))
-                .progressViewStyle(.linear).padding(.horizontal, 24)
             if let note = model.note {
                 Label(note, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12)).foregroundStyle(.orange)
@@ -39,20 +180,20 @@ struct AgentUpdateView: View {
                     .padding(.horizontal, 24).padding(.top, 10)
             }
             ScrollView {
-                LazyVStack(spacing: 8) { ForEach(model.rows) { AgentUpdateRow(row: $0) } }
+                LazyVStack(spacing: 8) { ForEach(asking ? [] : model.rows) { AgentUpdateRow(row: $0) } }
                     .padding(.horizontal, 24).padding(.vertical, 14)
             }
             Divider()
             HStack(spacing: 10) {
-                Text(String(format: NSLocalizedString("%d of %d workspaces", comment: "agent update progress"), finished, model.rows.count))
+                Text(asking ? "" : String(format: NSLocalizedString("%d of %d workspaces", comment: "agent update progress"), finished, model.rows.count))
                     .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
                 Spacer()
                 if model.running {
                     Button(NSLocalizedString("Stop", comment: "agent update"), action: cancel)
                         .disabled(model.cancelled)
                         .help(NSLocalizedString("Finish the agent being installed, then stop.", comment: "agent update"))
-                } else if !failed.isEmpty || (model.rows.isEmpty && model.note != nil) {
-                    Button(NSLocalizedString("Try Again", comment: "agent update")) { retry(failed.isEmpty ? nil : failed) }
+                } else if !asking, !failed.isEmpty || model.note != nil {
+                    Button(NSLocalizedString("Try Again", comment: "agent update")) { retry() }
                 }
                 Button(model.running ? NSLocalizedString("Hide", comment: "agent update") : NSLocalizedString("Done", comment: "machine agents"),
                        action: close)
@@ -163,23 +304,23 @@ extension ACAppDelegate: AgentUpdateHost {
 /// The window over one machine's update: closing it leaves the update running.
 @MainActor
 final class AgentUpdateWindow: NSWindowController, NSWindowDelegate {
-    /// Update that machine's workspaces (or show the update under way).
+    /// Offer the choice (or show the update under way).
     let begin: () -> Void
     private let onClose: () -> Void
 
     convenience init(updater: AgentUpdater) {
-        self.init(machine: LocalMachineHost.displayName, model: updater.model,
-                  start: { updater.start($0) }, stop: { updater.cancel() }, onClose: {})
+        self.init(machine: LocalMachineHost.displayName, flow: AgentUpdateFlow(
+            model: updater.model, machine: "local",
+            plan: { let rows = await updater.plan(); return updater.model.running ? nil : rows },
+            begin: { updater.start($0, tools: Set($1)) }, stop: { updater.cancel() }), onClose: {})
     }
 
-    convenience init(remote: RemoteAgentUpdate, machine: String, onClose: @escaping () -> Void) {
-        self.init(machine: machine, model: remote.model, start: { remote.start($0) }, stop: { remote.cancel() },
-                  onClose: { remote.stopWatching(); onClose() })
+    convenience init(remote: RemoteAgentUpdate, host: RemoteHost, onClose: @escaping () -> Void) {
+        self.init(machine: host.name, flow: remote.flow(host), onClose: { remote.stopWatching(); onClose() })
     }
 
-    private init(machine: String, model: AgentUpdateModel, start: @escaping ([UUID]?) -> Void,
-                 stop: @escaping () -> Void, onClose: @escaping () -> Void) {
-        begin = { start(nil) }
+    private init(machine: String, flow: AgentUpdateFlow, onClose: @escaping () -> Void) {
+        begin = { flow.open() }
         self.onClose = onClose
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
@@ -190,8 +331,8 @@ final class AgentUpdateWindow: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
-        window.contentView = NSHostingView(rootView: AgentUpdateView(
-            model: model, machine: machine, retry: start, cancel: stop,
+        window.contentView = NSHostingView(rootView: AgentUpdateScreen(
+            flow: flow, machine: machine,
             close: { [weak window] in window?.performClose(nil) }))
         window.center()
     }
@@ -201,8 +342,8 @@ final class AgentUpdateWindow: NSWindowController, NSWindowDelegate {
 }
 
 extension ACAppDelegate {
-    /// One click: starts at once (or shows the update under way), on the
-    /// machine whose window is in front.
+    /// The choice (or the update under way), on the machine whose window is
+    /// in front.
     @objc func updateAgentsAction(_ sender: Any?) {
         if let w = keyAgentUpdateWindow { w.begin(); return }
         updateAgents(on: keyRemoteWindow)
@@ -217,7 +358,7 @@ extension ACAppDelegate {
         let w: AgentUpdateWindow
         if let host = remote?.controller.host {
             w = remoteAgentUpdateWindows[host.id] ?? AgentUpdateWindow(
-                remote: RemoteAgentUpdate(host: host), machine: host.name,
+                remote: RemoteAgentUpdate(host: host), host: host,
                 onClose: { [weak self] in self?.remoteAgentUpdateWindows[host.id] = nil })
             remoteAgentUpdateWindows[host.id] = w
         } else {
@@ -230,8 +371,21 @@ extension ACAppDelegate {
     }
 }
 
-/// Demo rows (`__shot-ui agent-update`).
+/// Demo rows (`__shot-ui agent-update`, `agent-update-pick`).
 enum AgentUpdatePreview {
+    @MainActor static var picker: AnyView {
+        func row(_ name: String, _ hex: String, _ tools: [Profile.Tool], _ power: AgentUpdateModel.Row.Power = .on) -> AgentUpdateModel.Row {
+            .init(id: UUID(), name: name, accentHex: hex, agents: tools.map { .init(tool: $0) }, power: power)
+        }
+        let rows = [row("Platform", "#3B82F6", [.claude, .codex]), row("Payments", "#10B981", [.claude]),
+                    row("Research", "#F59E0B", [.claude, .kimi], .suspended), row("Website", "#EC4899", [.codex]),
+                    row("studio-native", "#5E8BDE", [.claude]), row("office-pc", "#8B5CF6", [.claude, .codex], .offline)]
+        let pick = AgentUpdatePick(rows: rows, machine: "preview", defaults: UserDefaults(suiteName: "io.bromure.preview") ?? .standard)
+        if !pick.skippedTools.contains(.kimi) { pick.toggle(.kimi) }
+        if pick.isOn(rows[1]) { pick.toggle(rows[1]) }
+        return AnyView(AgentUpdatePicker(pick: pick, machine: LocalMachineHost.displayName, update: {}, close: {}))
+    }
+
     @MainActor static var view: AnyView {
         let m = AgentUpdateModel()
         m.running = true
@@ -247,7 +401,7 @@ enum AgentUpdatePreview {
             .init(id: UUID(), name: "studio-native", accentHex: "#5E8BDE", phase: .finished,
                   agents: [.init(tool: .claude, phase: .done(before: "2.1.340", after: "2.1.353"))], restarted: 1, manual: 1),
         ]
-        return AnyView(AgentUpdateView(model: m, machine: LocalMachineHost.displayName, retry: { _ in }, cancel: {}, close: {}))
+        return AnyView(AgentUpdateView(model: m, machine: LocalMachineHost.displayName, retry: {}, cancel: {}, close: {}))
     }
 }
 #endif

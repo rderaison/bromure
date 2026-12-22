@@ -1,6 +1,6 @@
 import Foundation
 
-/// "Update Agents in All Workspaces" on a Linux server (macOS: the app
+/// "Update Agents…" on a Linux server (macOS: the app
 /// delegate's AgentUpdateHost conformance, AgentUpdateView.swift). A
 /// client's window sends POST /agent-update and polls it; the server runs
 /// the update itself, with the shared AgentUpdater.
@@ -72,16 +72,17 @@ extension Daemon {
         _ = await deleteVM(rec, action: suspend ? "suspend" : "shutdown")
     }
 
-    /// POST /agent-update {action: start | stop | status, workspaces?: [id]}:
+    /// POST /agent-update {action: plan | start | stop | status,
+    /// workspaces?: [id], tools?: [agent]}:
     /// the server's update, run here, followed from a client's window.
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentUpdate h=fb9411b4af8db3b6 @3afbbc982
     // partial: the control socket's trust, as /sysops/workspace (macOS's isTrustedLocal: a server's control clients are its owner's)
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, syncMode: String?, testLoginUser: String?) / case ("POST", "/agent-update"): h=c0d950c3867ea73e @3afbbc982
-    @MainActor static func agentUpdateRequest(_ body: JSONValue) -> ControlResponse {
+    @MainActor static func agentUpdateRequest(_ body: JSONValue) async -> ControlResponse {
         guard let updater = LinuxSessionHost.shared?.agentUpdater else {
             return .error(503, "Agent updates are unavailable.")
         }
-        let (status, out) = updater.handle(body.foundationObject as? [String: Any] ?? [:])
+        let (status, out) = await updater.handle(body.foundationObject as? [String: Any] ?? [:])
         return ControlResponse(status, JSONValue(foundation: out) ?? .object([:]))
     }
 }

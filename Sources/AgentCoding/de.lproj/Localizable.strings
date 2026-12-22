@@ -4625,14 +4625,16 @@
 "Earlier messages couldn't be loaded." = "Frühere Nachrichten konnten nicht geladen werden.";
 
 // Update Agents
-"Update Agents in All Workspaces" = "Agenten in allen Workspaces aktualisieren";
 "Update Agents" = "Agenten aktualisieren";
-"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "Jeder Workspace erhält die neuesten Agenten. Laufende starten mit ihrer Unterhaltung neu, sobald sie untätig sind.";
 "%d of %d workspaces" = "%d von %d Workspaces";
 "Finish the agent being installed, then stop." = "Den gerade installierten Agenten abschließen, dann stoppen.";
 "Waiting" = "Wartet";
 "Updating…" = "Wird aktualisiert …";
 "Restarts when idle: %d" = "Neustart, sobald untätig: %d";
+"Update Agents…" = "Agenten aktualisieren …";
+"Running agents restart with their conversation as soon as they’re idle." = "Laufende Agenten starten mit ihrer Unterhaltung neu, sobald sie untätig sind.";
+"Started for the update, then put back" = "Wird für die Aktualisierung gestartet, danach zurückgesetzt";
+"Deselect All" = "Auswahl aufheben";
 "The installed version doesn’t start." = "Die installierte Version startet nicht.";
 "Restart yourself: %d" = "Selbst neu starten: %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "Diese Agenten melden auf diesem Computer nicht, wann sie untätig sind. Sie behalten ihre alte Version, bis du sie neu startest.";

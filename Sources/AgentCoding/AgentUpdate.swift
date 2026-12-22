@@ -161,6 +161,8 @@ final class AgentUpdater {
     private var restarting: Set<UUID> = []
     /// Machine sessions not in their machine's list at the last look.
     private var missing: Set<UUID> = []
+    /// The agents this update is for; nil: every one.
+    private var only: Set<Profile.Tool>?
     private var absences = MachineAbsences()
     /// Restarts a machine didn't answer: when each had last been resumed.
     private var unanswered: [UUID: Date?] = [:]
@@ -191,20 +193,52 @@ final class AgentUpdater {
         }
     }
 
-    /// Update every workspace and attached machine, or only `ids` (a retry).
-    func start(_ ids: [UUID]? = nil) {
+    /// The agents a workspace is set up for or has used. Oh My Pi can run on
+    /// any provider, so it always counts as ready: only where it was chosen.
+    private func toolsInUse(_ p: Profile) -> [Profile.Tool] {
+        let chosen = Set(p.allToolSpecs.map(\.tool))
+            .union(app.agentSessionStore.sessions.filter { $0.profileID == p.id && !$0.isDeleted }.map(\.tool))
+        let inUse = chosen.union(app.agentUpdateReadyTools(p).filter { $0 != .omp })
+        return Profile.Tool.allCases.filter(inUse.contains)
+    }
+
+    /// What an update could cover: nothing starts, no workspace boots.
+    func plan() async -> [AgentUpdateModel.Row] {
+        let vms = app.agentUpdateTargets().map { p in
+            AgentUpdateModel.Row(id: p.id, name: p.name, accentHex: p.color.hexInUI, agents: toolsInUse(p).map { .init(tool: $0) },
+                                 power: app.agentUpdateIsUp(p.id) ? .on : app.hasSuspendedState(p) ? .suspended : .off)
+        }
+        let machines = app.agentUpdateMachines()
+        let asked = machines.map { m in Task { m.connected ? await m.control("GET", "/agents", nil, timeout: 8) : nil } }
+        var native: [AgentUpdateModel.Row] = []
+        for (m, ask) in zip(machines, asked) {
+            let tools = MachineAgentUpdate.installed(await ask.value)
+                ?? Profile.Tool.allCases.filter(Set(m.sessionStore.sessions.map(\.tool)).contains)
+            native.append(.init(id: m.id, name: m.name, accentHex: m.accentHex, agents: tools.map { .init(tool: $0) },
+                                power: m.connected ? .on : .offline))
+        }
+        return (vms + native).filter { !$0.agents.isEmpty }
+    }
+
+    /// Update every workspace and attached machine, or only `ids`; every
+    /// agent there, or only `tools`.
+    func start(_ ids: [UUID]? = nil, tools: Set<Profile.Tool>? = nil) {
         guard !model.running else { return }
-        let targets = app.agentUpdateTargets().filter { ids?.contains($0.id) ?? true }
+        only = tools
+        let targets = app.agentUpdateTargets().filter { p in
+            (ids?.contains(p.id) ?? true) && (tools.map { !$0.isDisjoint(with: toolsInUse(p)) } ?? true)
+        }
         let attached = app.agentUpdateMachines()
         let machines = attached.filter { ids?.contains($0.id) ?? true }
         let isUp = { (p: Profile) in self.app.agentUpdateIsUp(p.id) }
         let ordered = targets.filter(isUp) + targets.filter { !isUp($0) }
         let fresh = ordered.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.color.hexInUI) }
             + machines.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.accentHex) }
-        if ids == nil { model.rows = fresh } else {
+        // The failed ones again keep the others' rows.
+        let again = ids?.allSatisfy { id in model.rows.contains { $0.id == id && $0.failed } } ?? false
+        if !again { model.rows = fresh } else {
             for r in fresh {
-                // No row yet: this updater hasn't run since the app started.
-                if let i = model.rows.firstIndex(where: { $0.id == r.id }) { model.rows[i] = r } else { model.rows.append(r) }
+                model.edit(r.id) { $0 = r }
             }
         }
         model.running = true
@@ -226,10 +260,16 @@ final class AgentUpdater {
 
     func cancel() { model.cancelled = true }
 
-    /// POST /agent-update, from a client's window: {action: start | stop |
-    /// status, workspaces?: [id]}, answered with where the update stands.
-    func handle(_ body: [String: Any]) -> (Int, [String: Any]) {
+    /// POST /agent-update, from a client's window: {action: plan | start |
+    /// stop | status, workspaces?: [id], tools?: [agent]}, answered with where
+    /// the update stands; a plan, with what it could cover.
+    func handle(_ body: [String: Any]) async -> (Int, [String: Any]) {
         switch body["action"] as? String {
+        case "plan" where !model.running:
+            let rows = await plan()
+            if model.running { break }   // started meanwhile
+            return (200, ["running": false, "cancelled": false, "plan": true, "rows": rows.map(\.wire)])
+        case "plan": break
         case "status": break
         case "stop": if model.running { cancel() }
         case "start":
@@ -240,7 +280,13 @@ final class AgentUpdater {
                 guard !known.isEmpty, known.count == list.count else { return (400, ["error": "Bad workspace id"]) }
                 ids = known
             }
-            start(ids)
+            var tools: Set<Profile.Tool>?
+            if let raw = body["tools"] {
+                let known = (raw as? [String] ?? []).compactMap(Profile.Tool.init(rawValue:))
+                guard !known.isEmpty, known.count == (raw as? [String])?.count else { return (400, ["error": "Bad tools"]) }
+                tools = Set(known)
+            }
+            start(ids, tools: tools)
         default: return (400, ["error": "unknown action"])
         }
         return (200, model.snapshot)
@@ -267,12 +313,7 @@ final class AgentUpdater {
             model.edit(id) { $0.phase = .failed(why) }
             return
         }
-        // Oh My Pi can run on any provider, so it always counts as ready:
-        // only where it was chosen or used.
-        let chosen = Set(profile.allToolSpecs.map(\.tool))
-            .union(app.agentSessionStore.sessions.filter { $0.profileID == id && !$0.isDeleted }.map(\.tool))
-        let inUse = chosen.union(app.agentUpdateReadyTools(profile).filter { $0 != .omp })
-        let tools = Profile.Tool.allCases.filter(inUse.contains)
+        let tools = toolsInUse(profile).filter { only?.contains($0) ?? true }
         model.edit(id) { $0.phase = .updating; $0.agents = tools.map { .init(tool: $0) } }
         var updated: Set<Profile.Tool> = []
         for tool in tools where !model.cancelled {
@@ -291,8 +332,10 @@ final class AgentUpdater {
         // Every running one, its version changed or not: it may have begun
         // before an earlier update.
         let toRestart = Set(liveSessions(id).filter { updated.contains($0.tool) }.map(\.id))
-        model.edit(id) { $0.phase = .restarting; $0.pending = toRestart.count }
         pending.formUnion(toRestart)
+        // With what an earlier update still owes there.
+        let owed = pending.filter { app.agentSessionStore.session($0)?.profileID == id }.count
+        model.edit(id) { $0.phase = .restarting; $0.pending = owed }
         watchPending()
         if !wasUp {
             // Put back as it was, once nothing in it is at work. An agent
@@ -335,7 +378,7 @@ final class AgentUpdater {
                 self.set(id, tool, phase)
                 BACDebug.log("agent-update", "\(m.name): \(tool.rawValue) \(phase)")
             },
-            cancelled: { self.model.cancelled })
+            cancelled: { self.model.cancelled }, only: only)
         switch result {
         case .failure(let e): model.edit(id) { $0.phase = .failed(e.message) }
         case .success(let updated):
@@ -344,7 +387,10 @@ final class AgentUpdater {
             }
             let known = live.filter(MachineAgentUpdate.canRestart)
             for s in known { pendingMachines[s.id] = id }
-            model.edit(id) { $0.phase = model.cancelled && updated.isEmpty && !$0.failed ? .skipped : .finished; $0.pending = known.count; $0.manual = live.count - known.count; $0.restarted = 0 }
+            let owed = pendingMachines.values.filter { $0 == id }.count
+            // None of the chosen agents is there after all.
+            if only != nil, !model.cancelled { model.rows.removeAll { $0.id == id && $0.agents.isEmpty } }
+            model.edit(id) { $0.phase = model.cancelled && updated.isEmpty && !$0.failed ? .skipped : .finished; $0.pending = owed; $0.manual = live.count - known.count; $0.restarted = 0 }
             watchPending()
         }
     }
@@ -502,12 +548,20 @@ enum MachineAgentUpdate {
         s.agentTranscriptID?.isEmpty == false && s.replies != 0
     }
 
+    /// The agents a GET /agents answer says are there; nil when it doesn't.
+    static func installed(_ r: (status: Int, json: [String: Any])?) -> [Profile.Tool]? {
+        guard let r, r.status == 200, let list = r.json["agents"] as? [[String: Any]],
+              !list.contains(where: { $0["phase"] as? String == "unknown" }) else { return nil }
+        let have = Set(list.filter { $0["phase"] as? String == "installed" }.compactMap { ($0["id"] as? String).flatMap(Profile.Tool.init(rawValue:)) })
+        return Profile.Tool.allCases.filter(have.contains)
+    }
+
     private struct Agent { let tool: Profile.Tool; let phase: String; let version: String?; let error: String? }
 
     /// Install the newest version of every agent the machine has, one after
     /// another. Answers the ones that made it.
     static func run(call: Call, begin: ([Profile.Tool]) -> Void, show: (Profile.Tool, AgentUpdateModel.AgentRow.Phase) -> Void,
-                    cancelled: () -> Bool, every: Double = 1, patience: Int = 90) async -> Result<Set<Profile.Tool>, Failure> {
+                    cancelled: () -> Bool, only: Set<Profile.Tool>? = nil, every: Double = 1, patience: Int = 90) async -> Result<Set<Profile.Tool>, Failure> {
         let silent = Failure(message: NSLocalizedString("The workspace stopped answering.", comment: "agent update"))
         func pause() async { try? await Task.sleep(nanoseconds: UInt64(every * 1_000_000_000)) }
         /// The list once `done` says so; nil after `patience` silent tries.
@@ -537,7 +591,7 @@ enum MachineAgentUpdate {
         // Someone may be installing there already: that one first.
         switch await list(until: { a, busy, scanning in cancelled() || !busy && !scanning && !a.contains { $0.phase == "unknown" } }, tries: 1200) {
         case .failure(let e): return .failure(e)
-        case .success(let a): found = a.filter { $0.phase == "installed" }
+        case .success(let a): found = a.filter { $0.phase == "installed" && only?.contains($0.tool) ?? true }
         }
         begin(found.map(\.tool))
         var updated: Set<Profile.Tool> = []

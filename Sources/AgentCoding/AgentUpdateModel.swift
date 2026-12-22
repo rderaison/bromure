@@ -15,6 +15,8 @@ final class AgentUpdateModel {
         var id: String { tool.rawValue }
     }
     struct Row: Identifiable, Equatable {
+        /// How the machine stands before an update (a plan's rows).
+        enum Power: String { case on, off, suspended, offline }
         enum Phase: Equatable { case queued, starting, updating, restarting, finished, failed(String), skipped }
         let id: UUID
         let name: String
@@ -27,6 +29,7 @@ final class AgentUpdateModel {
         /// Agents left running their old version, for the user to restart:
         /// a native machine can't tell when they're idle.
         var manual = 0
+        var power = Power.on
         var failed: Bool {
             if case .failed = phase { return true }
             return agents.contains { if case .failed = $0.phase { return true } else { return false } }
@@ -87,7 +90,7 @@ extension AgentUpdateModel.AgentRow {
 extension AgentUpdateModel.Row {
     var wire: [String: Any] {
         var o: [String: Any] = ["id": id.uuidString, "name": name, "color": accentHex, "agents": agents.map(\.wire),
-                                "restarted": restarted, "pending": pending, "manual": manual]
+                                "restarted": restarted, "pending": pending, "manual": manual, "power": power.rawValue]
         switch phase {
         case .queued: o["phase"] = "queued"
         case .starting: o["phase"] = "starting"
@@ -107,6 +110,7 @@ extension AgentUpdateModel.Row {
         restarted = o["restarted"] as? Int ?? 0
         pending = o["pending"] as? Int ?? 0
         manual = o["manual"] as? Int ?? 0
+        power = (o["power"] as? String).flatMap(Power.init(rawValue:)) ?? .on
         switch o["phase"] as? String {
         case "starting": phase = .starting
         case "updating": phase = .updating
@@ -116,6 +120,105 @@ extension AgentUpdateModel.Row {
         case "failed": phase = .failed(o["why"] as? String ?? "")
         default: phase = .queued
         }
+    }
+}
+
+/// Which agents to update, and where: everything but what the user left out
+/// the last time on that machine.
+@MainActor @Observable
+final class AgentUpdatePick {
+    let rows: [AgentUpdateModel.Row]
+    private(set) var skippedTools: Set<Profile.Tool>
+    private(set) var skippedRows: Set<UUID>
+    @ObservationIgnored private let key: String
+    @ObservationIgnored private let defaults: UserDefaults
+
+    /// `machine`: whose workspaces ("local", or a server's id).
+    init(rows: [AgentUpdateModel.Row], machine: String, defaults: UserDefaults = .standard) {
+        self.rows = rows
+        self.defaults = defaults
+        key = "agentUpdate.skipped." + machine
+        let saved = defaults.dictionary(forKey: key) as? [String: [String]] ?? [:]
+        skippedTools = Set((saved["tools"] ?? []).compactMap(Profile.Tool.init(rawValue:)))
+        skippedRows = Set((saved["workspaces"] ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    /// Every agent found somewhere.
+    var tools: [Profile.Tool] {
+        let found = Set(rows.flatMap { $0.agents.map(\.tool) })
+        return Profile.Tool.allCases.filter(found.contains)
+    }
+    var chosenTools: [Profile.Tool] { tools.filter { !skippedTools.contains($0) } }
+    /// Nothing to do there: not connected, or none of the chosen agents.
+    func available(_ r: AgentUpdateModel.Row) -> Bool {
+        r.power != .offline && r.agents.contains { !skippedTools.contains($0.tool) }
+    }
+    func isOn(_ r: AgentUpdateModel.Row) -> Bool { available(r) && !skippedRows.contains(r.id) }
+    var chosenRows: [UUID] { rows.filter(isOn).map(\.id) }
+    var allOn: Bool { rows.filter(available).allSatisfy(isOn) }
+
+    func toggle(_ tool: Profile.Tool) { skippedTools.formSymmetricDifference([tool]); save() }
+    func toggle(_ r: AgentUpdateModel.Row) { skippedRows.formSymmetricDifference([r.id]); save() }
+    func setAll(_ on: Bool) {
+        let ids = rows.filter(available).map(\.id)
+        if on { skippedRows.subtract(ids) } else { skippedRows.formUnion(ids) }
+        save()
+    }
+
+    private func save() {
+        defaults.set(["tools": skippedTools.map(\.rawValue).sorted(), "workspaces": skippedRows.map(\.uuidString).sorted()], forKey: key)
+    }
+}
+
+/// The window over one machine's update: choose, then watch.
+@MainActor @Observable
+final class AgentUpdateFlow {
+    let model: AgentUpdateModel
+    private(set) var pick: AgentUpdatePick?
+    /// The machine is being asked what it has.
+    private(set) var asking = false
+    @ObservationIgnored private let machine: String
+    @ObservationIgnored private let plan: () async -> [AgentUpdateModel.Row]?
+    @ObservationIgnored private let begin: ([UUID], [Profile.Tool]) -> Void
+    @ObservationIgnored let stop: () -> Void
+    @ObservationIgnored private var tools: [Profile.Tool] = []
+
+    /// `plan`: what could be updated; nil when an update is under way there,
+    /// or it can't be told (the model says why).
+    init(model: AgentUpdateModel, machine: String, plan: @escaping () async -> [AgentUpdateModel.Row]?,
+         begin: @escaping ([UUID], [Profile.Tool]) -> Void, stop: @escaping () -> Void) {
+        self.model = model
+        self.machine = machine
+        self.plan = plan
+        self.begin = begin
+        self.stop = stop
+    }
+
+    /// Offer the choice, or show the update under way.
+    func open() {
+        guard !asking, !model.running else { return }
+        asking = true
+        Task {
+            let rows = await plan()
+            asking = false
+            pick = rows.map { AgentUpdatePick(rows: $0, machine: machine) }
+        }
+    }
+
+    func update() {
+        guard let pick, !pick.chosenRows.isEmpty else { return }
+        self.pick = nil
+        tools = pick.chosenTools
+        begin(pick.chosenRows, tools)
+    }
+
+    /// The failed ones again, with the same agents.
+    func retry() {
+        let failed = model.rows.filter(\.failed)
+        guard !failed.isEmpty else { open(); return }
+        // An update found under way was chosen elsewhere: its rows say with what.
+        let known = tools.isEmpty ? Profile.Tool.allCases.filter { t in model.rows.contains { $0.agents.contains { $0.tool == t } } } : tools
+        begin(failed.map(\.id), known.isEmpty ? Profile.Tool.allCases : known)
     }
 }
 
@@ -151,10 +254,33 @@ final class RemoteAgentUpdate {
 
     deinit { poll?.cancel() }
 
-    func start(_ ids: [UUID]? = nil) {
+    func flow(_ host: RemoteHost) -> AgentUpdateFlow {
+        AgentUpdateFlow(model: model, machine: host.id.uuidString, plan: { await self.plan() },
+                        begin: { self.start($0, tools: $1) }, stop: { self.cancel() })
+    }
+
+    func start(_ ids: [UUID]? = nil, tools: [Profile.Tool]? = nil) {
         var body: [String: Any] = ["action": "start"]
         if let ids { body["workspaces"] = ids.map(\.uuidString) }
+        if let tools { body["tools"] = tools.map(\.rawValue) }
         command(body)
+    }
+
+    /// What the server could update; nil when it's updating already (shown),
+    /// or didn't say (the note does).
+    func plan() async -> [AgentUpdateModel.Row]? {
+        generation += 1
+        let mine = generation
+        let answer = await send(["action": "plan"])
+        guard mine == generation else { return nil }
+        if let answer, answer.status == 200, answer.json["plan"] as? Bool == true, let rows = answer.json["rows"] as? [[String: Any]] {
+            model.note = nil
+            return rows.compactMap(AgentUpdateModel.Row.init(wire:))
+        }
+        // A server from before the choice doesn't know the word.
+        show(answer.map { $0.status == 400 ? (404, [:]) : $0 })
+        watch()
+        return nil
     }
     func cancel() { command(["action": "stop"]) }
     /// The window closed: the update carries on there, unwatched.

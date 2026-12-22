@@ -4625,14 +4625,16 @@
 "Earlier messages couldn't be loaded." = "以前のメッセージを読み込めませんでした。";
 
 // Update Agents
-"Update Agents in All Workspaces" = "すべてのワークスペースのエージェントを更新";
 "Update Agents" = "エージェントを更新";
-"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "すべてのワークスペースに最新のエージェントが入ります。実行中のものは、手が空きしだい会話を保ったまま再起動します。";
 "%d of %d workspaces" = "%d / %d ワークスペース";
 "Finish the agent being installed, then stop." = "インストール中のエージェントを終えてから停止します。";
 "Waiting" = "待機中";
 "Updating…" = "更新中…";
 "Restarts when idle: %d" = "手が空きしだい再起動: %d";
+"Update Agents…" = "エージェントを更新…";
+"Running agents restart with their conversation as soon as they’re idle." = "実行中のエージェントは、手が空きしだい会話を引き継いで再起動します。";
+"Started for the update, then put back" = "更新のために起動し、終了後に元の状態へ戻します";
+"Deselect All" = "すべて選択解除";
 "The installed version doesn’t start." = "インストールされたバージョンが起動しません。";
 "Restart yourself: %d" = "手動で再起動: %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "このマシンでは、これらのエージェントは待機中かどうかを通知しません。再起動するまで古いバージョンのまま動作します。";

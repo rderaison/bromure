@@ -272,6 +272,8 @@ struct BromureAC: ParsableCommand {
                 (view, size) = SwitchboardThreadsPreview.view()
             case "agent-update":
                 (view, size) = (AgentUpdatePreview.view, NSSize(width: 560, height: 600))
+            case "agent-update-pick":
+                (view, size) = (AgentUpdatePreview.picker, NSSize(width: 560, height: 600))
             case "machine-signin":
                 size = NSSize(width: 640, height: 640)
                 view = AnyView(ZStack { Color(nsColor: .windowBackgroundColor)
@@ -1135,7 +1137,7 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// restart in place (LiveModelRefresh.swift).
     var lastStagedProfiles: [UUID: Profile] = [:]
 
-    /// Workspaces > Update Agents in All Workspaces.
+    /// Workspaces > Update Agents….
     lazy var agentUpdater = AgentUpdater(app: self)
     var agentUpdateWindow: AgentUpdateWindow?
     /// By server, while open.

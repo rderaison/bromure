@@ -214,6 +214,70 @@ struct AgentUpdateTests {
         }
     }
 
+    @MainActor private func planned() -> [AgentUpdateModel.Row] {
+        [.init(id: UUID(), name: "A", accentHex: "#111111", agents: [.init(tool: .claude), .init(tool: .codex)]),
+         .init(id: UUID(), name: "B", accentHex: "#222222", agents: [.init(tool: .codex)], power: .suspended),
+         .init(id: UUID(), name: "C", accentHex: "#333333", agents: [.init(tool: .claude)], power: .offline)]
+    }
+
+    @Test("Everything reachable is chosen at first; what's left out is remembered for that machine")
+    @MainActor func pick() throws {
+        let suite = "au-\(UUID().uuidString)", d = try #require(UserDefaults(suiteName: suite))
+        defer { d.removePersistentDomain(forName: suite) }
+        let rows = planned()
+        let p = AgentUpdatePick(rows: rows, machine: "m", defaults: d)
+        #expect(p.tools == [.claude, .codex] && p.chosenRows == [rows[0].id, rows[1].id] && p.allOn)
+        p.toggle(.codex)
+        #expect(p.chosenRows == [rows[0].id] && !p.available(rows[1]) && p.chosenTools == [.claude])
+        p.toggle(rows[0])
+        #expect(p.chosenRows.isEmpty)
+        let again = AgentUpdatePick(rows: rows, machine: "m", defaults: d)
+        #expect(again.skippedTools == [.codex] && again.chosenRows.isEmpty)
+        #expect(AgentUpdatePick(rows: rows, machine: "other", defaults: d).chosenRows.count == 2)
+        again.toggle(.codex); again.setAll(true)
+        #expect(again.chosenRows.count == 2)
+        again.setAll(false)
+        #expect(again.chosenRows.isEmpty)
+    }
+
+    @Test("A server is asked what it has, then told what was chosen")
+    @MainActor func remotePlan() async throws {
+        let server = FakeServer(), rows = planned()
+        server.answers = [(200, ["running": false, "plan": true, "rows": rows.map(\.wire)])]
+        let r = remote(server)
+        let got = await r.plan()
+        #expect(got == rows && !r.model.running && r.model.note == nil)
+        r.start([rows[1].id], tools: [.codex])
+        try await until { server.asked.count > 1 }
+        #expect(server.asked[1]["workspaces"] as? [String] == [rows[1].id.uuidString] && server.asked[1]["tools"] as? [String] == ["codex"])
+
+        // Updating already: that is shown. Too old for the choice: said.
+        let busy = FakeServer(), old = FakeServer(), live = sample()
+        live.cancelled = false
+        busy.answers = [(200, try wire(live.snapshot))]
+        old.answers = [(400, ["error": "Bad action"])]
+        let b = remote(busy), o = remote(old)
+        #expect(await b.plan() == nil && b.model.running && b.model.rows == live.rows)
+        b.stopWatching()
+        #expect(await o.plan() == nil && o.model.note?.contains("rack") == true && !o.model.running)
+    }
+
+    @Test("Trying again takes the failed ones, with the agents chosen before")
+    @MainActor func retry() async throws {
+        let rows = planned(), model = AgentUpdateModel()
+        var begun: [([UUID], [Profile.Tool])] = []
+        let flow = AgentUpdateFlow(model: model, machine: "au-\(UUID().uuidString)", plan: { rows }, begin: { begun.append(($0, $1)) }, stop: {})
+        flow.open()
+        try await until { flow.pick != nil }
+        flow.pick?.toggle(.claude)
+        flow.update()
+        #expect(flow.pick == nil && begun.count == 1 && begun[0].0 == [rows[0].id, rows[1].id] && begun[0].1 == [.codex])
+        var failed = rows[1]; failed.phase = .failed("no")
+        model.rows = [rows[0], failed]
+        flow.retry()
+        #expect(begun.count == 2 && begun[1].0 == [failed.id] && begun[1].1 == [.codex])
+    }
+
     @Test("The route is the owner socket's, and takes start, stop and status")
     @MainActor func route() async throws {
         let path = NSTemporaryDirectory() + "au-\(UUID().uuidString.prefix(6)).sock"
@@ -267,12 +331,23 @@ struct AgentUpdateTests {
 
 @Suite("Updating a native machine's agents") @MainActor
 struct MachineAgentUpdateTests {
-    private func run(_ s: FakeSidecar, cancelled: @escaping () -> Bool = { false })
+    private func run(_ s: FakeSidecar, cancelled: @escaping () -> Bool = { false }, only: Set<Profile.Tool>? = nil)
         async -> (result: Result<Set<Profile.Tool>, MachineAgentUpdate.Failure>, shown: [Profile.Tool: AgentUpdateModel.AgentRow.Phase]) {
         var shown: [Profile.Tool: AgentUpdateModel.AgentRow.Phase] = [:]
         let r = await MachineAgentUpdate.run(call: { s.call($0, $1, $2) }, begin: { _ in }, show: { shown[$0] = $1 },
-                                             cancelled: cancelled, every: 0.001, patience: 3)
+                                             cancelled: cancelled, only: only, every: 0.001, patience: 3)
         return (r, shown)
+    }
+
+    @Test("Only the chosen agents are updated; a plan lists what's there")
+    func chosen() async {
+        let s = FakeSidecar([["id": "claude", "phase": "installed", "version": "1.0"], ["id": "codex", "phase": "installed", "version": "1.0"],
+                             ["id": "grok", "phase": "missing"]])
+        #expect(MachineAgentUpdate.installed(s.call("GET", "/agents", nil)) == [.claude, .codex])
+        #expect(MachineAgentUpdate.installed(nil) == nil && MachineAgentUpdate.installed((404, [:])) == nil)
+        #expect(MachineAgentUpdate.installed((200, ["agents": [["id": "claude", "phase": "unknown"]]])) == nil)
+        let r = await run(s, only: [.codex, .kimi])
+        #expect(r.result == .success([.codex]) && s.installed == ["codex"] && r.shown[.claude] == nil)
     }
 
     @Test("Only what's installed is updated, after an install already running there")

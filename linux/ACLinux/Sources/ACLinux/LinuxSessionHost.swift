@@ -37,7 +37,7 @@ final class LinuxSessionHost: AgentSessionHost {
     /// (refreshSidebar): what the Switchboard and the dispatcher read a
     /// session's state from.
     let listModel = SessionListModel()
-    /// "Update Agents in All Workspaces", run here for a client's window
+    /// "Update Agents…", run here for a client's window
     /// (POST /agent-update): one for the daemon's life, made once the
     /// session engine is up.
     var agentUpdater: AgentUpdater?

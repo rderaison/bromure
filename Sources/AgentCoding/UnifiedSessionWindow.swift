@@ -2898,7 +2898,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             },
         ]
         if !ClientOnlyMode.isOn {
-            items.append(PaletteItem(section: .actions, title: NSLocalizedString("Update Agents in All Workspaces", comment: ""),
+            items.append(PaletteItem(section: .actions, title: NSLocalizedString("Update Agents…", comment: ""),
                                      icon: "arrow.down.circle", tint: .blue,
                                      keywords: "upgrade reinstall restart claude codex models version") {
                 delegate.updateAgents(on: nil)

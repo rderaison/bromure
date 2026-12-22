@@ -4625,14 +4625,16 @@
 "Earlier messages couldn't be loaded." = "Les messages précédents n’ont pas pu être chargés.";
 
 // Update Agents
-"Update Agents in All Workspaces" = "Mettre à jour les agents de tous les espaces de travail";
 "Update Agents" = "Mettre à jour les agents";
-"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "Chaque espace de travail reçoit les derniers agents. Ceux en cours redémarrent avec leur conversation dès qu’ils sont inactifs.";
 "%d of %d workspaces" = "%d sur %d espaces de travail";
 "Finish the agent being installed, then stop." = "Terminer l’agent en cours d’installation, puis arrêter.";
 "Waiting" = "En attente";
 "Updating…" = "Mise à jour…";
 "Restarts when idle: %d" = "Redémarrage dès l’inactivité : %d";
+"Update Agents…" = "Mettre à jour les agents…";
+"Running agents restart with their conversation as soon as they’re idle." = "Les agents en cours redémarrent avec leur conversation dès qu’ils sont inactifs.";
+"Started for the update, then put back" = "Démarré pour la mise à jour, puis remis en l’état";
+"Deselect All" = "Tout désélectionner";
 "The installed version doesn’t start." = "La version installée ne démarre pas.";
 "Restart yourself: %d" = "À redémarrer vous-même : %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "Ces agents n’indiquent pas quand ils sont inactifs sur cette machine : ils gardent leur ancienne version jusqu’à ce que vous les redémarriez.";

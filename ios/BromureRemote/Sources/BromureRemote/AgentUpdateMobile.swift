@@ -5,16 +5,17 @@ import SwiftUI
 /// sheet leaves it running.
 struct AgentUpdateMenu: View {
     let host: RemoteHost
-    @State private var shown: RemoteAgentUpdate?
+    @State private var shown: (update: RemoteAgentUpdate, flow: AgentUpdateFlow)?
 
     var body: some View {
         Menu {
             Button {
                 let update = RemoteAgentUpdate(host: host)
-                shown = update
-                update.start()
+                let flow = update.flow(host)
+                shown = (update, flow)
+                flow.open()
             } label: {
-                Label(NSLocalizedString("Update Agents in All Workspaces", comment: "menu"),
+                Label(NSLocalizedString("Update Agents…", comment: "menu"),
                       systemImage: "arrow.triangle.2.circlepath")
             }
         } label: {
@@ -23,14 +24,13 @@ struct AgentUpdateMenu: View {
         .accessibilityLabel("More")
         .sheet(isPresented: Binding(get: { shown != nil }, set: { if !$0 { close() } })) {
             if let shown {
-                AgentUpdateView(model: shown.model, machine: host.name.isEmpty ? host.address : host.name,
-                                retry: { shown.start($0) }, cancel: { shown.cancel() }, close: close)
+                AgentUpdateScreen(flow: shown.flow, machine: host.name.isEmpty ? host.address : host.name, close: close)
             }
         }
     }
 
     private func close() {
-        shown?.stopWatching()
+        shown?.update.stopWatching()
         shown = nil
     }
 }

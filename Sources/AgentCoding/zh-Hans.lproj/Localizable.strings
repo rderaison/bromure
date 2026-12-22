@@ -4625,14 +4625,16 @@
 "Earlier messages couldn't be loaded." = "无法加载更早的消息。";
 
 // Update Agents
-"Update Agents in All Workspaces" = "更新所有工作区的智能体";
 "Update Agents" = "更新智能体";
-"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "每个工作区都会获得最新的智能体。运行中的智能体会在空闲后重启，并保留对话。";
 "%d of %d workspaces" = "%d / %d 个工作区";
 "Finish the agent being installed, then stop." = "装完当前的智能体后停止。";
 "Waiting" = "等待中";
 "Updating…" = "正在更新…";
 "Restarts when idle: %d" = "空闲后重启：%d";
+"Update Agents…" = "更新智能体…";
+"Running agents restart with their conversation as soon as they’re idle." = "正在运行的智能体会在空闲后立即重启，并保留对话。";
+"Started for the update, then put back" = "为更新而启动，完成后恢复原状";
+"Deselect All" = "取消全选";
 "The installed version doesn’t start." = "已安装的版本无法启动。";
 "Restart yourself: %d" = "需自行重启：%d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "这些智能体在此机器上不会报告何时空闲，因此在您重启它们之前会继续使用旧版本。";

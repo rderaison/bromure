@@ -3,7 +3,7 @@ import Testing
 import SandboxEngine
 @testable import ACLinux
 
-/// "Update Agents in All Workspaces" on a server: which workspaces it goes
+/// "Update Agents…" on a server: which workspaces it goes
 /// to, and POST /agent-update (start, stop, status, a bad request).
 @Suite("Agent update on a server: the targets")
 struct AgentUpdateTargetLinuxTests {
@@ -94,6 +94,11 @@ extension DaemonGlobalSuites {
             #expect(status.status == 200)
             #expect(status.body["running"] == .bool(false) && status.body["rows"] == .array([]), "\(status.body)")
 
+            // What it could cover, without starting anything.
+            let plan = await Self.post(d, ["action": "plan"])
+            #expect(plan.status == 200 && plan.body["plan"] == .bool(true) && plan.body["running"] == .bool(false)
+                && plan.body["rows"] == .array([]), "\(plan.body)")
+
             // Started, then stopped in the same breath: it says so.
             let started = await Self.post(d, ["action": "start"])
             #expect(started.status == 200 && started.body["running"] != nil, "\(started.body)")
@@ -112,7 +117,8 @@ extension DaemonGlobalSuites {
             #expect(retry.status == 200, "\(retry.body)")
 
             for bad: JSONValue in [["action": "upgrade"], [:], ["action": "start", "workspaces": "all"],
-                                   ["action": "start", "workspaces": ["not-an-id"]], ["action": "start", "workspaces": []]] {
+                                   ["action": "start", "workspaces": ["not-an-id"]], ["action": "start", "workspaces": []],
+                                   ["action": "start", "tools": []], ["action": "start", "tools": ["claude", "nope"]]] {
                 let r = await Self.post(d, bad)
                 #expect(r.status == 400 && r.body["error"] != nil, "\(bad) → \(r.status) \(r.body)")
             }

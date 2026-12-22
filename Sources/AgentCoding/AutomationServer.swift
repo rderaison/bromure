@@ -92,7 +92,7 @@ final class ACAutomationServer {
 
     /// Callbacks plumbed by the app delegate.
     var onSysops: (@MainActor ([String: Any]) async -> (Int, [String: Any]))?
-    var onAgentUpdate: (@MainActor ([String: Any]) -> (Int, [String: Any]))?
+    var onAgentUpdate: (@MainActor ([String: Any]) async -> (Int, [String: Any]))?
     var onListProfiles: (() -> [ACAutomationProfileInfo])?
     var onListSessions: (() -> [ACAutomationSessionInfo])?
     var onCreateSession: ((_ profileNameOrID: String) async -> ACAutomationSessionInfo?)?
@@ -947,7 +947,7 @@ final class ACAutomationServer {
         case ("POST", "/agent-update"):
             guard isTrustedLocal else { sendResponse(fd: fd, status: 403, body: ["error": "Local only"]); return }
             Task { @MainActor in
-                let result = self.onAgentUpdate?(bodyJSON) ?? (503, ["error": "Agent updates are unavailable."])
+                let result = await self.onAgentUpdate?(bodyJSON) ?? (503, ["error": "Agent updates are unavailable."])
                 DispatchQueue.global().async { self.sendResponse(fd: fd, status: result.0, body: result.1) }
             }
 

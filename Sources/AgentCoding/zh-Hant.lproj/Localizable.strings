@@ -4628,14 +4628,16 @@
 "Earlier messages couldn't be loaded." = "無法載入較早的訊息。";
 
 // Update Agents
-"Update Agents in All Workspaces" = "更新所有工作區的代理";
 "Update Agents" = "更新代理";
-"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "每個工作區都會取得最新的代理。執行中的代理會在閒置後重新啟動，並保留對話。";
 "%d of %d workspaces" = "%d / %d 個工作區";
 "Finish the agent being installed, then stop." = "裝完目前的代理後停止。";
 "Waiting" = "等待中";
 "Updating…" = "正在更新…";
 "Restarts when idle: %d" = "閒置後重新啟動：%d";
+"Update Agents…" = "更新代理…";
+"Running agents restart with their conversation as soon as they’re idle." = "執行中的代理會在閒置後立即重新啟動，並保留對話。";
+"Started for the update, then put back" = "為更新而啟動，完成後恢復原狀";
+"Deselect All" = "取消全選";
 "The installed version doesn’t start." = "已安裝的版本無法啟動。";
 "Restart yourself: %d" = "需自行重新啟動：%d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "這些代理程式在此機器上不會回報何時閒置，因此在您重新啟動它們之前會繼續使用舊版本。";

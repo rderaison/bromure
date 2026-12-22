@@ -144,7 +144,7 @@ func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                    keyEquivalent: "")
     baseImageItem.target = delegate
     wsMenu.addItem(baseImageItem)
-    let updateAgentsItem = NSMenuItem(title: L("Update Agents in All Workspaces"),
+    let updateAgentsItem = NSMenuItem(title: L("Update Agents…"),
                                       action: #selector(ACAppDelegate.updateAgentsAction(_:)),
                                       keyEquivalent: "")
     updateAgentsItem.target = delegate

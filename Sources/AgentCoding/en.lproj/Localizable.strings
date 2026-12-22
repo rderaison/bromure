@@ -4659,14 +4659,16 @@
 "Earlier messages couldn't be loaded." = "Earlier messages couldn't be loaded.";
 
 // Update Agents
-"Update Agents in All Workspaces" = "Update Agents in All Workspaces";
 "Update Agents" = "Update Agents";
-"Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle." = "Every workspace gets the latest agents. Running ones restart with their conversation as soon as they’re idle.";
 "%d of %d workspaces" = "%d of %d workspaces";
 "Finish the agent being installed, then stop." = "Finish the agent being installed, then stop.";
 "Waiting" = "Waiting";
 "Updating…" = "Updating…";
 "Restarts when idle: %d" = "Restarts when idle: %d";
+"Update Agents…" = "Update Agents…";
+"Running agents restart with their conversation as soon as they’re idle." = "Running agents restart with their conversation as soon as they’re idle.";
+"Started for the update, then put back" = "Started for the update, then put back";
+"Deselect All" = "Deselect All";
 "The installed version doesn’t start." = "The installed version doesn’t start.";
 "Restart yourself: %d" = "Restart yourself: %d";
 "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them.";
