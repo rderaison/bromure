@@ -4,7 +4,7 @@ import Testing
 
 /// base/home/{proj/app, own/sub (Bromure's), to-own → own, to-out → base/srv, to-proj → proj}
 /// base/{srv/data, run-own (Bromure's, outside the home)}.
-private func withShareTree<T>(_ body: (_ base: String, _ home: String, _ excluded: [String]) async throws -> T) async throws -> T {
+func withShareTree<T>(_ body: (_ base: String, _ home: String, _ excluded: [String]) async throws -> T) async throws -> T {
     let fm = FileManager.default
     let made = try shortTempDir()
     defer { try? fm.removeItem(atPath: made) }
