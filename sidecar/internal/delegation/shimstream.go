@@ -173,6 +173,12 @@ func (s *shimStream) inputClosed() {
 	s.mu.Unlock()
 }
 
+func (s *shimStream) isInputOpen() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.inputOpen
+}
+
 // watchdog: calls past their deadline. On the stream the reader is on, that
 // stream is shut down (the reader answers them at its end, after any reply
 // it already read); on one the reader has left, answered here (orphans).

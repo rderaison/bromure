@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -171,11 +172,7 @@ func codexRollouts(since time.Time, n int) []string {
 		}
 		return nil
 	})
-	for i := 1; i < len(all); i++ {
-		for j := i; j > 0 && all[j].t.After(all[j-1].t); j-- {
-			all[j], all[j-1] = all[j-1], all[j]
-		}
-	}
+	sort.SliceStable(all, func(i, j int) bool { return all[i].t.After(all[j].t) })
 	out := []string{}
 	for i := 0; i < len(all) && i < n; i++ {
 		out = append(out, all[i].p)

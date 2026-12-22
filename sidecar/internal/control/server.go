@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -120,10 +121,14 @@ func (s *Server) acceptLoop() {
 	for {
 		c, err := s.l.Accept()
 		if err != nil {
-			if !strings.Contains(err.Error(), "closed") {
-				logx.Printf("control: accept failed: %v", err)
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			// Out of descriptors for a moment, or a caller gone already:
+			// the next ones still want an answer.
+			logx.Printf("control: accept failed: %v", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
 		s.wg.Add(1)
 		go func() {

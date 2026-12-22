@@ -250,7 +250,7 @@ func (ss *session) startDelegationMCP(req *ssh.Request) {
 		logx.Printf("delegation-mcp: stream -> channel")
 		go ss.pump(st)
 		return true
-	}, nil)
+	}, func() bool { return !ss.closed.Load() })
 }
 
 type halfCloser interface {

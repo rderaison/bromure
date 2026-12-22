@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -105,4 +106,40 @@ func TestPendingSendIs202(t *testing.T) {
 			t.Errorf("%v: %d", out, got)
 		}
 	}
+}
+
+type flakyListener struct {
+	net.Listener
+	fail int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fail > 0 {
+		l.fail--
+		return nil, errors.New("accept: too many open files")
+	}
+	return l.Listener.Accept()
+}
+
+func TestAcceptGoesOnAfterAnError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Route: func(*Request) Response { return JSON(200, map[string]any{}) }}
+	ended := make(chan struct{})
+	go func() { s.Serve(&flakyListener{ln, 2}); close(ended) }()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	io.WriteString(c, "GET / HTTP/1.1\r\n\r\n")
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b := make([]byte, 15)
+	if _, err := io.ReadFull(c, b); err != nil || string(b) != "HTTP/1.1 200 OK" {
+		t.Fatalf("%q %v", b, err)
+	}
+	ln.Close()
+	<-ended
 }

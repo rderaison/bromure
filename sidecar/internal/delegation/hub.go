@@ -16,6 +16,7 @@ package delegation
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"sync"
@@ -213,10 +214,12 @@ func (h *Hub) acceptLoop(ln net.Listener) {
 	for {
 		c, err := ln.Accept()
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				continue
+			if errors.Is(err, net.ErrClosed) {
+				return
 			}
-			return
+			logx.Printf("delegation: accept failed: %v", err)
+			time.Sleep(100 * time.Millisecond)
+			continue
 		}
 		s := Watch(c)
 		if h.relay(s) {

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -44,10 +45,13 @@ type Mapper struct {
 	Windows bool
 }
 
+var defMu sync.Mutex
 var def *Mapper
 
 // Default is the mapper for this machine.
 func Default() *Mapper {
+	defMu.Lock()
+	defer defMu.Unlock()
 	if def == nil {
 		home, _ := os.UserHomeDir()
 		if runtime.GOOS == "windows" {
@@ -61,7 +65,11 @@ func Default() *Mapper {
 }
 
 // SetDefaultForTest replaces Default().
-func SetDefaultForTest(m *Mapper) { def = m }
+func SetDefaultForTest(m *Mapper) {
+	defMu.Lock()
+	def = m
+	defMu.Unlock()
+}
 
 // --- Windows helpers -------------------------------------------------------
 

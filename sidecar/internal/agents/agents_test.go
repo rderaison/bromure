@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -44,5 +45,18 @@ func TestNpmShimResolvesToNode(t *testing.T) {
 	got := Command("faketool")
 	if len(got) != 2 || got[0] != filepath.Join(dir, "node.exe") || got[1] != script {
 		t.Fatalf("Command = %v", got)
+	}
+}
+
+func TestInstallerOutputByLine(t *testing.T) {
+	var got []string
+	w := &lineWriter{onLine: func(l string) { got = append(got, l) }}
+	for _, chunk := range []string{"one\ntw", "o\r\n\x1b[1m50%\x1b[0m\r100%\r", "failed: no net", "work"} {
+		w.Write([]byte(chunk))
+	}
+	w.flush()
+	w.Write([]byte("late\n"))
+	if strings.Join(got, "|") != "one|two|50%|100%|failed: no network" {
+		t.Fatalf("%q", got)
 	}
 }
