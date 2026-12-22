@@ -388,6 +388,38 @@ struct GuardedTypeTests {
         #expect(!AgentPhrases.menuOpen("● Done. Steps:\n  1. Install\n  2. Run\n\n❯ \n"))
     }
 
+    /// Screens with a live input box or a dialog, and whether a menu is up.
+    static let menuScreens: [(String, String, Bool)] = {
+        let rule = String(repeating: "─", count: 50)
+        let box = "\n\n\(rule)\n❯\u{00a0}\n\(rule)\n  ? for shortcuts\n"
+        let named = "\n\(rule) my-session ──\n❯\u{00a0}\n\(rule)\n"
+        return [
+            ("claude", "❯ 1. fix the parser\n● Done." + box, false),
+            ("claude", "● Press Esc to cancel, or ↑/↓ to move." + box, false),
+            ("claude", "❯ 1. fix the parser\n● Done." + named, false),
+            ("claude", claudePermission, true),
+            ("claude", "❯ hello\n\(rule)\n" + claudePermission, true),
+            ("claude", " ❯ No, exit\n   Yes, I trust this folder\n Enter to confirm · Esc to cancel", true),
+            ("codex", "• It says Enter to confirm.\n\n› Ask Codex to do anything\n\n  gpt-5 · 90% left", false),
+            ("codex", "› run it\n\n  Would you like to run it?\n› 1. Yes\n  2. No\n  Press enter to confirm or esc to cancel", true),
+            ("kimi", kimiApproval, true),
+            // Its dialogs may sit above a box that stays: held, to be safe.
+            ("grok", "● Esc to cancel" + box, true),
+        ]
+    }()
+
+    @Test("What the conversation says above a live input box is no menu; the guest's check agrees with the host's")
+    func conversationIsNoMenu() {
+        for (agent, screen, open) in Self.menuScreens {
+            #expect(AgentPhrases.menuOpen(screen, agent: agent) == open, "host \(agent): \(screen)")
+            // The guest's own pipeline, tmux standing in for the capture.
+            let b64 = Data(screen.utf8).base64EncodedString()
+            let cmd = "tmux() { echo \(b64) | base64 -d; }; _bt=@1; _ba=\(agent); \(PaneTypeGuard.menuFunction)_bm && echo OPEN || echo CLEAR"
+            let out = Self.sh(cmd, env: ["LC_ALL": "en_US.UTF-8"])
+            #expect(out.contains("OPEN") == open, "guest \(agent): \(screen) → \(out)")
+        }
+    }
+
     @Test("Every agent-bound type command (the composer's too) holds on a menu, in the same guest command")
     func composerCommandIsMenuGuarded() {
         let t = PaneTarget.chat(window: 2, windowID: "@4", display: "QH1", worktree: nil)

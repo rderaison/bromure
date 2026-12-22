@@ -71,6 +71,33 @@ enum AgentScreen {
         return t.count == 1 || t.dropFirst().first.map { $0 == " " || $0 == "\u{00a0}" } == true
     }
 
+    /// Agents whose dialogs REPLACE their input box: with the box on screen,
+    /// none is up. The others may draw a dialog above a box that stays.
+    static let dialogReplacesComposer: Set<String> = ["claude", "codex"]
+
+    /// The row of the agent's input box, nil when none shows (a dialog took
+    /// its place) or the agent isn't one of `dialogReplacesComposer`. Claude
+    /// draws it right under a rule (which may carry the session's name);
+    /// Codex's is the last "›" row. A numbered row is a dialog's option.
+    static func composerRow(_ lines: [String], agent: String?) -> Int? {
+        guard let agent, dialogReplacesComposer.contains(agent),
+              let at = lines.indices.last(where: { glyphRow(lines[$0]) }),
+              numberedRow(lines[at]) == nil else { return nil }
+        if at > lines.startIndex {
+            let above = lines[at - 1]
+            if isRule(above) || above.trimmingCharacters(in: .whitespaces).hasPrefix("───") { return at }
+        }
+        let glyph = unboxed(lines[at]).trimmingCharacters(in: .whitespaces).first
+        return agent == "codex" && glyph == "›" ? at : nil
+    }
+
+    /// The lines a dialog's wording may be read from: what is under the
+    /// input box while it shows, else all of them. The conversation above
+    /// the box quotes dialogs ("Esc to cancel", "Select login method").
+    static func dialogLines(_ lines: [String], agent: String?) -> [String] {
+        composerRow(lines, agent: agent).map { Array(lines[($0 + 1)...]) } ?? lines
+    }
+
     private static func numberedMenu(_ lines: [String], after from: Int) -> Menu? {
         let rows = lines.enumerated().compactMap { i, l -> (Int, NumberedRow)? in
             guard i > from, let r = numberedRow(l) else { return nil }
@@ -735,12 +762,17 @@ enum AgentScreen {
     /// came up over a diff with `# "Not logged in". Then exec …` in it).
     static func loginShown(_ lines: [String], agent: String?) -> Bool {
         let phrases = AgentPhrases.phrases(.login, agent: agent)
-        for raw in lines {
+        // A dialog's own wording can't be a dialog above a live input box.
+        let dialogFrom = composerRow(lines, agent: agent).map { $0 + 1 } ?? lines.startIndex
+        for (i, raw) in lines.enumerated() {
             let line = AgentPhrases.normalize(raw)
             for phrase in phrases {
                 guard let r = line.range(of: phrase) else { continue }
                 if Self.quoted(line, at: r) { continue }
-                if !AgentPhrases.everydayLogin.contains(phrase) { return true }
+                if !AgentPhrases.everydayLogin.contains(phrase) {
+                    if i >= dialogFrom { return true }
+                    continue
+                }
                 if Self.isStatusMention(line, at: r) { return true }
             }
         }
@@ -849,7 +881,6 @@ enum AgentPhrases {
                 "exceeded your current quota", "overloaded_error", "session limit reached",
                 "out of credits", "too many requests", "monthly spend limit",
             ],
-            .generic: ["no model configured", "failed to run prompt", "exited with status"],
             .footer: [
                 "↑/↓", "↑↓", "enter to select", "enter to confirm", "esc to cancel", "esc to close",
                 "esc to exit", "esc close", "press enter to continue", "press enter to confirm",
@@ -883,6 +914,7 @@ enum AgentPhrases {
                      "oauth login expired", "login required"],
             .auth: ["provider.auth_error", "authorization failed", "llm not set", "oauth login expired"],
             .quota: ["provider.rate_limit", "insufficient balance"],
+            .generic: ["no model configured", "failed to run prompt"],
             .trust: ["trust this folder?", "don't trust"],
             .permission: ["run this command?", "write this file?", "apply these edits?", "approve once",
                           "approve for this session"],
@@ -936,6 +968,18 @@ enum AgentPhrases {
         return phrases(topic, agent: agent).contains { t.contains($0) }
     }
 
+    /// Every phrase of `topic` in `line` sits inside a quoted string.
+    static func onlyQuoted(_ line: String, _ topic: Topic, agent: String?) -> Bool {
+        let t = normalize(line)
+        for p in phrases(topic, agent: agent) {
+            guard let r = t.range(of: p) else { continue }
+            let before = t[..<r.lowerBound]
+            let open = before.filter { $0 == "\"" }.count % 2 == 1 || before.filter { $0 == "`" }.count % 2 == 1
+            if !open { return false }
+        }
+        return true
+    }
+
     /// Sign-in wording that also turns up in ordinary text — code the agent
     /// prints, a diff, a chat answer about logins. It counts only as the
     /// agent's own status line says it (see `AgentScreen.loginShown`); the
@@ -965,11 +1009,26 @@ enum AgentPhrases {
         return (Array(Set(footers)).sorted() + rows).joined(separator: "|")
     }
 
+    /// An awk program for the guest: `AgentScreen.dialogLines` over a
+    /// lowercased screen, `ag` being the agent in front.
+    static let dialogLinesAwk: String = {
+        let nbsp = "\u{00a0}"
+        let glyphs = "(❯|›|▶|➤|►|→)"
+        return "{l[NR]=$0} END{g=0;c=0;for(i=1;i<=NR;i++){s=l[i];sub(/^[ \\t]*(│|┃|\\|)?[ \\t]*/,\"\",s);"
+            + "if(s~/^\(glyphs)([ \\t]|\(nbsp)|$)/){g=i;b=s}}"
+            + "if(g>0&&(ag==\"claude\"||ag==\"codex\")){t=b;sub(/^\(glyphs)([ \\t]|\(nbsp))*/,\"\",t);"
+            + "if(t!~/^\\[?[0-9]+(\\]|[.)]| \\()/){p=l[g-1];gsub(/[ \\t]/,\"\",p);q=p;"
+            + "gsub(/─|━|═|╭|╮|╰|╯|┌|┐|└|┘|╌|┄/,\"\",q);"
+            + "if((p!=\"\"&&q==\"\")||index(p,\"───\")==1||(ag==\"codex\"&&index(b,\"›\")==1))c=g}}"
+            + "for(i=c+1;i<=NR;i++)print l[i]}"
+    }()
+
     /// `menuOpenRegex` on the host side, for a screen already captured
-    /// (`tmux capture-pane -p`): its bottom 30 rows, lowercased.
-    static func menuOpen(_ screen: String) -> Bool {
-        let tail = screen.split(separator: "\n", omittingEmptySubsequences: false).suffix(30)
-            .joined(separator: "\n").lowercased()
+    /// (`tmux capture-pane -p`): its bottom 30 rows, lowercased. `agent`:
+    /// who holds the pane, so its input box is told from a dialog.
+    static func menuOpen(_ screen: String, agent: String? = nil) -> Bool {
+        let rows = screen.split(separator: "\n", omittingEmptySubsequences: false).suffix(30).map(String.init)
+        let tail = AgentScreen.dialogLines(rows, agent: agent).joined(separator: "\n").lowercased()
         if phrases(.footer, agent: nil).contains(where: { tail.contains($0) }) { return true }
         return tail.range(of: "(❯|▶) *[0-9]+[.)]|[0-9] \\((●|○)\\)", options: .regularExpression) != nil
     }

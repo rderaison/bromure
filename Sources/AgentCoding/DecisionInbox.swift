@@ -603,7 +603,9 @@ final class DecisionInboxModel {
            let screen = await host.inboxScreen(s) {
             switch TerminalScan.classify(screen, agent: s.tool.rawValue) {
             case .prompt(let p)? where p.kind != .notice: detail.prompt = p
-            case .failure(let f)?: detail.failure = f
+            case .failure(let f)?
+                where f.stands(in: items, busy: BeautifiedSessionModel.screenShowsBusy(screen), settled: true):
+                detail.failure = f
             default: break
             }
         }

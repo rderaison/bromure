@@ -374,4 +374,71 @@ struct SessionFailureTests {
         // An answer from an earlier turn doesn't count for the new prompt.
         #expect(!SessionFailure.modelAnswered(since: [item(.assistantText("Done.")), prompt]))
     }
+
+    // MARK: The conversation shares the screen with the agent's own messages
+
+    private static func item(_ k: TranscriptItem.Kind) -> TranscriptItem { TranscriptItem(id: 0, kind: k, timestamp: nil) }
+    private static let rule = String(repeating: "─", count: 60)
+    /// `said` above Claude's live input box.
+    private static func chat(_ said: String) -> String {
+        "\(said)\n\n\(rule)\n❯\u{00a0}\n\(rule)\n  ? for shortcuts"
+    }
+
+    @Test("Ordinary output that mentions an error is not a failure",
+          arguments: ["make: *** [all] exited with status 2", "The command exited with status 1.",
+                      "❯ why do I get rate limit exceeded?", "Sources/x.swift:849: \"overloaded_error\",",
+                      "  849 + case .quota: \"too many requests\"", "// 401 unauthorized means the key is bad",
+                      "I match the text \"rate limit exceeded\" on screen."])
+    func mentionsAreNotFailures(_ line: String) {
+        #expect(SessionFailure.detect(inScreen: line, agent: "claude") == nil)
+    }
+
+    @Test("Prose about an error never stands: while it streams, once it's in the transcript, or in a tool's output")
+    func proseDoesNotStand() throws {
+        let prompt = Self.item(.userText("explain the retry code"))
+        let line = "● The API returns too many requests when the token expired."
+        let f = try #require(SessionFailure.detect(inScreen: Self.chat(line), agent: "claude"))
+        #expect(f.evidence == .wording)
+        // Being written: on screen before the transcript has it.
+        #expect(!f.stands(in: [prompt], busy: true, settled: true))
+        #expect(!f.stands(in: [prompt], busy: false, settled: false))
+        // Written.
+        #expect(!f.stands(in: [prompt, Self.item(.assistantText("The API returns **too many requests** when the token expired."))],
+                          busy: false, settled: true))
+        // A running tool prints it (even as an error line).
+        let running = Self.item(.toolUse(name: "Bash", summary: "make test", detail: "{}"))
+        let e = try #require(SessionFailure.detect(inScreen: "Error: rate limit exceeded", agent: "claude"))
+        #expect(e.evidence == .errorLine)
+        #expect(!e.stands(in: [prompt, running], busy: true, settled: true))
+        // It printed it, and the agent went on.
+        #expect(!e.stands(in: [prompt, running, Self.item(.toolResult(tool: "Bash", content: "Error: rate limit exceeded", isError: true))],
+                          busy: false, settled: true))
+    }
+
+    @Test("Real failures still stand")
+    func realFailuresStand() throws {
+        let prompt = Self.item(.userText("hello"))
+        // A retry loop: busy, and nothing in the transcript yet.
+        let retry = try #require(SessionFailure.detect(inScreen: claude401, agent: "claude"))
+        #expect(retry.stands(in: [prompt], busy: true, settled: false))
+        // …also in the middle of a turn.
+        #expect(retry.stands(in: [prompt, Self.item(.assistantText("Looking."))], busy: true, settled: false))
+        // A banner that stays on an idle screen.
+        let out = try #require(SessionFailure.detect(inScreen: Self.chat("Credit balance is too low."), agent: "claude"))
+        #expect(out.stands(in: [prompt], busy: false, settled: true))
+        // An agent that died.
+        let died = try #require(SessionFailure.detect(
+            inScreen: "[bromure-ac] starting kimi…\nerror: no such model\n[bromure-ac] kimi exited with status 1", agent: "kimi"))
+        #expect(died.kind == .generic && died.stands(in: [prompt], busy: false, settled: false))
+    }
+
+    @Test("A dialog quoted above Claude's live input box raises no card")
+    func quotedDialogs() {
+        for said in ["● Quick safety check: it asks about the folder", "● Select login method: is its title",
+                     "● Paste code here if prompted"] {
+            #expect(TerminalPrompt.detect(inScreen: Self.chat(said), agent: "claude") == nil, "\(said)")
+        }
+        #expect(TerminalPrompt.detect(inScreen: trustDialog, agent: "claude")?.kind == .trust)
+        #expect(TerminalPrompt.detect(inScreen: loginMenu, agent: "claude")?.kind == .login)
+    }
 }

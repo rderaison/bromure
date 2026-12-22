@@ -2570,9 +2570,13 @@ enum PaneTypeGuard {
 
     /// Defines `_bm`: true while a menu, picker or approval dialog is up in
     /// "$_bt" — any agent's picker footer, or a highlighted numbered row
-    /// (`AgentPhrases.menuOpenRegex`), in the bottom of the screen.
+    /// (`AgentPhrases.menuOpenRegex`), in the bottom of the screen. What
+    /// sits above the live input box of the agent `_bg` found (`_ba`) is
+    /// the conversation, never a menu: a message starting "1." or an answer
+    /// quoting "Esc to cancel" held every later message while it showed.
     nonisolated static var menuFunction: String {
         "_bm() { tmux capture-pane -p -t \"$_bt\" 2>/dev/null | tail -n 30 | tr '[:upper:]' '[:lower:]' "
+            + "| awk -v ag=\"$_ba\" '\(AgentPhrases.dialogLinesAwk)' "
             + "| grep -qE '\(AgentPhrases.menuOpenRegex)'; }; "
     }
 

@@ -17,6 +17,17 @@ struct SessionFailure: Equatable {
     let detail: String
     /// Which engine, when `kind == .blocked`.
     var blockedBy: BromureBlock? = nil
+    /// How sure the screen makes it (`stands`).
+    var evidence: Evidence = .recorded
+
+    enum Evidence: Equatable {
+        /// The agent's own record, Bromure's block, or the launcher's line.
+        case recorded
+        /// A line that leads with the error ("API Error: …", "401 …").
+        case errorLine
+        /// Error wording somewhere in a line: prose says it too.
+        case wording
+    }
 
     var headline: String {
         switch kind {
@@ -32,8 +43,8 @@ struct SessionFailure: Equatable {
     // its transcript, typed (`recorded(in:)`); the screen is read for what
     // never reaches it — a retry loop in progress, a logged-out banner at
     // startup. Deliberately phrase-specific — bare "error"/"401" are NOT
-    // triggers — and a false positive self-heals the instant real
-    // transcript content returns.
+    // triggers — and the screen shows the conversation too, so a match is
+    // only a candidate: `stands` weighs it against the transcript.
 
     static func detect(inScreen screen: String, agent: String? = nil) -> SessionFailure? {
         detect(tail: terminalTail(screen), agent: agent)
@@ -79,7 +90,10 @@ struct SessionFailure: Equatable {
             case .userText: return false
             case .toolUse, .thinking, .question, .todo: return true
             case .assistantText(let t):
-                if !AgentPhrases.matches(t, .auth, agent: nil) { return true }
+                // Only an error logged as an answer isn't one; an answer
+                // about sign-ins is.
+                if lineEvidence(t.split(whereSeparator: \.isNewline).first.map(String.init) ?? "") != .errorLine
+                    || !AgentPhrases.matches(t, .auth, agent: nil) { return true }
             default: continue
             }
         }
@@ -90,13 +104,22 @@ struct SessionFailure: Equatable {
     /// once). Bottom-up: the lowest matching line is the current state.
     /// `agent`: the tab's agent, for the wording only it uses (nil = any).
     static func detect(tail: [String], agent: String? = nil) -> SessionFailure? {
+        var evidence = Evidence.wording
         func match(_ topic: AgentPhrases.Topic) -> String? {
             for raw in tail.reversed() {
                 let line = raw.trimmingCharacters(in: .whitespaces)
-                guard !line.isEmpty else { continue }
-                if AgentPhrases.matches(line, topic, agent: agent) { return clean(line) }
+                guard !line.isEmpty, AgentPhrases.matches(line, topic, agent: agent),
+                      let e = lineEvidence(raw) else { continue }
+                if e == .wording, AgentPhrases.onlyQuoted(line, topic, agent: agent) { continue }
+                evidence = e
+                return clean(line)
             }
             return nil
+        }
+        func found(_ kind: Kind, _ detail: String) -> SessionFailure {
+            var f = SessionFailure(kind: kind, detail: detail)
+            f.evidence = evidence
+            return f
         }
         // Bromure's own block, as the agent printed it (its body names us).
         for raw in tail.reversed() {
@@ -106,8 +129,8 @@ struct SessionFailure: Equatable {
                 return f
             }
         }
-        if let d = match(.quota) { return SessionFailure(kind: .quota, detail: d) }
-        if let d = match(.auth)  { return SessionFailure(kind: .auth,  detail: d) }
+        if let d = match(.quota) { return found(.quota, d) }
+        if let d = match(.auth)  { return found(.auth, d) }
         // The launcher's "<tool> exited with status N": what the agent said
         // before it went is the useful part.
         if let d = TerminalScan.earlyExitReason(tail.joined(separator: "\n")) {
@@ -116,8 +139,74 @@ struct SessionFailure: Equatable {
         // The agent stopped before it could start a turn — a run that died
         // on configuration (Kimi: "No model configured") or a launcher that
         // reported a non-zero exit.
-        if let d = match(.generic) { return SessionFailure(kind: .generic, detail: d) }
+        if let d = match(.generic) { return found(.generic, d) }
         return nil
+    }
+
+    /// What a screen line can be worth as an error: nil for one that can't
+    /// be the agent's own message (the user's text after a prompt glyph,
+    /// code, a diff, a grep hit), `errorLine` when it leads with the error.
+    static func lineEvidence(_ raw: String) -> Evidence? {
+        let unboxed = AgentScreen.unboxed(raw).trimmingCharacters(in: .whitespaces)
+        if let g = unboxed.first, "❯›>".contains(g) { return nil }
+        let body = unboxed.drop { c in
+            c.isWhitespace || "●⏺⎿✗✘⚠•*■∗·✻✽✶✳✢".contains(c)
+        }.lowercased()
+        if body.hasPrefix("#") || body.hasPrefix("//") || body.hasPrefix("+") { return nil }
+        if body.range(of: #"^\d+\s*[+-]\s|^\S+:\d+[:-]"#, options: .regularExpression) != nil { return nil }
+        let lead = #"^((api|stream|request|fatal|provider|network) )?error\b|^(http )?[45]\d\d\b|^unexpected status|^[a-z_]+_error\b"#
+        return body.range(of: lead, options: .regularExpression) != nil ? .errorLine : .wording
+    }
+
+    /// Whether a failure read off the screen is the agent's state, and not
+    /// the conversation showing on the same screen. `busy`: the agent's
+    /// working line is up. `settled`: the same line stood for a while (an
+    /// answer being written is on screen before the transcript has it).
+    func stands(in items: [TranscriptItem], busy: Bool, settled: Bool) -> Bool {
+        guard evidence != .recorded else { return true }
+        let last = items.last { if case .todo = $0.kind { false } else { true } }
+        // A tool is running: what the screen shows is its output.
+        if case .toolUse? = last?.kind { return false }
+        if Self.echoed(detail, in: items) { return false }
+        switch evidence {
+        case .recorded: return true
+        case .errorLine:
+            // Once the model answered, only its retry loop is news: a final
+            // error is in the transcript, typed.
+            return !Self.modelAnswered(since: items) || detail.lowercased().contains("retry")
+        case .wording:
+            return settled && !busy && !Self.modelAnswered(since: items)
+        }
+    }
+
+    /// Whether the conversation itself says this terminal line: letters and
+    /// digits only, so the TUI's rendering of markdown (no backticks,
+    /// wrapped lines) still matches the transcript's source.
+    static func echoed(_ line: String, in items: [TranscriptItem]) -> Bool {
+        func norm(_ s: Substring) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
+        let d = norm(line[...])
+        guard d.count >= 8 else { return false }
+        // The middle of it: the line's ends may be cut or decorated.
+        let window = 32
+        let start = d.index(d.startIndex, offsetBy: max(0, (d.count - window) / 2))
+        let probe = String(d[start...].prefix(window))
+        for item in items.suffix(30).reversed() {
+            let text: String
+            switch item.kind {
+            case .assistantText(let t), .thinking(let t), .userText(let t): text = t
+            case .toolResult(_, let c, _): text = c
+            case .toolUse(_, _, let detail): text = detail
+            default: continue
+            }
+            // A long output shows by its ends.
+            let cap = 16_384
+            if text.utf8.count <= cap * 2 {
+                if norm(text[...]).contains(probe) { return true }
+            } else if norm(text.prefix(cap)).contains(probe) || norm(text.suffix(cap)).contains(probe) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Strip a TUI box/bullet gutter (either end) and clamp length so the
@@ -282,7 +371,8 @@ struct TerminalPrompt: Equatable {
     private static func detectDialog(tail: [String], agent: String?) -> TerminalPrompt? {
         // Indentation kept (it aligns an unnumbered menu); trailing blanks off.
         let lines = tail.map { String($0.reversed().drop(while: \.isWhitespace).reversed()) }
-        let screen = lines.joined(separator: "\n")
+        // Wording names a dialog only where one can be (`dialogLines`).
+        let screen = AgentScreen.dialogLines(lines, agent: agent).joined(separator: "\n")
         let low = AgentPhrases.normalize(screen)
 
         // Sign-in: a sign-in URL or a device code on screen (any agent, any

@@ -6,6 +6,7 @@
 // shapes the Mac's own tests pin.
 
 import { bromureBlockHeadline, bromureBlockOf, type BromureBlock } from '../stage/transcript/parse';
+import type { TranscriptItem } from '../stage/transcript/types';
 
 /** One selectable row of a dialog the agent put up ("1. Yes, proceed"). */
 export interface LoginOption { index: number; label: string; detail?: string }
@@ -63,7 +64,6 @@ const TABLE: Record<string, Partial<Record<Topic, string[]>>> = {
       'exceeded your current quota', 'overloaded_error', 'session limit reached',
       'out of credits', 'too many requests', 'monthly spend limit',
     ],
-    generic: ['no model configured', 'failed to run prompt', 'exited with status'],
     footer: [
       '↑/↓', '↑↓', 'enter to select', 'enter to confirm', 'esc to cancel', 'esc to close',
       'esc to exit', 'esc close', 'press enter to continue', 'press enter to confirm',
@@ -96,6 +96,7 @@ const TABLE: Record<string, Partial<Record<Topic, string[]>>> = {
       'oauth login expired', 'login required'],
     auth: ['provider.auth_error', 'authorization failed', 'llm not set', 'oauth login expired'],
     quota: ['provider.rate_limit', 'insufficient balance'],
+    generic: ['no model configured', 'failed to run prompt'],
     trust: ['trust this folder?', "don't trust"],
     permission: ['run this command?', 'write this file?', 'apply these edits?', 'approve once',
       'approve for this session'],
@@ -419,6 +420,19 @@ export function partialDialog(lines: string[]): { firstRow: number; footer: numb
   return { firstRow: Math.min(...rows), footer };
 }
 
+/** Agents whose dialogs replace their input box (AgentScreen.dialogReplacesComposer). */
+const DIALOG_REPLACES_COMPOSER = ['claude', 'codex'];
+
+/** The row of the agent's live input box, -1 when none shows. */
+export function composerRow(lines: string[], agent?: string | null): number {
+  if (!agent || !DIALOG_REPLACES_COMPOSER.includes(agent)) return -1;
+  let at = lines.length - 1;
+  while (at >= 0 && !glyphRow(lines[at])) at--;
+  if (at < 0 || numberedRow(lines[at])) return -1;
+  if (at > 0 && (isRule(lines[at - 1]) || trimWS(lines[at - 1]).startsWith('───'))) return at;
+  return agent === 'codex' && first(trimWS(unboxed(lines[at]))) === '›' ? at : -1;
+}
+
 export function checklist(lines: string[]): Checklist | null {
   interface Row { at: number; label: string; checked: boolean; cursor: boolean }
   const row = (i: number): Row | null => {
@@ -664,13 +678,17 @@ function isStatusMention(line: string, at: number): boolean {
 
 export function loginShown(lines: string[], agent?: string | null): boolean {
   const ps = phrases('login', agent);
-  for (const raw of lines) {
+  const dialogFrom = composerRow(lines, agent) + 1;
+  for (const [i, raw] of lines.entries()) {
     const line = normalize(raw);
     for (const p of ps) {
       const r = line.indexOf(p);
       if (r < 0) continue;
       if (quoted(line, r, p.length)) continue;
-      if (!EVERYDAY_LOGIN.has(p)) return true;
+      if (!EVERYDAY_LOGIN.has(p)) {
+        if (i >= dialogFrom) return true;
+        continue;
+      }
       if (isStatusMention(line, r)) return true;
     }
   }
@@ -782,7 +800,7 @@ export function terminalTail(screen: string, n = 45): string[] {
 
 function detectDialog(tail: string[], agent?: string | null): TerminalPrompt | null {
   const lines = tail.map(l => l.replace(/\s+$/u, ''));
-  const screen = lines.join('\n');
+  const screen = lines.slice(composerRow(lines, agent) + 1).join('\n');
   const low = normalize(screen);
   const url = signInURL(lines, agent);
   const loginWords = loginShown(lines, agent);
@@ -839,7 +857,9 @@ export function detectPrompt(tail: string[], agent?: string | null): TerminalPro
 }
 
 export type FailureKind = 'auth' | 'quota' | 'generic' | 'blocked';
-export interface SessionFailure { kind: FailureKind; detail: string; blockedBy?: BromureBlock }
+/** How sure the screen makes a failure (SessionFailure.Evidence). */
+export type Evidence = 'recorded' | 'errorLine' | 'wording';
+export interface SessionFailure { kind: FailureKind; detail: string; blockedBy?: BromureBlock; evidence?: Evidence }
 
 /** SessionFailure.headline. */
 export function failureHeadline(f: SessionFailure): string {
@@ -882,12 +902,40 @@ export function earlyExitReason(screen: string, tool?: string): string | null {
   return count(reason) > 200 ? chars(reason).slice(0, 200).join('') + '…' : reason;
 }
 
+/** What a screen line can be worth as an error; null when it can't be the
+ *  agent's own message (SessionFailure.lineEvidence). */
+export function lineEvidence(raw: string): Evidence | null {
+  const u = trimWS(unboxed(raw));
+  if ('❯›>'.includes(first(u) ?? ' ')) return null;
+  const body = u.replace(/^[\s●⏺⎿✗✘⚠•*■∗·✻✽✶✳✢]+/u, '').toLowerCase();
+  if (body.startsWith('#') || body.startsWith('//') || body.startsWith('+')) return null;
+  if (/^\d+\s*[+-]\s|^\S+:\d+[:-]/.test(body)) return null;
+  return /^((api|stream|request|fatal|provider|network) )?error\b|^(http )?[45]\d\d\b|^unexpected status|^[a-z_]+_error\b/.test(body)
+    ? 'errorLine' : 'wording';
+}
+
+function onlyQuoted(line: string, topic: Topic, agent?: string | null): boolean {
+  const t = normalize(line);
+  for (const p of phrases(topic, agent)) {
+    const r = t.indexOf(p);
+    if (r < 0) continue;
+    const before = t.slice(0, r);
+    if ((before.split('"').length - 1) % 2 === 0 && (before.split('`').length - 1) % 2 === 0) return false;
+  }
+  return true;
+}
+
 export function detectFailure(tail: string[], agent?: string | null): SessionFailure | null {
+  let evidence: Evidence = 'wording';
   const match = (topic: Topic): string | null => {
     for (const raw of [...tail].reverse()) {
       const line = trimWS(raw);
       if (!line) continue;
-      if (matches(line, topic, agent)) return cleanLine(line);
+      if (!matches(line, topic, agent)) continue;
+      const e = lineEvidence(raw);
+      if (!e || (e === 'wording' && onlyQuoted(line, topic, agent))) continue;
+      evidence = e;
+      return cleanLine(line);
     }
     return null;
   };
@@ -895,12 +943,50 @@ export function detectFailure(tail: string[], agent?: string | null): SessionFai
     const b = bromureBlockOf(raw);
     if (b) return { kind: 'blocked', detail: cleanLine(raw), blockedBy: b };
   }
-  let d = match('quota'); if (d != null) return { kind: 'quota', detail: d };
-  d = match('auth'); if (d != null) return { kind: 'auth', detail: d };
+  let d = match('quota'); if (d != null) return { kind: 'quota', detail: d, evidence };
+  d = match('auth'); if (d != null) return { kind: 'auth', detail: d, evidence };
   const early = earlyExitReason(tail.join('\n'));
   if (early != null) return { kind: 'generic', detail: cleanLine(early) };
-  d = match('generic'); if (d != null) return { kind: 'generic', detail: d };
+  d = match('generic'); if (d != null) return { kind: 'generic', detail: d, evidence };
   return null;
+}
+
+/** Whether the conversation itself says this terminal line (SessionFailure.echoed). */
+function echoed(line: string, items: TranscriptItem[]): boolean {
+  const norm = (x: string) => x.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const d = norm(line);
+  if (d.length < 8) return false;
+  const probe = d.slice(Math.max(0, Math.floor((d.length - 32) / 2))).slice(0, 32);
+  const cap = 16_384;
+  for (const { kind: k } of items.slice(-30).reverse()) {
+    const text = k.t === 'assistantText' || k.t === 'thinking' || k.t === 'userText' ? k.text
+      : k.t === 'toolResult' ? k.content : k.t === 'toolUse' ? k.detail : null;
+    if (text == null) continue;
+    if (text.length <= cap * 2 ? norm(text).includes(probe)
+      : norm(text.slice(0, cap)).includes(probe) || norm(text.slice(-cap)).includes(probe)) return true;
+  }
+  return false;
+}
+
+/** The model has answered since the user's latest prompt (SessionFailure.modelAnswered). */
+function modelAnswered(items: TranscriptItem[]): boolean {
+  for (const { kind: k } of [...items].reverse()) {
+    if (k.t === 'userText') return false;
+    if (k.t === 'toolUse' || k.t === 'thinking' || k.t === 'question' || k.t === 'todo') return true;
+    if (k.t === 'assistantText'
+      && (lineEvidence(k.text.split(/\r?\n/).find(Boolean) ?? '') !== 'errorLine' || !matches(k.text, 'auth', null))) return true;
+  }
+  return false;
+}
+
+/** A failure read off the screen is the agent's state, not the
+ *  conversation showing on the same screen (SessionFailure.stands). */
+export function failureStands(f: SessionFailure, items: TranscriptItem[], busy: boolean): boolean {
+  if (!f.evidence || f.evidence === 'recorded') return true;
+  const last = [...items].reverse().find(i => i.kind.t !== 'todo');
+  if (last?.kind.t === 'toolUse' || echoed(f.detail, items)) return false;
+  if (f.evidence === 'errorLine') return !modelAnswered(items) || f.detail.toLowerCase().includes('retry');
+  return !busy && !modelAnswered(items);
 }
 
 export type TerminalState = { t: 'prompt'; p: TerminalPrompt } | { t: 'failure'; f: SessionFailure };

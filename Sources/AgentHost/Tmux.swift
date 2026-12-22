@@ -174,10 +174,10 @@ enum Tmux {
     /// foreground process group) -- checked before the paste and again
     /// before the Enter. A session's message never goes to the shell its
     /// agent left (it exited, or was suspended), which would run it (CWE-863).
-    static func type(_ idx: Int, _ text: String, patience: TimeInterval = 600,
+    static func type(_ idx: Int, _ text: String, agent: String? = nil, patience: TimeInterval = 600,
                      agentInFront: () -> Bool) {
         let deadline = Date().addingTimeInterval(patience)
-        while menuOpen(idx) {
+        while menuOpen(idx, agent: agent) {
             guard Date() < deadline else {
                 AgentHostLog.log("tmux: a dialog stayed open in window \(idx) — message not typed")
                 return
@@ -205,7 +205,7 @@ enum Tmux {
             return
         }
         Thread.sleep(forTimeInterval: 0.6)
-        if menuOpen(idx) {
+        if menuOpen(idx, agent: agent) {
             AgentHostLog.log("tmux: a dialog opened in window \(idx) before Enter — not submitted")
             return
         }
@@ -217,9 +217,9 @@ enum Tmux {
     }
 
     /// Whether a menu, picker or approval dialog is on the window's screen.
-    static func menuOpen(_ idx: Int) -> Bool {
+    static func menuOpen(_ idx: Int, agent: String? = nil) -> Bool {
         let r = run(["capture-pane", "-p", "-t", "\(session):\(idx)"])
-        return r.status == 0 && AgentPhrases.menuOpen(r.out)
+        return r.status == 0 && AgentPhrases.menuOpen(r.out, agent: agent)
     }
 
     static func sendKeys(_ idx: Int, _ keys: [String]) {

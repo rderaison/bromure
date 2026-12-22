@@ -452,12 +452,13 @@ final class SessionEngine: @unchecked Sendable {
     func command(_ id: UUID, _ action: String, _ body: [String: Any]) -> Result<[String: Any], HostError> {
         guard var s = session(id) else { return .failure(.notFound("unknown session")) }
         let live = s.windowIndex
+        let tool = s.tool
         switch action {
         case "resume":
             let message = (body["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             if let live {
                 if let message {
-                    DispatchQueue.global().async { Tmux.type(live, message) { Self.agentInForeground(live) } }
+                    DispatchQueue.global().async { Tmux.type(live, message, agent: tool) { Self.agentInForeground(live) } }
                 }
             } else {
                 let inner = Self.launchCommand(tool: s.tool, message: message,
@@ -475,7 +476,7 @@ final class SessionEngine: @unchecked Sendable {
         case "send":
             guard let text = body["text"] as? String, !text.isEmpty else { return .failure(.bad("text required")) }
             guard let live else { return command(id, "resume", ["message": text]) }
-            DispatchQueue.global().async { Tmux.type(live, text) { Self.agentInForeground(live) } }
+            DispatchQueue.global().async { Tmux.type(live, text, agent: tool) { Self.agentInForeground(live) } }
         case "keys":
             let keys = (body["keys"] as? [String]) ?? []
             guard let live, !keys.isEmpty, keys.count <= 12 else { return .failure(.bad("keys required on a live session")) }

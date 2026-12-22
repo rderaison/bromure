@@ -808,6 +808,10 @@ final class BeautifiedSessionModel: ObservableObject {
     /// often before any transcript exists, so a working-gated scan misses them.
     private var lastScanAt = Date.distantPast
     private static let scanInterval: TimeInterval = 2
+    /// How long error wording has to stay on screen before it's a failure.
+    private static let failureSettle: TimeInterval = 5
+    /// The candidate failure on screen, and since when.
+    private var failureSeen: (detail: String, since: Date)?
     /// Suppresses a stuck "working" after the user interrupts — a plain Esc
     /// doesn't reliably fire Claude's `Stop` hook, so `isWorking()` can stay true
     /// and the cue would spring back. See `WorkingGate`.
@@ -1988,15 +1992,15 @@ final class BeautifiedSessionModel: ObservableObject {
         // off the same screen would double it.
         if newPrompt?.kind == .picker, !pendingQuestionItems.isEmpty { newPrompt = nil }
         var newFailure: SessionFailure? = { if case .failure(let f) = state { return f } else { return nil } }()
-        // The terminal shows the agent's answers too: a line of prose that
-        // happens to carry a needle is the conversation, not a banner. The
-        // transcript holds the same words in that case.
-        if let f = newFailure, transcriptEchoes(f.detail) { newFailure = nil }
-        // A failed sign-in means the model can't answer at all: once it has
-        // answered since the latest prompt, any auth wording on screen is
-        // something it printed or ran (a grep through this very detector
-        // raised the card), not the agent's state.
-        if newFailure?.kind == .auth, SessionFailure.modelAnswered(since: parsedItems) { newFailure = nil }
+        // The terminal shows the conversation too: only a line that stands
+        // as the agent's own state is one (`SessionFailure.stands`).
+        if let f = newFailure {
+            if f.detail != failureSeen?.detail { failureSeen = (f.detail, now) }
+            let settled = now.timeIntervalSince(failureSeen?.since ?? now) >= Self.failureSettle
+            if !f.stands(in: parsedItems, busy: screenSaysBusy, settled: settled) { newFailure = nil }
+        } else {
+            failureSeen = nil
+        }
         // What the agent recorded in its transcript beats any banner read
         // off the screen: typed by the agent, and still true once the
         // banner scrolls away.
@@ -2131,30 +2135,9 @@ final class BeautifiedSessionModel: ObservableObject {
     }
 
     /// Whether a terminal line is a fragment of something the conversation
-    /// itself says (its last few turns): letters and digits only, so the
-    /// TUI's rendering of markdown (no backticks, wrapped lines) still
-    /// matches the transcript's source.
+    /// itself says.
     private func transcriptEchoes(_ line: String) -> Bool {
-        func norm(_ s: String) -> String {
-            s.lowercased().filter { $0.isLetter || $0.isNumber }
-        }
-        let d = norm(line)
-        guard d.count >= 24 else { return false }
-        let window = 32
-        let start = d.index(d.startIndex, offsetBy: max(0, (d.count - window) / 2))
-        let end = d.index(start, offsetBy: min(window, d.distance(from: start, to: d.endIndex)))
-        let probe = String(d[start..<end])
-        for item in parsedItems.suffix(8).reversed() {
-            let text: String
-            switch item.kind {
-            case .assistantText(let t), .thinking(let t), .userText(let t): text = t
-            case .toolResult(_, let c, _): text = c
-            case .toolUse(_, _, let detail): text = detail
-            default: continue
-            }
-            if norm(text).contains(probe) { return true }
-        }
-        return false
+        SessionFailure.echoed(line, in: parsedItems)
     }
 
     /// Answer Claude's folder-trust dialog inline (Down → "Yes, I trust this

@@ -22,14 +22,43 @@ var footerPhrases = []string{
 
 var menuRow = regexp.MustCompile(`(❯|▶) *[0-9]+[.)]|[0-9] \((●|○)\)`)
 
+var (
+	glyphRow    = regexp.MustCompile(`^\s*[│┃|]?\s*([❯›▶➤►→])(?:[ \x{00a0}\t]+(.*))?$`)
+	numberedRow = regexp.MustCompile(`^\[?[0-9]+(\]|[.)]| \()`)
+	ruleRow     = regexp.MustCompile(`^\s*([─━═╭╮╰╯┌┐└┘╌┄]+\s*$|───)`)
+)
+
+// dialogLines: the lines a dialog's wording may be read from — under the
+// input box while it shows, else all of them (AgentScreen.dialogLines).
+// Only for the agents whose dialogs replace their input box.
+func dialogLines(lines []string, agent string) []string {
+	if agent != "claude" && agent != "codex" {
+		return lines
+	}
+	for i := len(lines) - 1; i >= 0; i-- {
+		m := glyphRow.FindStringSubmatch(strings.TrimRight(lines[i], " \r"))
+		if m == nil {
+			continue
+		}
+		if numberedRow.MatchString(m[2]) {
+			return lines
+		}
+		if i > 0 && ruleRow.MatchString(lines[i-1]) || agent == "codex" && m[1] == "›" {
+			return lines[i+1:]
+		}
+		return lines
+	}
+	return lines
+}
+
 // MenuOpen: a menu, picker or approval dialog on a captured screen (its
-// bottom 30 rows) — AgentPhrases.menuOpen.
-func MenuOpen(screen string) bool {
+// bottom 30 rows) — AgentPhrases.menuOpen. agent: who holds the pane.
+func MenuOpen(screen, agent string) bool {
 	lines := strings.Split(screen, "\n")
 	if len(lines) > 30 {
 		lines = lines[len(lines)-30:]
 	}
-	tail := strings.ToLower(strings.Join(lines, "\n"))
+	tail := strings.ToLower(strings.Join(dialogLines(lines, agent), "\n"))
 	for _, p := range footerPhrases {
 		if strings.Contains(tail, p) {
 			return true
@@ -50,7 +79,7 @@ func (e *Engine) capture(idx int) (string, error) {
 
 func (e *Engine) menuOpen(idx int) bool {
 	s, err := e.capture(idx)
-	return err == nil && MenuOpen(s)
+	return err == nil && MenuOpen(s, e.foregroundAgent(idx))
 }
 
 // TypeResult is what `/vms/:id/type` reports (BROMURE_TYPE_OK / HELD /
