@@ -655,7 +655,8 @@ struct MobileSessionsSection: View {
                                          onRename: { renamingRoom = $0 }, onDelete: { deletingRoom = $0 })
                             }
                     }
-                    ForEach(put) { card($0) }
+                    // Only the cards on screen: there can be thousands.
+                    LazyVStack(alignment: .leading, spacing: 10) { ForEach(put) { card($0) } }
                 }
             }
         }

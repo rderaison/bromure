@@ -84,6 +84,7 @@ struct NativeMachineBadge: View {
 }
 
 struct SessionRowView: View {
+    static let height: CGFloat = 48
     let session: AgentSession
     let workspaceName: String
     let accentHex: String
@@ -219,7 +220,7 @@ struct SessionRowView: View {
         }
         .padding(.leading, 8 + CGFloat(min(depth, 3)) * 16)
         .padding(.trailing, 10)
-        .frame(height: 48)
+        .frame(height: Self.height)
         .background(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(selected ? Color.accentColor.opacity(0.16)
@@ -533,8 +534,12 @@ struct SessionSectionsView: View {
         model.profileRows.first { $0.id == id }?.accentHex ?? "#888888"
     }
 
+    /// The sessions by title, so each row finds its namesakes at once.
+    private var titled: [String: [AgentSession]] { Dictionary(grouping: store.sessions, by: \.title) }
+
     var body: some View {
         let list = sessions
+        let titled = titled
         let needsYou = list.filter { SessionHome.bucket(for: $0, in: model) == .needsYou }.count
         let open = expanded || !filter.isEmpty
         VStack(alignment: .leading, spacing: 1) {
@@ -552,7 +557,7 @@ struct SessionSectionsView: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 if list.isEmpty && activeRooms.isEmpty { emptyHint }
-                ForEach(activeRooms) { roomBlock($0, list) }
+                ForEach(activeRooms) { roomBlock($0, list, titled) }
                 // Grouped by state: what needs you first, ended folded away.
                 let loose = loose(list)
                 // Paused is one group: the sessions whose machine sleeps show,
@@ -567,9 +572,7 @@ struct SessionSectionsView: View {
                                            foldable: !stopped.isEmpty, folded: folded) {
                             withAnimation(.easeInOut(duration: 0.15)) { endedExpanded.toggle() }
                         }
-                        ForEach(Self.nested(folded ? group : group + stopped), id: \.session.id) {
-                            row($0.session, depth: $0.depth)
-                        }
+                        rows(Self.nested(folded ? group : group + stopped), titled)
                     }
                 }
             }
@@ -591,9 +594,12 @@ struct SessionSectionsView: View {
                                          else { archivedExpanded.toggle() }
                                      } })
                 if openArchived {
-                    ForEach(putRooms) { roomBlock($0, SessionHome.archived(matching)) }
+                    if !putRooms.isEmpty {
+                        let all = SessionHome.archived(matching)
+                        ForEach(putRooms) { roomBlock($0, all, titled) }
+                    }
                     let orphans = put.filter { SessionHome.isGone($0, in: model) }
-                    ForEach(put.filter { !SessionHome.isGone($0, in: model) }) { row($0) }
+                    rows(put.filter { !SessionHome.isGone($0, in: model) }.map { ($0, 0) }, titled)
                     if !orphans.isEmpty { orphanCleanup(orphans) }
                 }
             }
@@ -670,7 +676,23 @@ struct SessionSectionsView: View {
         SessionHome.nested(list)
     }
 
-    private func row(_ s: AgentSession, depth: Int = 0) -> some View {
+    /// A long list builds only the rows on screen: thousands of archived
+    /// ones took seconds at every change. Rows are all one height, so the
+    /// stack is given its exact one: a lazy stack's own estimate shrinks
+    /// for a moment and throws the scroll back to the top.
+    @ViewBuilder
+    private func rows(_ list: [(session: AgentSession, depth: Int)], _ titled: [String: [AgentSession]]) -> some View {
+        if list.count > 40 {
+            LazyVStack(alignment: .leading, spacing: 1) {
+                ForEach(list, id: \.session.id) { row($0.session, depth: $0.depth, namesakes: titled[$0.session.title] ?? []) }
+            }
+            .frame(height: CGFloat(list.count) * (SessionRowView.height + 1) - 1, alignment: .top)
+        } else {
+            ForEach(list, id: \.session.id) { row($0.session, depth: $0.depth, namesakes: titled[$0.session.title] ?? []) }
+        }
+    }
+
+    private func row(_ s: AgentSession, depth: Int, namesakes: [AgentSession]) -> some View {
         let gone = SessionHome.isGone(s, in: model)
         return SessionRowView(
             session: s,
@@ -692,7 +714,7 @@ struct SessionSectionsView: View {
                     }
                 }
             },
-            title: SessionHome.distinctTitle(s, among: store.sessions, in: model),
+            title: SessionHome.distinctTitle(s, among: namesakes, in: model),
             shortcut: model.commandHeld ? shortcutNumbers[s.id] : nil,
             snippet: filter.isEmpty || s.title.localizedCaseInsensitiveContains(filter) ? nil : contentHits[s.id],
             preview: lastReply(s.id),
@@ -803,7 +825,7 @@ struct SessionSectionsView: View {
     /// A room: its row (click → the room's grid), then its members nested
     /// under it unless folded. Sessions dropped on it move in.
     @ViewBuilder
-    private func roomBlock(_ r: AgentRoom, _ list: [AgentSession]) -> some View {
+    private func roomBlock(_ r: AgentRoom, _ list: [AgentSession], _ titled: [String: [AgentSession]]) -> some View {
         let members = list.filter { $0.roomID == r.id }
         let folded = foldedRooms.contains(r.id) && filter.isEmpty
         RoomRowView(
@@ -852,7 +874,7 @@ struct SessionSectionsView: View {
             Button(NSLocalizedString("Delete Room…", comment: "room menu"), role: .destructive) { actions.deleteRoom(r.id) }
         }
         if !folded {
-            ForEach(Self.nested(members), id: \.session.id) { row($0.session, depth: $0.depth + 1) }
+            rows(Self.nested(members).map { ($0.session, $0.depth + 1) }, titled)
         }
     }
 

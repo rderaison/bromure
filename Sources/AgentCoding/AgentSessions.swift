@@ -2081,10 +2081,12 @@ enum SessionHome {
         let ids = Set(list.map(\.id))
         var out: [(session: AgentSession, depth: Int)] = []
         var seen: Set<UUID> = []
+        var started: [UUID: [AgentSession]] = [:]
+        for s in list { if let o = AgentSession.origin(of: s) { started[o, default: []].append(s) } }
         func walk(_ s: AgentSession, _ depth: Int) {
             guard seen.insert(s.id).inserted else { return }
             out.append((s, depth))
-            for c in list where AgentSession.origin(of: c) == s.id { walk(c, depth + 1) }
+            for c in started[s.id] ?? [] { walk(c, depth + 1) }
         }
         for s in list where AgentSession.origin(of: s).map({ !ids.contains($0) }) ?? true { walk(s, 0) }
         for s in list where !seen.contains(s.id) { walk(s, 0) }   // a cycle, somehow
