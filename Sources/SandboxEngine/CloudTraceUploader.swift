@@ -45,7 +45,6 @@ public final class CloudTraceUploader: @unchecked Sendable {
 
     // Buffer / batching configuration.
     private let maxBatchEvents = 200
-    private let maxBatchBytes = 512 * 1024      // 512 KiB per POST
     private let flushInterval: TimeInterval = 2.0
     private let maxQueueEvents = 10_000         // ~upper bound before drops
     private let maxInflightRetries = 5

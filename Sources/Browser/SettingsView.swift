@@ -78,7 +78,6 @@ struct SettingsView: View {
     @State private var showRebuildConfirm = false
     @State private var pendingKeyboard: String?
     @State private var pendingScrolling: Bool?
-    @State private var pendingDisplayScale: Int?
 
     @State private var keyboardLayout: String = ""
     @State private var naturalScrolling: Bool = true
@@ -174,12 +173,8 @@ struct SettingsView: View {
                 if let sc = pendingScrolling {
                     UserDefaults.standard.set(sc, forKey: "vm.naturalScrolling")
                 }
-                if let ds = pendingDisplayScale {
-                    UserDefaults.standard.set(ds, forKey: "vm.displayScale")
-                }
                 pendingKeyboard = nil
                 pendingScrolling = nil
-                pendingDisplayScale = nil
                 state?.regenerateImage()
             }
             Button("Cancel", role: .cancel) {
@@ -188,7 +183,6 @@ struct SettingsView: View {
                 displayScale = state?.currentDisplayScale ?? VMConfig.detectDisplayScale()
                 pendingKeyboard = nil
                 pendingScrolling = nil
-                pendingDisplayScale = nil
             }
         } message: {
             Text("Changing this setting requires rebuilding the base image. All open browser windows will be closed and any unsaved data will be lost.")

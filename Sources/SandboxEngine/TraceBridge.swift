@@ -33,11 +33,6 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
     /// Current trace events (oldest first).
     public var traceEvents: [TraceEvent] { store.queryEvents(filter: .all) }
 
-    /// Return events with a timestamp strictly greater than the given value.
-    public func eventsSince(timestamp: Double) -> [TraceEvent] {
-        return store.queryEvents(filter: TraceFilter(timeStart: timestamp))
-    }
-
     /// Remove all stored events and recreate the database.
     public func clearTrace() {
         store.clear()

@@ -17,7 +17,6 @@ public final class ProfileManager {
     private var metadataBaseDir: URL
     private var profiles: [Profile] = []
     private var managedProfiles: [Profile] = []
-    private var managedOrgSlugs: [UUID: String] = [:]
     private var iCloudReady = false
     /// Whether the org-managed profiles (this Mac's enrollment, via
     /// `ManagedProfileStore.shared`) join the list. Off for a manager over
@@ -123,11 +122,6 @@ public final class ProfileManager {
         managedProfiles.contains { $0.id == id }
     }
 
-    /// Org slug that administers this managed profile, if any.
-    public func managedOrgSlug(for id: UUID) -> String? {
-        managedOrgSlugs[id]
-    }
-
     /// Create a new profile and save it.
     @discardableResult
     public func createProfile(name: String, comments: String = "", color: ProfileColor? = .blue, settings: ProfileSettings = ProfileSettings()) -> Profile {
@@ -228,7 +222,6 @@ public final class ProfileManager {
     public func reloadManaged() {
         guard includesManaged else { return }
         let managed = ManagedProfileStore.shared.loadAll()
-        let identity = InstallIdentityStore.load()
         managedProfiles = managed.map { mp in
             var p = Profile(
                 name: mp.name,
@@ -241,9 +234,6 @@ public final class ProfileManager {
             p = withID(p, id: mp.id, createdAt: mp.publishedAt)
             return p
         }
-        managedOrgSlugs = Dictionary(uniqueKeysWithValues:
-            managed.map { ($0.id, $0.orgSlug) })
-        _ = identity
     }
 
     /// Map a `[String: AnyCodable]` settings blob into `ProfileSettings` by

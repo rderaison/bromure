@@ -3218,9 +3218,6 @@ final class BrowserSession {
     fileprivate var closing = false
     private var vmCleanupStarted = false
     private var teardownTask: Task<Void, Never>?
-    /// `closing` for other files (the profile editor refuses to delete a
-    /// profile whose window is still up).
-    var isClosing: Bool { closing }
     fileprivate var confirmed = false
     fileprivate var remembersWindowSize = false
     private static var windowCount = 0
@@ -4938,11 +4935,6 @@ final class BrowserSession {
         }
     }
 
-    /// Whether trace is currently recording.
-    var isTraceRecording: Bool {
-        MainActor.assumeIsolated { traceBridge?.isRecording ?? false }
-    }
-
     /// Build the leading-titlebar banner that advertises mandatory corporate
     /// recording. Red-tinted, persistent, and impossible to miss — that's the
     /// point. Click-through opens a popover explaining what's captured.
@@ -5298,10 +5290,6 @@ final class BrowserSession {
             window.setFrame(frame, display: true, animate: true)
         }
         splitView.adjustSubviews()
-    }
-
-    var isDrawerVisible: Bool {
-        drawerHost?.isHidden == false
     }
 
     @MainActor private func installRendererStatus() {

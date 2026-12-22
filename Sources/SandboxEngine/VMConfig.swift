@@ -894,41 +894,6 @@ public struct VMConfig {
         "ingush":                   "ru",          // Ingush (Cyrillic base)
     ]
 
-    /// Curated picker list — the same set Bromure Web exposes in its
-    /// global keyboard-layout picker. `value` is the XKB string the
-    /// guest's setxkbmap consumes (paren format = `layout(variant)`,
-    /// matching the browser's existing presets verbatim).
-    public static let commonKeyboardLayouts: [(label: String, value: String)] = [
-        ("US (QWERTY)",      "us"),
-        ("US (Dvorak)",      "us(dvorak)"),
-        ("US (Colemak)",     "us(colemak)"),
-        ("British",          "gb"),
-        ("French (AZERTY)",  "fr"),
-        ("German (QWERTZ)",  "de"),
-        ("Spanish",          "es"),
-        ("Italian",          "it"),
-        ("Portuguese",       "pt"),
-        ("Brazilian",        "br"),
-        ("Belgian",          "be"),
-        ("Dutch",            "nl"),
-        ("Swedish",          "se"),
-        ("Norwegian",        "no"),
-        ("Danish",           "dk"),
-        ("Finnish",          "fi"),
-        ("Swiss French",     "ch(fr)"),
-        ("Swiss German",     "ch(de)"),
-        ("Canadian French",  "ca(fr)"),
-        ("Czech",            "cz"),
-        ("Polish",           "pl"),
-        ("Russian",          "ru"),
-        ("Turkish",          "tr"),
-        ("Japanese",         "jp"),
-        ("Korean",           "kr"),
-        ("Arabic",           "ara"),
-        ("Hebrew",           "il"),
-        ("Irish",            "ie"),
-    ]
-
     /// macOS key-repeat settings translated into X11's
     /// `xset r rate <delay-ms> <rate-Hz>` units.
     public struct KeyRepeatSettings: Sendable, Equatable {

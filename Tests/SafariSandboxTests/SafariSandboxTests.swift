@@ -1030,46 +1030,6 @@ struct SandboxVMStateTests {
     }
 }
 
-// MARK: - ProfileDisk Command Tests
-
-@Suite("ProfileDisk Commands")
-struct ProfileDiskCommandTests {
-    @Test("luksFormatCommand constructs correct command")
-    func formatCommand() {
-        let cmd = ProfileDisk.luksFormatCommand(key: "abcdef1234567890", device: "/dev/vdb")
-        #expect(cmd.contains("echo -n 'abcdef1234567890'"))
-        #expect(cmd.contains("cryptsetup luksFormat --batch-mode /dev/vdb"))
-    }
-
-    @Test("luksFormatCommand uses default device")
-    func formatCommandDefault() {
-        let cmd = ProfileDisk.luksFormatCommand(key: "key123")
-        #expect(cmd.contains("/dev/vdb"))
-    }
-
-    @Test("luksUnlockAndMountCommand chains all steps")
-    func unlockCommand() {
-        let cmd = ProfileDisk.luksUnlockAndMountCommand(
-            key: "mykey", device: "/dev/vdb", mountPoint: "/home/chrome/profile"
-        )
-        #expect(cmd.contains("cryptsetup open /dev/vdb profile_data"))
-        #expect(cmd.contains("echo -n 'mykey'"))
-        #expect(cmd.contains("mkdir -p /home/chrome/profile"))
-        #expect(cmd.contains("mkfs.ext4"))
-        #expect(cmd.contains("mount /dev/mapper/profile_data /home/chrome/profile"))
-        #expect(cmd.contains("chown chrome:chrome /home/chrome/profile"))
-        // All steps chained with &&
-        #expect(cmd.components(separatedBy: " && ").count == 5)
-    }
-
-    @Test("luksCloseCommand unmounts and closes")
-    func closeCommand() {
-        let cmd = ProfileDisk.luksCloseCommand()
-        #expect(cmd.contains("umount /home/chrome/profile"))
-        #expect(cmd.contains("cryptsetup close profile_data"))
-    }
-}
-
 // MARK: - HostNetworkInfo Tests
 
 @Suite("HostNetworkInfo")

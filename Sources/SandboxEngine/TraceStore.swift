@@ -318,39 +318,6 @@ public final class TraceStore {
         return events
     }
 
-    public func eventCount(filter: TraceFilter) -> Int {
-        guard db != nil else { return 0 }
-
-        var whereClauses: [String] = []
-        var bindings: [Any] = []
-        buildWhereClauses(filter: filter, clauses: &whereClauses, bindings: &bindings)
-
-        let whereSQL = whereClauses.isEmpty ? "" : " WHERE " + whereClauses.joined(separator: " AND ")
-
-        var needsBodyJoin = false
-        if filter.bodyContent != nil {
-            needsBodyJoin = true
-        }
-
-        let fromSQL: String
-        if needsBodyJoin {
-            fromSQL = "FROM events e LEFT JOIN bodies b ON b.event_id = e.id"
-        } else {
-            fromSQL = "FROM events e"
-        }
-
-        let sql = "SELECT COUNT(*) \(fromSQL)\(whereSQL)"
-        guard let stmt = prepare(sql) else { return 0 }
-        defer { sqlite3_finalize(stmt) }
-
-        bindParameters(stmt: stmt, bindings: bindings)
-
-        if sqlite3_step(stmt) == SQLITE_ROW {
-            return Int(sqlite3_column_int64(stmt, 0))
-        }
-        return 0
-    }
-
     public func distinctHostnames() -> [String] {
         guard db != nil else { return [] }
 

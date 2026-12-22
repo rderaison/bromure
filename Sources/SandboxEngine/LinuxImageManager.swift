@@ -470,7 +470,6 @@ public final class LinuxImageManager {
     public static let alpineRelease = "3.22.3"
     static let releasesBase =
         "https://dl-cdn.alpinelinux.org/alpine/v\(alpineVersion)/releases/aarch64"
-    static let netbootBase = "\(releasesBase)/netboot-\(alpineRelease)"
 
     func downloadNetbootFiles(
         kernelDest: URL,
@@ -1119,7 +1118,6 @@ public final class LinuxImageManager {
 final class ConsoleBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var buffer = ""
-    private var captureStart = 0
 
     private func withLock<T>(_ body: () -> T) -> T {
         lock.lock()
@@ -1147,22 +1145,6 @@ final class ConsoleBuffer: @unchecked Sendable {
 
     func append(_ text: String) {
         withLock { buffer += text }
-    }
-
-    func startCapture() {
-        withLock { captureStart = buffer.count }
-    }
-
-    func extractBetween(start: String, end: String) -> String {
-        let captured = withLock {
-            String(buffer.suffix(from: buffer.index(buffer.startIndex, offsetBy: min(captureStart, buffer.count))))
-        }
-
-        guard let startRange = captured.range(of: start),
-              let endRange = captured.range(of: end) else {
-            return ""
-        }
-        return String(captured[startRange.upperBound..<endRange.lowerBound])
     }
 
     func waitFor(

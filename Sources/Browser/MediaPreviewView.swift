@@ -199,9 +199,7 @@ final class MediaPreviewModel: ObservableObject {
     let captureSession = AVCaptureSession()
 
     private var audioEngine: AVAudioEngine?
-    private var levelTimer: Timer?
     private var currentCameraInput: AVCaptureDeviceInput?
-    private var currentAudioDevice: AVCaptureDevice?
     private var videoOutput: AVCaptureVideoDataOutput?
     private var frameDelegate: FrameProcessingDelegate?
 

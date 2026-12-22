@@ -82,7 +82,7 @@ public final class VMPool {
         }
     }
 
-    private var config: VMConfig
+    private let config: VMConfig
     private let storageDir: URL
     private let imageManager: LinuxImageManager
     /// Web isolates its browser VMs on their own ascending subnet with peer
@@ -108,8 +108,6 @@ public final class VMPool {
     private var isWarming = false
     private var suspendTimer: Timer?
 
-    public var hasWarmVM: Bool { warmVM != nil }
-
     /// One claim's outcome: the VM, or — when a VM failed to boot — that
     /// claim's own error (nil when it was cut short by shutdown or had no
     /// VM to give). Per invocation, never shared: concurrent window launches
@@ -125,11 +123,6 @@ public final class VMPool {
     public var currentWarmVM: WarmVM? { warmVM }
 
     public var baseImageExists: Bool { imageManager.baseImageExists }
-
-    /// Update the config used for the next warm-up.
-    public func updateConfig(_ config: VMConfig) {
-        self.config = config
-    }
 
     public init(config: VMConfig, storageDir: URL? = nil, isolatePeers: Bool = true,
                 requireImageVersion: Bool = true, pinnedOctet: UInt8? = nil,
@@ -1164,18 +1157,6 @@ public final class VMPool {
             if let port = UInt16(portPart) { ports.append(port) }
         }
         return ports
-    }
-
-    /// Discard the currently-pooled warm VM (e.g. after a vmnet repair, since
-    /// its existing NetworkFilter is bound to the now-restarted shared-
-    /// networking stack). Releases MAC, destroys ephemeral disk, stops the
-    /// VM. Caller is responsible for triggering a fresh warm-up.
-    public func discardWarmVM() async {
-        guard let warm = warmVM else { return }
-        warmVM = nil
-        suspendTimer?.invalidate()
-        suspendTimer = nil
-        _ = await Self.releaseResources(warm)
     }
 
     /// Tear down a WarmVM that was already handed out via `claim()` (so it's
