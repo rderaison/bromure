@@ -4013,8 +4013,24 @@ def _tmux_ok(*args):
         return False
 
 
+# What tmux itself says when the session, or its whole server, is gone.
+# (Not every "error connecting": a server too busy to accept is still there.)
+_TMUX_GONE = re.compile(r"can't find session|no server running|no sessions|"
+                        r"error connecting to .*\((No such file or directory|Connection refused)\)")
+
+
+def _session_state():
+    """True: the session is there. False: tmux says it's gone. None: the probe
+    couldn't tell (timed out, no memory to fork, refused), which must never be
+    read as gone: the VM powers off on that."""
+    p = _tmux("has-session", "-t", TMUX_S)
+    if p.returncode == 0:
+        return True
+    return False if _TMUX_GONE.search(p.stderr or "") else None
+
+
 def _has_session():
-    return _tmux_ok("has-session", "-t", TMUX_S)
+    return _session_state() is True
 
 
 def _new_window(command=None, cwd=None, env=None, background=False):
@@ -6911,7 +6927,7 @@ def publish_roster():
             content = "".join(line + "\n" for line in out_lines)
             _roster_note("publish", _atomic_publish(".tabs.tmp", "tabs.txt", content),
                          "couldn't write tabs.txt to the outbox: the host keeps the last tab list")
-        elif _has_session():
+        elif _session_state() is not False:
             _roster_note("list", False, "tmux list-windows failed (%d): %s"
                          % (p.returncode, (p.stderr or "").strip()[:200]))
         else:
@@ -7891,16 +7907,27 @@ def create_session():
         _SANDBOX_READY.set()
 
 
+# Consecutive "it's gone" answers before the VM powers off.
+SESSION_GONE_PROBES = 3
+
+
+def _session_over(state, gone):
+    """(whether the session is over, the "gone" streak) after one more probe."""
+    gone = gone + 1 if state is False else 0
+    return gone >= SESSION_GONE_PROBES, gone
+
+
 def session_monitor_service():
     """Watch the tmux session; when it dies (user closed the last window, or the
     OS is rebooting) poweroff — VZ guestDidStop fires and the host decides
     relaunch (reboot marker) vs teardown. Mirrors the kitty foreground's
     post-exit `signal_reboot_if_pending; poweroff`."""
-    seen = False
+    seen, gone = False, 0
     while _RUNNING.is_set():
-        if _has_session():
-            seen = True
-        elif seen:
+        state = _session_state()
+        seen = seen or state is True
+        over, gone = _session_over(state, gone)
+        if seen and over:
             signal_reboot_if_pending()
             log("tabs", "session over — powering off")
             try:
