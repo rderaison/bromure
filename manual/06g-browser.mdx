@@ -55,6 +55,8 @@ The agent, when it drives the browser itself, is instructed to do exactly this �
 
 The browser is *agentic*: every agent on the machine is handed a built-in `browser` MCP server automatically, with no configuration. Its tools let the agent open pages, click, type, read the DOM, take screenshots, and inspect the console and network — driving the very pane you see. You and the agent share one browser: a page the agent opens appears in your pane, and a tab you open is visible to the agent's `browser_list_tabs`.
 
+Agents are told to use it first when they need a browser, rather than installing Playwright or Chrome in the machine. An agent running since before an update learns this when it restarts.
+
 You do not turn this on. Just ask the agent to do something that needs a browser — for example:
 
 ```

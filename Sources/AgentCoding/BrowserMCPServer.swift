@@ -286,8 +286,14 @@ final class BrowserMCPServer {
     /// Surfaced to the agent at initialize. The CRITICAL point: the browser is
     /// a SEPARATE VM from this workspace, so localhost differs between them.
     static let serverInstructions = """
-    Controls a real Chromium browser running in a separate, disposable VM on \
-    the same LAN as this workspace.
+    Your web browser: a real Chromium the user watches in the pane beside this \
+    chat. Use it first whenever a task needs a browser — looking at or testing a \
+    web app, taking a screenshot of a page, clicking through a flow, a page that \
+    needs JavaScript or a sign-in. Don't install or launch Playwright, Puppeteer, \
+    Selenium or Chrome for that, unless the user asks or the project's own tests \
+    use them. (A web search or a plain page to read needs no browser.)
+
+    It runs in a separate, disposable VM on the same LAN as this workspace.
 
     CRITICAL — reaching a server you run in THIS workspace: the browser runs in \
     a DIFFERENT VM, so 127.0.0.1 / localhost inside the browser point at the \
@@ -317,7 +323,9 @@ final class BrowserMCPServer {
 
     static let toolDefinitions: [[String: Any]] = [
         tool("browser_navigate",
-             "Navigate the active tab to a URL (or search terms). To open a "
+             "Open a URL (or search terms) in your web browser, in the active "
+             + "tab. Use this first whenever you need a browser, rather than "
+             + "installing or launching Playwright, Puppeteer or Chrome. To open a "
              + "server running in THIS workspace, use the workspace's LAN IP "
              + "(the private address from `hostname -I`, e.g. 172.x.x.x), NOT "
              + "localhost/127.0.0.1 — the browser is a separate VM.",

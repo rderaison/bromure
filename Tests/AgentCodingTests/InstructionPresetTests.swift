@@ -10,11 +10,28 @@ struct InstructionPresetTests {
 
     @Test("Claude learns the native mod tool on launch and resume without changing the preset")
     func nativeMods() throws {
-        let plain = try #require(AgentSessionEngine.launchInstructions(nil, tool: .claude, builtInDisplay: true))
-        #expect(plain.contains("mcp__display__show_mod"))
-        #expect(AgentSessionEngine.launchInstructions(text, tool: .claude, builtInDisplay: true) == plain + "\n\n" + text)
-        #expect(AgentSessionEngine.launchInstructions(text, tool: .claude, builtInDisplay: false) == text)
-        #expect(AgentSessionEngine.launchInstructions(nil, tool: .codex, builtInDisplay: true) == nil)
+        func given(_ custom: String?, _ tool: Profile.Tool = .claude, display: Bool = false, browser: Bool = false) -> String? {
+            AgentSessionEngine.launchInstructions(custom, tool: tool, builtInDisplay: display, builtInBrowser: browser)
+        }
+        let plain = try #require(given(nil, display: true))
+        #expect(plain.contains("mcp__display__show_mod") && !plain.contains("mcp__browser__"))
+        #expect(given(text, display: true) == plain + "\n\n" + text)
+        #expect(given(text) == text)
+        #expect(given(nil, .codex, display: true, browser: true) == nil)
+        // The browser too, unless it's turned off.
+        let browser = try #require(given(nil, browser: true))
+        #expect(browser.contains("mcp__browser__") && !browser.contains("show_mod"))
+        #expect(given(text, display: true, browser: true) == [plain, browser, text].joined(separator: "\n\n"))
+    }
+
+    @Test("the browser's tools are in front of Claude from the start, and say to use them first")
+    func browserFirst() throws {
+        let json = SessionDisk.claudeCodeMCPConfig(servers: [])
+        let servers = try #require((try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])?["mcpServers"] as? [String: [String: Any]])
+        #expect(servers["browser"]?["alwaysLoad"] as? Bool == true)
+        #expect(BrowserMCPServer.serverInstructions.contains("Use it first"))
+        let navigate = BrowserMCPServer.toolDefinitions.first { $0["name"] as? String == "browser_navigate" }
+        #expect((navigate?["description"] as? String)?.contains("Use this first") == true)
     }
 
     @Test("every agent's flags survive the launcher's word split")

@@ -253,8 +253,10 @@ extension SessionDisk {
 
     /// The built-in `browser` MCP server entry (Claude JSON shape): a stdio
     /// shim the agent launches, which pipes JSON-RPC over vsock to the host.
+    /// `alwaysLoad`: behind ToolSearch, Claude saw only the tools' names and
+    /// reached for Playwright or curl when it needed a browser.
     static var browserMCPClaudeEntry: [String: Any] {
-        ["command": "python3", "args": [browserMCPShimGuestPath]]
+        ["command": "python3", "args": [browserMCPShimGuestPath], "alwaysLoad": true]
     }
 
     /// The browser server's stand-in when its resource is missing: a plain

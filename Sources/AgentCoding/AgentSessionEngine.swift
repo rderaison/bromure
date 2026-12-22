@@ -951,10 +951,14 @@ final class AgentSessionEngine {
             // launch (a resume gives them again). Before the resume flags:
             // Codex resumes through a subcommand.
             var instructionFlags = ""
-            let builtInDisplay = delegate.profile(for: s.profileID)?.mcpServers.contains {
-                $0.enabled && $0.name == "display"
-            } == false
-            if let text = Self.launchInstructions(s.instructions, tool: s.tool, builtInDisplay: builtInDisplay) {
+            // Bromure's own servers, unless one of the user's took the name.
+            let profile = delegate.profile(for: s.profileID)
+            func builtIn(_ name: String) -> Bool {
+                profile?.mcpServers.contains { $0.enabled && $0.name == name } == false
+            }
+            if let text = Self.launchInstructions(
+                s.instructions, tool: s.tool, builtInDisplay: builtIn("display"),
+                builtInBrowser: builtIn("browser") && profile?.browserDisabled == false) {
                 let path = Self.instructionsGuestPath(s.id)
                 let dir = (path as NSString).deletingLastPathComponent
                 let body = Data(Self.instructionsFile(text, tool: s.tool).utf8).base64EncodedString()
@@ -1615,15 +1619,25 @@ final class AgentSessionEngine {
     /// Switchboard's MCP config), on top of any resume flags.
     // Claude's plugin-authoring skill also calls its terminal plugins “mods”.
     // Disambiguate before tool selection, even when MCP tools are deferred.
-    static func launchInstructions(_ custom: String?, tool: Profile.Tool, builtInDisplay: Bool) -> String? {
-        guard tool == .claude, builtInDisplay else { return custom?.nonEmpty }
-        let hint = """
+    // The browser: Claude otherwise installs Playwright, or settles for curl.
+    // (Codex and the others read the same in the tools' descriptions: its
+    // `developer_instructions` flag would replace the user's own.)
+    static func launchInstructions(_ custom: String?, tool: Profile.Tool, builtInDisplay: Bool,
+                                   builtInBrowser: Bool) -> String? {
+        guard tool == .claude else { return custom?.nonEmpty }
+        let mods = """
         In Bromure Agentic Coding, a request to create or update a mod means a native panel in this chat. \
         Use mcp__display__show_mod (find it with ToolSearch if deferred). Reuse the panel id for updates. \
         Only use Claude plugin-authoring or dev-mods if the user explicitly wants a Claude terminal plugin. \
         If publication fails or the tool is unavailable, say so.
         """
-        return [hint, custom?.nonEmpty].compactMap { $0 }.joined(separator: "\n\n")
+        let browser = """
+        When a task needs a web browser, use the mcp__browser__ tools first (browser_navigate, \
+        browser_screenshot, browser_click…): it is a real Chromium the user watches beside this chat. \
+        Don't install or launch Playwright, Puppeteer or Chrome instead, unless the user asks or the \
+        project's own tests use them.
+        """
+        return [builtInDisplay ? mods : nil, builtInBrowser ? browser : nil, custom?.nonEmpty].compactMap { $0 }.joined(separator: "\n\n")
     }
 
     /// Where a session's instructions live in its machine.
