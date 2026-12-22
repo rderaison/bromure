@@ -17,6 +17,7 @@ struct InstructionPresetTests {
         #expect(plain.contains("mcp__display__show_mod") && !plain.contains("mcp__browser__"))
         #expect(given(text, display: true) == plain + "\n\n" + text)
         #expect(given(text) == text)
+        #expect(given(nil) == nil && given("") == nil)   // no empty file
         #expect(given(nil, .codex, display: true, browser: true) == nil)
         // The browser too, unless it's turned off.
         let browser = try #require(given(nil, browser: true))

@@ -1637,7 +1637,8 @@ final class AgentSessionEngine {
         Don't install or launch Playwright, Puppeteer or Chrome instead, unless the user asks or the \
         project's own tests use them.
         """
-        return [builtInDisplay ? mods : nil, builtInBrowser ? browser : nil, custom?.nonEmpty].compactMap { $0 }.joined(separator: "\n\n")
+        return [builtInDisplay ? mods : nil, builtInBrowser ? browser : nil, custom?.nonEmpty].compactMap { $0 }
+            .joined(separator: "\n\n").nonEmpty
     }
 
     /// Where a session's instructions live in its machine.
