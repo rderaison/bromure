@@ -387,7 +387,7 @@ enum ExternalEngine {
                     "status": finish == "length" ? "incomplete" : "completed",
                     "model": model, "output": output,
                     "usage": ["input_tokens": inTok, "output_tokens": outTok,
-                              "total_tokens": inTok + outTok]]
+                              "total_tokens": saturatingSum(inTok, outTok)]]
         }
     }
 

@@ -973,7 +973,7 @@ struct SecurityOverview: View {
             let key = blockKey(e)
             let n = e.occurrences
             if var g = groups[key] {
-                g.count += n
+                g.count = saturatingSum(g.count, n)
                 g.workspaces.insert(e.profileID)
                 if e.time > g.latest.time { g.latest = e }
                 groups[key] = g

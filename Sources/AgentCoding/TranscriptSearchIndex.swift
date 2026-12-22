@@ -655,7 +655,7 @@ final class TranscriptSearchIndex {
 
     /// "2h 05m", "14m", "40s".
     nonisolated static func duration(_ t: TimeInterval) -> String {
-        let s = Int(t.rounded())
+        let s = wholeSeconds(t.rounded())
         if s >= 3600 { return String(format: "%dh %02dm", s / 3600, (s % 3600) / 60) }
         if s >= 60 { return "\(s / 60)m" }
         return "\(s)s"
@@ -679,7 +679,7 @@ final class TranscriptSearchIndex {
             guard let r = s.range(of: "\"\(key)\"") else { return 0 }
             var rest = s[r.upperBound...].drop(while: { $0 == " " || $0 == ":" })
             rest = rest.prefix(while: \.isNumber)
-            return Int(rest) ?? 0
+            return boundedCount(Int(rest) ?? 0)
         }
         /// The text after the last `anchor` in `line` up to the end of the
         /// object holding it (braces balanced, so a nested object inside —

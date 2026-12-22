@@ -1886,7 +1886,7 @@ enum GrokTranscriptParser {
                   let update = params["update"] as? [String: Any],
                   let kind = update["sessionUpdate"] as? String else { continue }
             let stamp = (obj["timestamp"] as? Double)
-                .map { Date(timeIntervalSince1970: $0) }
+                .flatMap { loggedDate(epoch: $0) }
 
             func add(_ kind: TranscriptItem.Kind) {
                 items.append(TranscriptItem(id: items.count, kind: kind,
@@ -2142,7 +2142,7 @@ enum KimiTranscriptParser {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             let stamp = (obj["time"] as? Double)
-                .map { Date(timeIntervalSince1970: $0 / 1000) }
+                .flatMap { loggedDate(epoch: $0 / 1000) }
 
             func add(_ kind: TranscriptItem.Kind) {
                 items.append(TranscriptItem(id: items.count, kind: kind,

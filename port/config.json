@@ -290,6 +290,7 @@
     "Sources/AgentCoding/TerminalAppDefaults.swift",
     "Sources/AgentCoding/TerminalScreens.swift",
     "Sources/AgentCoding/TokenAgentChannel.swift",
+    "Sources/AgentCoding/UntrustedNumbers.swift",
     "Sources/AgentCoding/UtunPacket.swift",
     "Sources/SandboxEngine/AlpinePackageProxy.swift",
     "Sources/SandboxEngine/CloudTraceUploader.swift",

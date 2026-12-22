@@ -386,7 +386,7 @@ final class LocalStreamEmitter {
             done["output"] = [messageItem] + calls
             var u = (done["usage"] as? [String: Any]) ?? ["input_tokens": 0, "output_tokens": 0]
             if u["total_tokens"] == nil {
-                u["total_tokens"] = ((u["input_tokens"] as? Int) ?? 0) + ((u["output_tokens"] as? Int) ?? 0)
+                u["total_tokens"] = saturatingSum((u["input_tokens"] as? Int) ?? 0, (u["output_tokens"] as? Int) ?? 0)
             }
             done["usage"] = u
             responsesEvent("response.completed", ["response": done])

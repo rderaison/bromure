@@ -197,7 +197,7 @@ enum ToolCallRepair {
         var out = u
         out["prompt_tokens"] = prompt
         out["completion_tokens"] = completion
-        out["total_tokens"] = int("total_tokens") ?? prompt + completion
+        out["total_tokens"] = int("total_tokens") ?? saturatingSum(prompt, completion)
         out.removeValue(forKey: "input_tokens")
         out.removeValue(forKey: "output_tokens")
         return out
@@ -326,7 +326,7 @@ enum ToolCallRepair {
         // parse ResponseCompleted and disconnects the stream.
         var u = (done["usage"] as? [String: Any]) ?? ["input_tokens": 0, "output_tokens": 0]
         if u["total_tokens"] == nil {
-            u["total_tokens"] = ((u["input_tokens"] as? Int) ?? 0) + ((u["output_tokens"] as? Int) ?? 0)
+            u["total_tokens"] = saturatingSum((u["input_tokens"] as? Int) ?? 0, (u["output_tokens"] as? Int) ?? 0)
         }
         done["usage"] = u
         ev("response.completed", ["response": done])

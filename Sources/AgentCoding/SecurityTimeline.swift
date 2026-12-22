@@ -1425,12 +1425,12 @@ public final class SecurityTimeline {
                           decision: SecretFingerprint.redactLegacy(decision),
                           kind: Decision(wire: r["kind"] as? String ?? ""),
                           profileID: pid, workspace: r["workspace"] as? String, machine: host,
-                          count: r["count"] as? Int, eventType: r["type"] as? String,
+                          count: (r["count"] as? Int).map(boundedCount), eventType: r["type"] as? String,
                           detail: Self.anyJSON(r["detail"]))
             e.coalesceKey = r["ck"] as? String
             e.rowID = (r["rid"] as? String).flatMap(UUID.init)
             e.seq = r["sq"] as? Int
-            e.denials = r["dn"] as? Int
+            e.denials = (r["dn"] as? Int).map(boundedCount)
             e.firewall = Firewall(wire: r["fw"] as? [String: Any])
             e.package = PackageRef(wire: r["pk"] as? String)
             return e
@@ -2093,11 +2093,4 @@ extension SecurityTimeline.Event {
     /// How many occurrences the row counts for in a total: its folded
     /// denials (guest sandbox), else its coalesced repeats, else one.
     var occurrences: Int { denials ?? max(1, repeats ?? 1) }
-}
-
-/// `a + b`, held at Int's bounds instead of trapping: the timeline's counts
-/// are summed, and some come from outside (a guest's sentry).
-func saturatingSum(_ a: Int, _ b: Int) -> Int {
-    let (r, overflow) = a.addingReportingOverflow(b)
-    return overflow ? (b > 0 ? .max : .min) : r
 }

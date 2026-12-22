@@ -175,7 +175,7 @@ public struct DeviceGrantClient: Sendable {
     // @port-skip linux-only: see DeviceGrant
     static func int(_ v: Any?) -> Int? {
         if let i = v as? Int { return i }
-        if let d = v as? Double { return Int(d) }
+        if let d = v as? Double { return Int(exactly: d.rounded()) }
         return nil
     }
 

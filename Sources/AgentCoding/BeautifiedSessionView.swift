@@ -4685,7 +4685,7 @@ private struct ThinkingRow: View {
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.secondary)
                 if let since {
-                    let s = Int(context.date.timeIntervalSince(since))
+                    let s = wholeSeconds(context.date.timeIntervalSince(since))
                     if s >= 4 {
                         Text(Self.elapsed(s))
                             .font(.system(size: 11, weight: .medium, design: .monospaced))

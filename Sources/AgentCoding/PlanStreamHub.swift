@@ -234,7 +234,7 @@ enum TranscriptItemWire {
 
     static func decode(_ d: [String: Any]) -> TranscriptItem? {
         guard let id = d["id"] as? Int, let k = d["k"] as? String else { return nil }
-        let ts = (d["ts"] as? Double).map { Date(timeIntervalSince1970: $0) }
+        let ts = (d["ts"] as? Double).flatMap { loggedDate(epoch: $0) }
         let kind: TranscriptItem.Kind
         switch k {
         case "user":      kind = .userText(d["text"] as? String ?? "")

@@ -489,7 +489,7 @@ public final class NetworkLineage: @unchecked Sendable {
         let foldKey = "\(leafExe)|\(proto)|\(dst)|\(dport)"
         var data: [String: AnyJSON] = [
             "flow_id": .string(flowID), "proto": .string(proto), "dst": .string(dst), "dport": .int(dport),
-            "count": .int(max(1, f["count"] as? Int ?? 1)), "processes": .array(processes.map { .object($0) }),
+            "count": .int(max(1, boundedCount(f["count"] as? Int ?? 1))), "processes": .array(processes.map { .object($0) }),
         ]
         if let sport = f["sport"] as? Int { data["sport"] = .int(sport) }
         if let dev = f["dev"] as? String { data["dev"] = .string(dev) }
@@ -595,7 +595,7 @@ public final class NetworkLineage: @unchecked Sendable {
             vm.folded[k] = nil
         }
         let isRepeat = vm.folded[foldKey] != nil
-        if isRepeat { vm.folded[foldKey]!.count += max(1, f["count"] as? Int ?? 1); vm.folded[foldKey]!.data = data }
+        if isRepeat { vm.folded[foldKey]!.count = boundedCount(vm.folded[foldKey]!.count + max(1, boundedCount(f["count"] as? Int ?? 1))); vm.folded[foldKey]!.data = data }
         else { vm.folded[foldKey] = (t, 0, data) }
         vms[profileID] = vm
         lock.unlock()

@@ -2509,7 +2509,7 @@ enum SessionHome {
 
     static func elapsed(since date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
-        let s = max(0, Int(now.timeIntervalSince(date)))
+        let s = max(0, wholeSeconds(now.timeIntervalSince(date)))
         if s < 60 { return NSLocalizedString("just now", comment: "elapsed") }
         if s < 3600 { return String(format: NSLocalizedString("%d min", comment: "elapsed"), s / 60) }
         if s < 86400 { return String(format: NSLocalizedString("%d h", comment: "elapsed"), s / 3600) }
@@ -2665,7 +2665,7 @@ enum SessionHome {
     /// The sidebar's trailing timestamp: "now", "3m", "2h", "5d".
     static func elapsedCompact(since date: Date?, now: Date = Date()) -> String? {
         guard let date else { return nil }
-        let s = max(0, Int(now.timeIntervalSince(date)))
+        let s = max(0, wholeSeconds(now.timeIntervalSince(date)))
         if s < 60 { return NSLocalizedString("now", comment: "elapsed compact") }
         if s < 3600 { return String(format: NSLocalizedString("%dm", comment: "elapsed compact"), s / 60) }
         if s < 86400 { return String(format: NSLocalizedString("%dh", comment: "elapsed compact"), s / 3600) }
@@ -3518,7 +3518,7 @@ final class SessionTranscriptCache: @unchecked Sendable {
               let obj = try? JSONSerialization.jsonObject(with: r) as? [String: Any],
               let ms = (obj["time"] as? NSNumber) ?? (obj["created_at"] as? NSNumber),
               ms.doubleValue > 1e12 else { return nil }
-        return Date(timeIntervalSince1970: ms.doubleValue / 1000)
+        return loggedDate(epoch: ms.doubleValue / 1000)
     }
 
     private static let kimiStartMarker = Data("\"type\":\"metadata\"".utf8)

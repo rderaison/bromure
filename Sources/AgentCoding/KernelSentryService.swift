@@ -310,7 +310,7 @@ public final class SentryBridge: NSObject, @unchecked Sendable {
 
     /// A counter from a frame, in a range sums can't overflow: any guest
     /// process that reaches the port first writes these.
-    static func counter(_ value: Any?) -> Int { min(max(0, value as? Int ?? 0), 1_000_000_000) }
+    static func counter(_ value: Any?) -> Int { boundedCount(value as? Int ?? 0) }
 
     func snapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }

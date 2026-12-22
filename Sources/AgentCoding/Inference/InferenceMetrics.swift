@@ -176,8 +176,8 @@ public final class EngineProxyStats: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var s = byEngine[engineID] ?? Snapshot()
         s.requests += 1
-        s.promptTokens += promptTokens
-        s.completionTokens += completionTokens
+        s.promptTokens = saturatingSum(s.promptTokens, promptTokens)
+        s.completionTokens = saturatingSum(s.completionTokens, completionTokens)
         s.e2eSeconds += e2eSeconds
         s.ttfbSeconds += min(ttfbSeconds, e2eSeconds)
         byEngine[engineID] = s

@@ -69,6 +69,7 @@ SHARED = [
     "FatClientConnect.swift",
     "AgentSessions.swift",      # session model/store (sessions home)
     "AgentLabels.swift",        # which agent a tab label names (BromureIcons forwards)
+    "UntrustedNumbers.swift",   # numbers from a guest or a log, kept from trapping
     "HostFolders.swift",        # a server's folders, to share one with a workspace
     "HostFolderPicker.swift",
     "AgentUpdateModel.swift",   # a server's agent update, followed from here

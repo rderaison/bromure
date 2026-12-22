@@ -159,6 +159,7 @@
 		96D53571EAB894F595C7700A /* TranscriptActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01D9084A99208441F085D679 /* TranscriptActivity.swift */; };
 		88497D78C004AFDD575D9FBA /* TranscriptFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4067297CB4BFF541916ACF2 /* TranscriptFeed.swift */; };
 		0AFBBF74A7D74C60A0AB42A4 /* TranscriptSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17C978046F5180D1A8B87822 /* TranscriptSync.swift */; };
+		2F5734F569BA911B66C98586 /* UntrustedNumbers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7981B98FF15CCBBA40A37574 /* UntrustedNumbers.swift */; };
 		6552B0D662751610674CFBF1 /* VMDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B2E7296B414B300A8BD7D8 /* VMDashboard.swift */; };
 		A96EA517F1904A78B727B1F7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2C9329E02D38A226363A4698 /* Assets.xcassets */; };
 		2007EF1792C302D48BBE3E57 /* Settings.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 8CCEC8DF327861B1EBC5BBD8 /* Settings.bundle */; };
@@ -355,6 +356,7 @@
 		01D9084A99208441F085D679 /* TranscriptActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TranscriptActivity.swift"; path = "Sources/BromureRemote/_shared/TranscriptActivity.swift"; sourceTree = "<group>"; };
 		E4067297CB4BFF541916ACF2 /* TranscriptFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TranscriptFeed.swift"; path = "Sources/BromureRemote/_shared/TranscriptFeed.swift"; sourceTree = "<group>"; };
 		17C978046F5180D1A8B87822 /* TranscriptSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TranscriptSync.swift"; path = "Sources/BromureRemote/_shared/TranscriptSync.swift"; sourceTree = "<group>"; };
+		7981B98FF15CCBBA40A37574 /* UntrustedNumbers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "UntrustedNumbers.swift"; path = "Sources/BromureRemote/_shared/UntrustedNumbers.swift"; sourceTree = "<group>"; };
 		98B2E7296B414B300A8BD7D8 /* VMDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "VMDashboard.swift"; path = "Sources/BromureRemote/_shared/VMDashboard.swift"; sourceTree = "<group>"; };
 		F53560B8D470A293B70C0526 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "App/Info.plist"; sourceTree = "<group>"; };
 		2C9329E02D38A226363A4698 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "App/Assets.xcassets"; sourceTree = "<group>"; };
@@ -575,6 +577,7 @@
 				01D9084A99208441F085D679 /* TranscriptActivity.swift */,
 				E4067297CB4BFF541916ACF2 /* TranscriptFeed.swift */,
 				17C978046F5180D1A8B87822 /* TranscriptSync.swift */,
+				7981B98FF15CCBBA40A37574 /* UntrustedNumbers.swift */,
 				98B2E7296B414B300A8BD7D8 /* VMDashboard.swift */,
 			);
 			name = Sources;
@@ -849,6 +852,7 @@
 				96D53571EAB894F595C7700A /* TranscriptActivity.swift in Sources */,
 				88497D78C004AFDD575D9FBA /* TranscriptFeed.swift in Sources */,
 				0AFBBF74A7D74C60A0AB42A4 /* TranscriptSync.swift in Sources */,
+				2F5734F569BA911B66C98586 /* UntrustedNumbers.swift in Sources */,
 				6552B0D662751610674CFBF1 /* VMDashboard.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

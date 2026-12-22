@@ -1356,7 +1356,7 @@ struct Exec: ParsableCommand {
         if let err = resp.json["stderr"] as? String, !err.isEmpty {
             FileHandle.standardError.write(Data(err.utf8))
         }
-        let code = Int32(resp.json["exitCode"] as? Int ?? 0)
+        let code = Int32(truncatingIfNeeded: resp.json["exitCode"] as? Int ?? 0)
         if code != 0 { throw ExitCode(code) }
     }
 }
