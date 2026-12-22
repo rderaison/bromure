@@ -216,6 +216,29 @@ struct SQLClassifierTests {
         #expect(!u("SELECT @@transaction_read_only", .mysql))
     }
 
+    @Test("What the server reads as code is judged, however it's hidden")
+    func hiddenCode() {
+        // A CR ends a -- comment in Postgres.
+        #expect(kind("SELECT 1 -- x\rDELETE FROM t", .postgres) != .read)
+        #expect(kind("SELECT 1; -- x\r\n SELECT 2", .postgres) == .read)
+        // A versioned comment is code to one server and a comment to another.
+        #expect(kind("SELECT 1 /*!99999 ' */ ; DROP TABLE t -- '", .mysql) == .destructive)
+        #expect(kind("/*!40101 SET NAMES utf8 */; SELECT /*!40001 SQL_NO_CACHE */ * FROM t", .mysql) == .read)
+        func u(_ s: String, _ d: SQLClassifier.Dialect = .postgres) -> Bool {
+            SQLClassifier.classify(s, dialect: d).unlocksReadOnly
+        }
+        #expect(u("SET \"default_transaction_read_only\" = off"))
+        #expect(u("SET U&\"default_transaction_read_onl\\0079\" = off"))
+        #expect(u("SET `transaction_read_only` = 0", .mysql))
+        #expect(u("SELECT set_config('transaction_' || 'read_only', 'off', false)"))
+        #expect(u("SELECT set_config(E'transaction_read_onl\\x79', 'off', false)"))
+        #expect(u("SELECT set_config($1, $2, false)"))
+        #expect(u("SELECT \"set_config\"(name, 'off', false) FROM x"))
+        #expect(!u("SELECT pg_catalog.set_config('search_path', '', false)"))
+        #expect(!u("SELECT set_config('app.user', $1, true)"))
+        #expect(!u("SELECT \"transaction_read_only\" FROM audit"))
+    }
+
     @Test("Modes decide")
     func modes() {
         let read = SQLClassifier.classify("SELECT 1", dialect: .postgres)
