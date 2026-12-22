@@ -172,7 +172,7 @@ struct FatClientMirrorFixTests {
             m = importlib.util.module_from_spec(s); s.loader.exec_module(m)
             class Host:
                 def __init__(self): self.seen = []
-                def request(self, req):
+                def request(self, req, timeout=None):
                     self.seen.append(req.get("method") + ":" + str((req.get("params") or {}).get("name")))
                     if req.get("method") == "bromure/cdpEndpoint":
                         return {"jsonrpc": "2.0", "id": req["id"], "error": {"code": m.CDP_VIA_HOST_CODE, "message": "cdp-via-host"}}
