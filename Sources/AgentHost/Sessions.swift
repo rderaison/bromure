@@ -117,7 +117,7 @@ final class SessionEngine: @unchecked Sendable {
 
     /// The one pseudo-machine this host presents ("This Mac").
     let hostID: UUID
-    static let tools = ["claude", "codex", "grok", "kimi", "omp"]
+    static let tools = AgentProgram.tools
 
     private let queue = DispatchQueue(label: "agent-host.sessions")
     private var sessions: [HostSession] = []
@@ -130,6 +130,12 @@ final class SessionEngine: @unchecked Sendable {
     /// what `countsReply` compares against. In memory only: a session seen
     /// for the first time since launch is a baseline, never a reply.
     private var replyBaseline: [UUID: String] = [:]
+    /// Messages on their way to an agent, and the turn to type into a tab
+    /// (Delivery.swift).
+    let ops = SendOps()
+    let lanes = TypingLanes()
+    /// Held while a session's tab is looked for and opened.
+    let launchLock = NSLock()
 
     /// Posted on the main queue when the session list changes.
     static let didChange = Notification.Name("AgentHostSessionsDidChange")
@@ -185,7 +191,8 @@ final class SessionEngine: @unchecked Sendable {
             return
         }
         tmuxUp = true
-        let agents = Self.runningAgents(in: windows)
+        // `ps` failed (or timed out): what ran a moment ago still does.
+        let agents = Self.runningAgents(in: windows) ?? lastAgents
         lastWindows = windows
         lastAgents = agents
         lastPrompting = Set(windows.filter { agents[$0.index] != nil && $0.status.isEmpty && Self.waitsOnUser($0.index) }
@@ -312,11 +319,12 @@ final class SessionEngine: @unchecked Sendable {
     }
 
     /// Which agent runs in each window: the pane's process tree searched for
-    /// a known agent binary. The pane's foreground command name is no good —
+    /// a known agent binary; nil when `ps` failed. The pane's foreground command name is no good —
     /// Claude's native build runs as `…/claude/versions/2.1.3`.
-    static func runningAgents(in windows: [Tmux.Window]) -> [Int: String] {
+    static func runningAgents(in windows: [Tmux.Window]) -> [Int: String]? {
         let r = HostProcess.run(executable: "/bin/ps", args: ["-A", "-o", "pid=,ppid=,args="],
                                 env: ["PATH": "/usr/bin:/bin"], timeout: 5)
+        guard r.status == 0 else { return nil }
         var children: [Int32: [Int32]] = [:]
         var argsOf: [Int32: String] = [:]
         for line in r.stdout.split(separator: "\n") {
@@ -331,7 +339,7 @@ final class SessionEngine: @unchecked Sendable {
             var seen = Set<Int32>()
             search: while let pid = stack.popLast() {
                 guard seen.insert(pid).inserted else { continue }
-                if pid != w.panePID, let tool = agentTool(argsOf[pid] ?? "") {
+                if pid != w.panePID, let tool = AgentProgram.tool(argsOf[pid] ?? "") {
                     out[w.index] = tool
                     break search
                 }
@@ -341,38 +349,15 @@ final class SessionEngine: @unchecked Sendable {
         return out
     }
 
-    /// An agent holds window `idx`'s foreground: a process in its tty's
+    /// Whether an agent holds a terminal's foreground: a process in its
     /// foreground group (tpgid == pgid) runs one. An agent elsewhere in the
     /// window (suspended, backgrounded) doesn't count: the shell reads then.
-    static func agentInForeground(_ idx: Int) -> Bool {
-        let tty = Tmux.run(["display-message", "-p", "-t", "\(Tmux.session):\(idx)", "#{pane_tty}"], timeout: 5).out
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard tty.hasPrefix("/dev/") else { return false }
+    static func front(tty: String) -> TypingFront {
+        guard tty.hasPrefix("/dev/") else { return .unknown }
         let r = HostProcess.run(executable: "/bin/ps", args: ["-A", "-o", "tty=", "-o", "tpgid=", "-o", "pgid=", "-o", "args="],
                                 env: ["PATH": "/usr/bin:/bin"], timeout: 5)
-        guard r.status == 0 else { return false }
-        return foregroundAgent(ps: r.stdout, tty: String(tty.dropFirst("/dev/".count))) != nil
-    }
-
-    static func foregroundAgent(ps: String, tty: String) -> String? {
-        ForegroundGroup.agent(ps: ps, tty: tty, agentTool: agentTool)
-    }
-
-    /// The agent a command line runs, if any: its program (first word, or
-    /// the script an interpreter runs) named after a known agent, or
-    /// Claude's versioned native binary.
-    static func agentTool(_ args: String) -> String? {
-        let words = args.split(separator: " ").map(String.init)
-        guard let first = words.first else { return nil }
-        if first.contains("/claude/versions/") { return "claude" }
-        let candidates = [first] + (["node", "bun"].contains((first as NSString).lastPathComponent)
-                                    ? Array(words.dropFirst().prefix(1)) : [])
-        for c in candidates {
-            let base = (c as NSString).lastPathComponent
-            if tools.contains(base) { return base }
-            if c.contains("/claude-code/") { return "claude" }
-        }
-        return nil
+        guard r.status == 0 else { return .unknown }
+        return ForegroundGroup.agent(ps: r.stdout, tty: String(tty.dropFirst("/dev/".count))) != nil ? .agent : .other
     }
 
     /// A picker on screen ("Enter to confirm", Claude's trust dialog).
@@ -422,16 +407,20 @@ final class SessionEngine: @unchecked Sendable {
         } else {
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
-        var message = req.message ?? ""
-        let staged = Self.stage(req.attachments)
-        if !staged.isEmpty {
-            message += (message.isEmpty ? "" : "\n\n") + staged.joined(separator: "\n")
+        let message: String
+        switch Self.stage(req.attachments) {
+        case .success(let staged): message = Self.withFiles(req.message ?? "", staged)
+        case .failure(let e): return .failure(e)
         }
         let id = UUID()
         let title = Self.title(for: message, tool: req.tool, cwd: dir)
-        let inner = Self.launchCommand(tool: req.tool, message: message.isEmpty ? nil : message,
-                                       resume: nil, cloneURL: clone, extraArgs: req.extraArgs)
-        guard let idx = Tmux.newWindow(cwd: dir, name: req.tool, command: Self.wrap(inner),
+        let line: String
+        switch Self.launchLine(tool: req.tool, message: message.isEmpty ? nil : message,
+                               resume: nil, cloneURL: clone, extraArgs: req.extraArgs) {
+        case .success(let l): line = l
+        case .failure(let e): return .failure(e)
+        }
+        guard let idx = Tmux.newWindow(cwd: dir, name: req.tool, command: line,
                                        options: ["@display": title, "@bromure_session": id.uuidString])
         else { return .failure(.failed("Couldn't open a tmux window")) }
         var s = HostSession(id: id, profileID: hostID, tool: req.tool, title: title,
@@ -451,55 +440,32 @@ final class SessionEngine: @unchecked Sendable {
         return .success((id, idx))
     }
 
+    /// A session verb (`POST /agent-sessions/<id>/<action>`).
     func command(_ id: UUID, _ action: String, _ body: [String: Any]) -> Result<[String: Any], HostError> {
-        guard var s = session(id) else { return .failure(.notFound("unknown session")) }
+        guard let s = session(id) else { return .failure(.notFound("unknown session")) }
         let live = s.windowIndex
-        let tool = s.tool
+        func text(_ key: String) -> String {
+            ((body[key] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         switch action {
-        case "resume":
-            let message = (body["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            if let live {
-                if let message {
-                    DispatchQueue.global().async { Tmux.type(live, message, agent: tool) { Self.agentInForeground(live) } }
-                }
-            } else {
-                let inner = Self.launchCommand(tool: s.tool, message: message,
-                                               resume: s.agentTranscriptID ?? "", cloneURL: nil)
-                guard let idx = Tmux.newWindow(cwd: s.cwd, name: s.tool, command: Self.wrap(inner),
-                                               options: ["@display": s.title, "@bromure_session": s.id.uuidString])
-                else { return .failure(.failed("Couldn't open a tmux window")) }
-                s.windowIndex = idx
-                s.launchDisplay = s.title
-                s.launchingSince = Date()
-                s.resumedAt = Date()
-                s.endedAt = nil
-            }
-            s.archivedAt = nil
-        case "send":
-            guard let text = body["text"] as? String, !text.isEmpty else { return .failure(.bad("text required")) }
-            guard let live else { return command(id, "resume", ["message": text]) }
-            DispatchQueue.global().async { Tmux.type(live, text, agent: tool) { Self.agentInForeground(live) } }
+        case "resume": return resumeCommand(id, body)
+        case "send": return sendCommand(id, body["text"] as? String)
+        case "send-status": return ops.status(id, op: body["op"] as? String)
         case "keys":
             let keys = (body["keys"] as? [String]) ?? []
             guard let live, !keys.isEmpty, keys.count <= 12 else { return .failure(.bad("keys required on a live session")) }
-            DispatchQueue.global().async { Tmux.sendKeys(live, keys) }
+            guard Tmux.sendKeys(live, keys) else { return .failure(.failed("The session's tab didn't take the keys.")) }
         case "close":
-            if let live { Tmux.killWindow(live) }
-            s.windowIndex = nil
-            s.agentAlive = false
-            s.endedAt = Date()
+            closeTab(s) { if $0.endedAt == nil { $0.endedAt = Date() } }
         case "archive":
-            if let live { Tmux.killWindow(live) }
-            s.windowIndex = nil
-            s.agentAlive = false
-            if s.endedAt == nil { s.endedAt = Date() }
-            s.archivedAt = Date()
+            closeTab(s) {
+                if $0.endedAt == nil { $0.endedAt = Date() }
+                $0.archivedAt = Date()
+            }
         case "unarchive":
-            s.archivedAt = nil
+            update(id) { $0.archivedAt = nil }
         case "delete":
-            if let live { Tmux.killWindow(live) }
-            s.windowIndex = nil
-            s.deletedAt = Date()
+            closeTab(s) { $0.deletedAt = Date() }
         case "forget":
             if let live { Tmux.killWindow(live) }
             queue.sync {
@@ -507,22 +473,19 @@ final class SessionEngine: @unchecked Sendable {
                 saveLocked()
             }
             notify()
-            return .success(["ok": true])
         case "rename":
-            guard let t = (body["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !t.isEmpty else { return .failure(.bad("title required")) }
-            s.title = t
-            s.userTitled = true
+            let t = text("title")
+            guard !t.isEmpty else { return .failure(.bad("title required")) }
             // The tab is known by this name from now on: a client checks
             // `launchDisplay` against the tab's `@display` before it types
             // (PaneTypeGuard) — left at the old name, every chat send to a
             // renamed session was refused as another's tab.
-            s.launchDisplay = t
+            update(id) { $0.title = t; $0.userTitled = true; $0.launchDisplay = t }
             if let live { Tmux.setWindowOption(live, "@display", t) }
         case "worktree":
             // {name, tool?, message?, initGit?, base?}: a new session on a
             // branch of this one's folder.
-            var name = ((body["name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var name = text("name")
             if name.isEmpty {
                 // No name: after the message's first words.
                 let words = ((body["message"] as? String) ?? "").split(whereSeparator: \.isWhitespace).prefix(6)
@@ -532,91 +495,10 @@ final class SessionEngine: @unchecked Sendable {
                                  message: body["message"] as? String,
                                  initGit: body["initGit"] as? Bool ?? false, base: body["base"] as? String)
                 .map { ["ok": true, "id": $0.id.uuidString, "window": $0.window] }
-        case "branch-request":
-            // An agent asks to merge (worktree_merge): it waits for the user.
-            guard s.worktreeBranch != nil else { return .failure(.bad("not a branch session")) }
-            if let p = s.branchMerge?.phase, p == "merging" || p == "conflicts" {
-                return .failure(.bad("a merge is already under way"))
-            }
-            let target = (body["into"] as? String) ?? s.branchParent ?? "main"
-            if let bad = BranchMergeCommands.unsafeBranch(s.worktreeBranch, target) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
-            s.branchMerge = BranchMerge(target: target,
-                                        squash: body["squash"] as? Bool ?? false, removeAfter: true,
-                                        startedAt: Date(), phase: "requested",
-                                        askedBy: (body["askedBy"] as? String).flatMap(UUID.init(uuidString:)))
-        case "branch-merge":
-            guard s.worktreeBranch != nil else { return .failure(.bad("not a branch session")) }
-            let into = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.branchMerge?.target ?? s.branchParent ?? "main"
-            if let bad = BranchMergeCommands.unsafeBranch(s.worktreeBranch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
-            s.branchMerge = BranchMerge(target: into, squash: body["squash"] as? Bool ?? false,
-                                        removeAfter: body["removeAfter"] as? Bool ?? true,
-                                        startedAt: Date(), phase: "merging", askedBy: s.branchMerge?.askedBy)
-            let snapshot = s
-            DispatchQueue.global().async { self.merge(snapshot) }
-        case "branch-decline":
-            guard let m = s.branchMerge, m.phase == "requested" else { return .success(["ok": true]) }
-            s.branchMerge = nil
-            let asker = m.askedBy.flatMap { self.session($0) } ?? s
-            let msg = "The user declined merging '\(s.worktreeBranch ?? "")' into '\(m.target)' for now. Don't ask again unless they bring it up."
-            DispatchQueue.global().async { _ = self.command(asker.id, "resume", ["message": msg]) }
-        case "branch-pr":
-            guard let branch = s.worktreeBranch else { return .failure(.bad("not a branch session")) }
-            let into = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? s.branchParent ?? "main"
-            if let bad = BranchMergeCommands.unsafeBranch(branch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
-            let msg = Worktrees.pullRequestPrompt(branch: branch, into: into)
-            DispatchQueue.global().async { _ = self.command(id, "resume", ["message": msg]) }
-        case "branch-discard":
-            // The checkout, the branch and the session.
-            guard let branch = s.worktreeBranch else { return .failure(.bad("not a branch session")) }
-            if let live { Tmux.killWindow(live) }
-            if let root = s.branchRoot { DispatchQueue.global().async { Worktrees.remove(root: root, branch: branch) } }
-            s.windowIndex = nil
-            s.deletedAt = Date()
-        case "branch-keep":
-            // Nothing reopens branches at boot here: keeping is the default.
-            return .success(["ok": true])
+        case "branch-request", "branch-merge", "branch-decline", "branch-pr", "branch-discard", "branch-keep":
+            return branchCommand(s, action, body)
         case "review":
-            // The review window's comments (Bromure AC's verbs): add / remove /
-            // viewed, and send — the drafts go to the agent as one message.
-            switch body["op"] as? String {
-            case "add":
-                let text = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { return .failure(.bad("text required")) }
-                s.reviewComments = (s.reviewComments ?? []) + [ReviewComment(
-                    id: UUID(), text: text, file: body["file"] as? String, line: body["line"] as? Int,
-                    createdAt: Date(), sentAt: nil)]
-            case "remove":
-                guard let cid = (body["comment"] as? String).flatMap(UUID.init(uuidString:)) else {
-                    return .failure(.bad("comment required"))
-                }
-                s.reviewComments?.removeAll { $0.id == cid }
-                if s.reviewComments?.isEmpty == true { s.reviewComments = nil }
-            case "viewed":
-                guard let path = body["path"] as? String else { return .failure(.bad("path required")) }
-                var v = s.reviewViewed ?? [:]
-                v[path] = body["fingerprint"] as? String
-                s.reviewViewed = v.isEmpty ? nil : v
-            case "send":
-                let drafts = (s.reviewComments ?? []).filter { $0.sentAt == nil }
-                guard !drafts.isEmpty else { return .success(["ok": true, "sent": 0]) }
-                let now = Date(), ids = Set(drafts.map(\.id))
-                s.reviewComments = s.reviewComments?.map { c in
-                    var c = c
-                    if ids.contains(c.id) { c.sentAt = now }
-                    return c
-                }
-                let message = Self.reviewMessage(drafts)
-                let saved = s
-                queue.sync {
-                    storeLocked(saved)
-                    saveLocked()
-                }
-                notify()
-                DispatchQueue.global().async { _ = self.command(id, "resume", ["message": message]) }
-                return .success(["ok": true, "sent": drafts.count])
-            default:
-                return .failure(.bad("op must be add, remove, viewed or send"))
-            }
+            return reviewCommand(id, body)
         case "signin":
             // The agent's account sign-in, headless (see AgentLogin).
             return AgentLogin.shared.start(s.tool)
@@ -630,48 +512,120 @@ final class SessionEngine: @unchecked Sendable {
         case "restart":
             // After a sign-in: the agent again, on the new credential — its
             // own conversation when it had one, else its opening message.
+            launchLock.lock(); defer { launchLock.unlock() }
             if let live { Tmux.killWindow(live) }
             let transcript = s.agentTranscriptID.flatMap { $0.isEmpty ? nil : $0 }
-            let inner = Self.launchCommand(tool: s.tool, message: transcript == nil ? s.openingMessage : nil,
-                                           resume: transcript, cloneURL: nil)
-            guard let idx = Tmux.newWindow(cwd: s.cwd, name: s.tool, command: Self.wrap(inner),
-                                           options: ["@display": s.title, "@bromure_session": s.id.uuidString])
-            else { return .failure(.failed("Couldn't open a tmux window")) }
-            s.windowIndex = idx
-            s.launchingSince = Date()
-            s.resumedAt = Date()
-            s.endedAt = nil
-            s.archivedAt = nil
-            s.launchDisplay = s.title
+            if case .failure(let e) = openTab(s, message: transcript == nil ? s.openingMessage : nil, resume: transcript) {
+                return .failure(e)
+            }
         case "delegation-link":
-            s.parentSessionID = (body["parentSessionID"] as? String).flatMap(UUID.init(uuidString:))
-            s.delegationID = (body["delegationID"] as? String).flatMap(UUID.init(uuidString:))
+            update(id) {
+                $0.parentSessionID = (body["parentSessionID"] as? String).flatMap(UUID.init(uuidString:))
+                $0.delegationID = (body["delegationID"] as? String).flatMap(UUID.init(uuidString:))
+            }
         case "nickname":
-            let n = ((body["nickname"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-            s.nickname = n.isEmpty ? nil : n
+            let n = text("nickname").trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+            update(id) { $0.nickname = n.isEmpty ? nil : n }
         default:
             return .failure(.notSupported("\(action) isn't available on a native machine"))
         }
-        let updated = s
-        queue.sync {
-            storeLocked(updated)
-            saveLocked()
-            lastRefresh = .distantPast
-        }
-        notify()
         return .success(["ok": true])
     }
 
-    /// `s` back in the list, over the stored record — but with that record's
-    /// reply counts: `s` was copied before the queue was taken, and a
-    /// refresh may have counted a reply (or a client read one) since.
-    private func storeLocked(_ s: HostSession) {
-        guard let i = sessions.firstIndex(where: { $0.id == s.id }) else { return }
-        var s = s
-        s.replies = sessions[i].replies
-        s.readReplies = sessions[i].readReplies
-        sessions[i] = s
+    /// Kill the session's tab and record what became of it.
+    private func closeTab(_ s: HostSession, _ change: (inout HostSession) -> Void) {
+        if let w = s.windowIndex { Tmux.killWindow(w) }
+        update(s.id) {
+            $0.windowIndex = nil
+            $0.launchingSince = nil
+            $0.agentAlive = false
+            change(&$0)
+        }
+    }
+
+    /// The branch verbs of a session made on a branch (Worktrees.swift).
+    private func branchCommand(_ s: HostSession, _ action: String, _ body: [String: Any]) -> Result<[String: Any], HostError> {
+        // Declining what isn't requested, and keeping (nothing reopens
+        // branches at boot here), are no-ops.
+        if action == "branch-keep" { return .success(["ok": true]) }
+        if action == "branch-decline", s.branchMerge?.phase != "requested" { return .success(["ok": true]) }
+        guard let branch = s.worktreeBranch else { return .failure(.bad("not a branch session")) }
+        let asked = (body["into"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let squash = body["squash"] as? Bool ?? false
+        switch action {
+        case "branch-request":
+            // An agent asks to merge (worktree_merge): it waits for the user.
+            if let p = s.branchMerge?.phase, p == "merging" || p == "conflicts" {
+                return .failure(.bad("a merge is already under way"))
+            }
+            let target = asked ?? s.branchParent ?? "main"
+            if let bad = BranchMergeCommands.unsafeBranch(branch, target) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
+            let askedBy = (body["askedBy"] as? String).flatMap(UUID.init(uuidString:))
+            update(s.id) {
+                $0.branchMerge = BranchMerge(target: target, squash: squash, removeAfter: true,
+                                             startedAt: Date(), phase: "requested", askedBy: askedBy)
+            }
+        case "branch-merge":
+            let into = asked ?? s.branchMerge?.target ?? s.branchParent ?? "main"
+            if let bad = BranchMergeCommands.unsafeBranch(branch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
+            let merge = BranchMerge(target: into, squash: squash, removeAfter: body["removeAfter"] as? Bool ?? true,
+                                    startedAt: Date(), phase: "merging", askedBy: s.branchMerge?.askedBy)
+            update(s.id) { $0.branchMerge = merge }
+            var merging = s
+            merging.branchMerge = merge
+            Thread.detachNewThread { self.merge(merging) }
+        case "branch-decline":
+            guard let m = s.branchMerge else { break }
+            update(s.id) { $0.branchMerge = nil }
+            let asker = m.askedBy.flatMap { self.session($0) } ?? s
+            Thread.detachNewThread {
+                self.tell(asker.id, "The user declined merging '\(branch)' into '\(m.target)' for now. Don't ask again unless they bring it up.")
+            }
+        case "branch-pr":
+            let into = asked ?? s.branchParent ?? "main"
+            if let bad = BranchMergeCommands.unsafeBranch(branch, into) { return .failure(.bad(Self.unsafeBranchWhy(bad))) }
+            return resumeCommand(s.id, ["message": Worktrees.pullRequestPrompt(branch: branch, into: into)])
+        case "branch-discard":
+            // The checkout, the branch and the session.
+            closeTab(s) { $0.deletedAt = Date() }
+            if let root = s.branchRoot { Thread.detachNewThread { Worktrees.remove(root: root, branch: branch) } }
+        default:
+            break
+        }
+        return .success(["ok": true])
+    }
+
+    /// The review window's comments (Bromure AC's verbs): add / remove /
+    /// viewed, and send — the drafts go to the agent as one message.
+    private func reviewCommand(_ id: UUID, _ body: [String: Any]) -> Result<[String: Any], HostError> {
+        switch body["op"] as? String {
+        case "add":
+            let text = ((body["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return .failure(.bad("text required")) }
+            let comment = ReviewComment(id: UUID(), text: text, file: body["file"] as? String,
+                                        line: body["line"] as? Int, createdAt: Date(), sentAt: nil)
+            update(id) { $0.reviewComments = ($0.reviewComments ?? []) + [comment] }
+        case "remove":
+            guard let cid = (body["comment"] as? String).flatMap(UUID.init(uuidString:)) else {
+                return .failure(.bad("comment required"))
+            }
+            update(id) {
+                $0.reviewComments?.removeAll { $0.id == cid }
+                if $0.reviewComments?.isEmpty == true { $0.reviewComments = nil }
+            }
+        case "viewed":
+            guard let path = body["path"] as? String else { return .failure(.bad("path required")) }
+            update(id) {
+                var v = $0.reviewViewed ?? [:]
+                v[path] = body["fingerprint"] as? String
+                $0.reviewViewed = v.isEmpty ? nil : v
+            }
+        case "send":
+            return reviewSend(id)
+        default:
+            return .failure(.bad("op must be add, remove, viewed or send"))
+        }
+        return .success(["ok": true])
     }
 
     /// A client read the session up to `seen` replies (`POST …/read`).
@@ -753,8 +707,12 @@ final class SessionEngine: @unchecked Sendable {
                               worktreeOf: UUID?, from: String) -> Result<(id: UUID, window: Int), HostError> {
         let id = UUID()
         let msg = message.flatMap { $0.isEmpty ? nil : $0 }
-        let inner = Self.launchCommand(tool: tool, message: msg, resume: nil, cloneURL: nil)
-        guard let idx = Tmux.newWindow(cwd: made.dir, name: tool, command: Self.wrap(inner), options: [
+        let line: String
+        switch Self.launchLine(tool: tool, message: msg, resume: nil) {
+        case .success(let l): line = l
+        case .failure(let e): return .failure(e)
+        }
+        guard let idx = Tmux.newWindow(cwd: made.dir, name: tool, command: line, options: [
             "@display": name, "@bromure_session": id.uuidString,
             "@worktree": made.branch, "@parent_branch": made.parent, "@root_repo": made.root,
         ]) else { return .failure(.failed("Couldn't open a tmux window")) }
@@ -812,12 +770,15 @@ final class SessionEngine: @unchecked Sendable {
         AgentHostLog.log("sessions: discarded left-behind \(branch)")
     }
 
-    private func update(_ id: UUID, _ change: (inout HostSession) -> Void) {
+    /// Change a session's stored record, field by field: a copy written back
+    /// whole undid what a refresh or another request changed meanwhile.
+    func update(_ id: UUID, _ change: (inout HostSession) -> Void) {
         queue.sync {
             guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
             let before = sessions[i]
             change(&sessions[i])
             if sessions[i] != before { saveLocked() }
+            lastRefresh = .distantPast
         }
         notify()
     }
@@ -838,8 +799,13 @@ final class SessionEngine: @unchecked Sendable {
         AgentHostLog.log("sessions: merge \(branch) → \(m.target): \(outcome)")
         if outcome == .merged { landed(s.id); return }
         update(s.id) { $0.branchMerge?.phase = "conflicts" }
-        _ = command(s.id, "resume", ["message": Worktrees.mergePrompt(branch: branch, into: m.target,
-                                                                      squash: m.squash, why: outcome)])
+        if let e = tell(s.id, Worktrees.mergePrompt(branch: branch, into: m.target, squash: m.squash, why: outcome)) {
+            update(s.id) {
+                guard $0.branchMerge?.phase == "conflicts" else { return }
+                $0.branchMerge?.phase = "failed"
+                $0.branchMerge?.detail = "The agent couldn't be asked to finish the merge. \(e.message)"
+            }
+        }
     }
 
     /// The branch is in: tell whoever asked, and tidy up as asked.
@@ -847,7 +813,10 @@ final class SessionEngine: @unchecked Sendable {
         guard let s = session(id), let m = s.branchMerge else { return }
         update(id) { $0.branchMerge?.phase = "merged"; $0.branchInfo = nil }
         if let asker = m.askedBy, asker != id, session(asker) != nil {
-            _ = command(asker, "resume", ["message": "'\(s.worktreeBranch ?? "")' (session “\(s.title)”) is merged into '\(m.target)'."])
+            // On a thread of its own: it may wait minutes for a dialog, and
+            // this one watches every branch.
+            let news = "'\(s.worktreeBranch ?? "")' (session “\(s.title)”) is merged into '\(m.target)'."
+            Thread.detachNewThread { self.tell(asker, news) }
         }
         guard m.removeAfter, let branch = s.worktreeBranch, let root = s.branchRoot else { return }
         // Work left uncommitted in the checkout stays, and its agent with it.
@@ -931,8 +900,9 @@ final class SessionEngine: @unchecked Sendable {
 
     /// The agent's command line. Claude gets our hooks through `--settings`
     /// (merged over the user's own settings — theirs are never touched).
-    static func launchCommand(tool: String, message: String?, resume: String?, cloneURL: String?,
-                              extraArgs: [String] = []) -> String {
+    /// `messageWord`: the opening message as one shell word (`launchLine`).
+    static func launchCommand(tool: String, messageWord: String?, resume: String?, cloneURL: String?,
+                              extraArgs: [String]) -> String {
         var cmd: String
         switch tool {
         case "claude":
@@ -949,7 +919,7 @@ final class SessionEngine: @unchecked Sendable {
         }
         for f in AgentApprovals.flags(tool) { cmd += " \(shellQuote(f))" }
         for a in extraArgs { cmd += " \(shellQuote(a))" }
-        if let message { cmd += " \(shellQuote(HostExec.mapHome(message)))" }
+        if let messageWord { cmd += " \(messageWord)" }
         if let cloneURL {
             let folder = ((cloneURL as NSString).lastPathComponent as NSString).deletingPathExtension
             // `--`: a URL that starts with "-" is never read as an option.
@@ -1000,34 +970,6 @@ final class SessionEngine: @unchecked Sendable {
         return home + "/" + path
     }
 
-    /// Files dropped on a client's new-session screen ({name, data, folder?}),
-    /// written to ~/.bromure/drops; their paths.
-    static func stage(_ attachments: [[String: Any]]) -> [String] {
-        guard !attachments.isEmpty else { return [] }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: AgentHostPaths.dropsDir, withIntermediateDirectories: true)
-        let stamp = Int(Date().timeIntervalSince1970)
-        var paths: [String] = []
-        for (i, a) in attachments.enumerated() {
-            guard let name = (a["name"] as? String).map({ ($0 as NSString).lastPathComponent }),
-                  !name.isEmpty, let b64 = a["data"] as? String, let data = Data(base64Encoded: b64)
-            else { continue }
-            let dest = AgentHostPaths.dropsDir.appendingPathComponent("\(stamp)_\(i)_\(name)")
-            if a["folder"] as? Bool == true {
-                let tar = dest.appendingPathExtension("tar")
-                guard (try? data.write(to: tar)) != nil else { continue }
-                try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
-                _ = HostProcess.run(executable: "/usr/bin/tar", args: ["-xf", tar.path, "-C", dest.path],
-                                    env: ["PATH": "/usr/bin:/bin"], timeout: 60)
-                try? fm.removeItem(at: tar)
-            } else {
-                guard (try? data.write(to: dest)) != nil else { continue }
-            }
-            paths.append(dest.path)
-        }
-        return paths
-    }
-
     // MARK: Persistence
 
     private func saveLocked() {
@@ -1043,24 +985,6 @@ final class SessionEngine: @unchecked Sendable {
         DispatchQueue.main.async { NotificationCenter.default.post(name: Self.didChange, object: nil) }
     }
 }
-
-enum HostError: Error {
-    case bad(String), notFound(String), failed(String), notSupported(String)
-    var status: Int {
-        switch self {
-        case .bad: return 400
-        case .notFound: return 404
-        case .failed: return 500
-        case .notSupported: return 501
-        }
-    }
-    var message: String {
-        switch self {
-        case .bad(let m), .notFound(let m), .failed(let m), .notSupported(let m): return m
-        }
-    }
-}
-
 
 /// How each agent asks before acting on this Mac — the user's choice per
 /// agent in the Sidecar menu (the agent's own default unless they pick

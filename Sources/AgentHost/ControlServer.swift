@@ -130,7 +130,9 @@ final class ControlServer: @unchecked Sendable {
         func reply(_ status: Int, _ body: [String: Any]) { respond(fd, status, body, gzip: req.gzip) }
         func replyResult(_ r: Result<[String: Any], HostError>) {
             switch r {
-            case .success(let b): reply(200, b)
+            case .success(let b):
+                // A send still under way: 202, like Bromure AC's own.
+                reply(b["delivery"] as? String == "pending" && b["ok"] as? Bool == false ? 202 : 200, b)
             case .failure(let e): reply(e.status, ["error": e.message])
             }
         }
@@ -473,6 +475,7 @@ final class ControlServer: @unchecked Sendable {
     private static func statusText(_ s: Int) -> String {
         switch s {
         case 200: return "OK"
+        case 202: return "Accepted"
         case 400: return "Bad Request"
         case 404: return "Not Found"
         case 409: return "Conflict"
