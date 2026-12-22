@@ -20,8 +20,3 @@ public enum VPNConnectionState: Equatable {
 
     public var isConnected: Bool { self == .connected }
 }
-
-/// Legacy spelling — predates the multi-VPN refactor where this enum was
-/// pulled out of WarpBridge.swift. Kept as a typealias so call sites can
-/// migrate at their own pace.
-public typealias WarpState = VPNConnectionState

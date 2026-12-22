@@ -3233,10 +3233,7 @@ final class BrowserSession {
     private var filePickerBridge: FilePickerBridge?
     private var webcamBridge: WebcamBridge?
     private var phishingAnalysisBridge: PhishingAnalysisBridge?
-    private var warpBridge: WarpBridge?
-    private var wireGuardBridge: WireGuardBridge?
-    private var ikev2Bridge: IKEv2Bridge?
-    private var openVPNBridge: OpenVPNBridge?
+    private var vpnBridge: VPNBridge?
     private var networkRefreshBridge: NetworkRefreshBridge?
     private(set) var cdpBridge: CDPBridge?
     private(set) var tabBridge: TabBridge?
@@ -3650,42 +3647,12 @@ final class BrowserSession {
             vpnAccessory.layoutAttribute = .trailing
             window.addTitlebarAccessoryViewController(vpnAccessory)
 
-            if config.vpnMode == .cloudflareWarp {
-                // WARP bridge on vsock port 5700
-                let bridge = MainActor.assumeIsolated { WarpBridge(socketDevice: dev) }
-                self.warpBridge = bridge
-                MainActor.assumeIsolated {
-                    bridge.onStateChanged = { [weak self] state in
-                        MainActor.assumeIsolated { self?.updateWarpButton(state: state) }
-                    }
+            MainActor.assumeIsolated {
+                let bridge = VPNBridge(socketDevice: dev, mode: config.vpnMode)
+                bridge?.onStateChanged = { [weak self] state in
+                    self?.updateWarpButton(state: state)
                 }
-            } else if config.vpnMode == .wireGuard {
-                // WireGuard bridge on vsock port 5701
-                let bridge = MainActor.assumeIsolated { WireGuardBridge(socketDevice: dev) }
-                self.wireGuardBridge = bridge
-                MainActor.assumeIsolated {
-                    bridge.onStateChanged = { [weak self] state in
-                        MainActor.assumeIsolated { self?.updateWarpButton(state: state) }
-                    }
-                }
-            } else if config.vpnMode == .ikev2 {
-                // IKEv2 bridge on vsock port 5702
-                let bridge = MainActor.assumeIsolated { IKEv2Bridge(socketDevice: dev) }
-                self.ikev2Bridge = bridge
-                MainActor.assumeIsolated {
-                    bridge.onStateChanged = { [weak self] state in
-                        MainActor.assumeIsolated { self?.updateWarpButton(state: state) }
-                    }
-                }
-            } else if config.vpnMode == .openVPN {
-                // OpenVPN bridge on vsock port 5704
-                let bridge = MainActor.assumeIsolated { OpenVPNBridge(socketDevice: dev) }
-                self.openVPNBridge = bridge
-                MainActor.assumeIsolated {
-                    bridge.onStateChanged = { [weak self] state in
-                        MainActor.assumeIsolated { self?.updateWarpButton(state: state) }
-                    }
-                }
+                self.vpnBridge = bridge
             }
         }
 
@@ -4875,7 +4842,7 @@ final class BrowserSession {
     }
 
     /// Update the VPN titlebar button to reflect the current WARP state.
-    private func updateWarpButton(state: WarpState) {
+    private func updateWarpButton(state: VPNConnectionState) {
         guard let button = warpButton else { return }
         switch state {
         case .connected:
@@ -4947,10 +4914,7 @@ final class BrowserSession {
     /// Called by the app delegate when the VPN button is clicked.
     func toggleWarp() {
         MainActor.assumeIsolated {
-            warpBridge?.toggle()
-            wireGuardBridge?.toggle()
-            ikev2Bridge?.toggle()
-            openVPNBridge?.toggle()
+            vpnBridge?.toggle()
         }
     }
 
@@ -5549,14 +5513,8 @@ final class BrowserSession {
         mtlsReloadBridge = nil
         filePickerBridge?.stop()
         filePickerBridge = nil
-        warpBridge?.stop()
-        warpBridge = nil
-        wireGuardBridge?.stop()
-        wireGuardBridge = nil
-        ikev2Bridge?.stop()
-        ikev2Bridge = nil
-        openVPNBridge?.stop()
-        openVPNBridge = nil
+        vpnBridge?.stop()
+        vpnBridge = nil
         if let nrb = networkRefreshBridge {
             HostNetworkWatcher.shared.unregister(nrb)
             nrb.stop()
@@ -5674,33 +5632,19 @@ final class BrowserSession {
             state: filePickerBridge.map { $0.isConnected ? .connected : .listening } ?? .disabled
         ))
 
-        services.append(VsockServiceStatus(
-            id: "\(id)-warp",
-            name: "WARP VPN",
-            port: 5700,
-            state: warpBridge.map { $0.isAgentConnected ? .connected : .listening } ?? .disabled
-        ))
-
-        services.append(VsockServiceStatus(
-            id: "\(id)-wireguard",
-            name: "WireGuard VPN",
-            port: 5701,
-            state: wireGuardBridge.map { $0.isAgentConnected ? .connected : .listening } ?? .disabled
-        ))
-
-        services.append(VsockServiceStatus(
-            id: "\(id)-ikev2",
-            name: "IKEv2 VPN",
-            port: 5702,
-            state: ikev2Bridge.map { $0.isAgentConnected ? .connected : .listening } ?? .disabled
-        ))
-
-        services.append(VsockServiceStatus(
-            id: "\(id)-openvpn",
-            name: "OpenVPN",
-            port: 5704,
-            state: openVPNBridge.map { $0.isAgentConnected ? .connected : .listening } ?? .disabled
-        ))
+        let vpns: [(id: String, name: String, mode: VPNMode)] = [
+            ("warp", "WARP VPN", .cloudflareWarp), ("wireguard", "WireGuard VPN", .wireGuard),
+            ("ikev2", "IKEv2 VPN", .ikev2), ("openvpn", "OpenVPN", .openVPN),
+        ]
+        for vpn in vpns {
+            let bridge = profile?.settings.vpnMode == vpn.mode ? vpnBridge : nil
+            services.append(VsockServiceStatus(
+                id: "\(id)-\(vpn.id)",
+                name: vpn.name,
+                port: VPNBridge.port(for: vpn.mode) ?? 0,
+                state: bridge.map { $0.isAgentConnected ? .connected : .listening } ?? .disabled
+            ))
+        }
 
         services.append(VsockServiceStatus(
             id: "\(id)-shell",

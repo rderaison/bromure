@@ -1,4 +1,4 @@
-import CommonCrypto
+import CryptoKit
 import Foundation
 import SandboxEngine
 
@@ -62,14 +62,15 @@ public final class VirusTotalClient: @unchecked Sendable {
     private let session: URLSession
     private let baseURL = "https://www.virustotal.com/api/v3"
 
-    /// Minimum interval between requests (4 req/min = 15 seconds).
-    private let requestInterval: TimeInterval = 15.0
+    /// 4 requests a minute.
     private let rateLimiter = RateLimiter(interval: 15.0)
 
     public init(apiKey: String) throws {
         guard !apiKey.isEmpty else { throw VirusTotalError.missingAPIKey }
         self.apiKey = apiKey
-        self.session = URLSession(configuration: .default)
+        // Ephemeral: the default one caches its answers, about files the
+        // session downloaded, on disk.
+        self.session = URLSession(configuration: .ephemeral)
     }
 
     /// Validate an API key by hitting GET /users/me.
@@ -134,15 +135,15 @@ public final class VirusTotalClient: @unchecked Sendable {
         return try parseAnalysisResponse(data)
     }
 
-    /// Scan a file end-to-end: check hash first, upload if unknown, poll until done.
+    /// Scan a file end-to-end: check hash first, upload if unknown, poll until
+    /// there is a verdict. Throws when there is none.
     ///
     /// This is the main entry point for scanning a downloaded file.
     /// Maximum file size for upload (32 MB, VirusTotal free tier limit).
     private static let maxUploadSize = 32 * 1024 * 1024
 
     public func scanFile(at fileURL: URL) async throws -> VirusTotalResult {
-        let fileData = try Data(contentsOf: fileURL)
-        let hash = Self.sha256(of: fileData)
+        let hash = try await Task.detached { try Self.sha256(ofFileAt: fileURL) }.value
 
         // Try hash lookup first to avoid unnecessary upload
         do {
@@ -155,13 +156,14 @@ public final class VirusTotalClient: @unchecked Sendable {
         }
 
         // Skip upload for files exceeding VirusTotal's size limit
-        guard fileData.count <= Self.maxUploadSize else {
-            throw VirusTotalError.fileTooLarge(sizeMB: fileData.count / (1024 * 1024))
+        let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= Self.maxUploadSize else {
+            throw VirusTotalError.fileTooLarge(sizeMB: size / (1024 * 1024))
         }
 
         // Upload the file
         let filename = fileURL.lastPathComponent
-        let analysisID = try await uploadFile(data: fileData, filename: filename)
+        let analysisID = try await uploadFile(data: Data(contentsOf: fileURL), filename: filename)
 
         // Poll for results (max ~5 minutes)
         for _ in 0..<20 {
@@ -175,19 +177,23 @@ public final class VirusTotalClient: @unchecked Sendable {
             }
         }
 
-        // Timed out waiting — return last known state
-        return try await checkAnalysis(analysisID)
+        throw VirusTotalError.analysisError("No verdict after 5 minutes")
     }
 
     // MARK: - SHA-256
 
-    /// Compute the SHA-256 hash of in-memory data.
-    public static func sha256(of data: Data) -> String {
-        var hash = [UInt8](repeating: 0, count: 32)
-        data.withUnsafeBytes { buffer in
-            _ = CC_SHA256(buffer.baseAddress, CC_LONG(buffer.count), &hash)
-        }
-        return hash.map { String(format: "%02x", $0) }.joined()
+    /// The SHA-256 of a file, read a chunk at a time: a download can be larger
+    /// than memory.
+    static func sha256(ofFileAt url: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while try autoreleasepool(invoking: {
+            guard let chunk = try file.read(upToCount: 1024 * 1024), !chunk.isEmpty else { return false }
+            hash.update(data: chunk)
+            return true
+        }) {}
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Request Execution

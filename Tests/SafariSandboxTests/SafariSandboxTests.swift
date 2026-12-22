@@ -1319,31 +1319,15 @@ struct PortParsingTests {
 
 @Suite("VirusTotalClient")
 struct VirusTotalClientTests {
-    @Test("sha256 produces correct hash for known input")
-    func sha256Known() {
-        // SHA-256 of empty data
-        let emptyHash = VirusTotalClient.sha256(of: Data())
-        #expect(emptyHash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-
-        // SHA-256 of "hello"
-        let helloHash = VirusTotalClient.sha256(of: Data("hello".utf8))
-        #expect(helloHash == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824")
-    }
-
-    @Test("sha256 returns 64-character lowercase hex string")
-    func sha256Format() {
-        let hash = VirusTotalClient.sha256(of: Data([0x42]))
-        #expect(hash.count == 64)
-        #expect(hash == hash.lowercased())
-        #expect(hash.allSatisfy { $0.isHexDigit })
-    }
-
-    @Test("sha256 is deterministic")
-    func sha256Deterministic() {
-        let data = Data("test data".utf8)
-        let hash1 = VirusTotalClient.sha256(of: data)
-        let hash2 = VirusTotalClient.sha256(of: data)
-        #expect(hash1 == hash2)
+    @Test("sha256 produces correct hash for known input", arguments: [
+        ("", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+        ("hello", "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
+    ])
+    func sha256Known(content: String, hash: String) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("vt-\(UUID().uuidString)")
+        try Data(content.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(try VirusTotalClient.sha256(ofFileAt: file) == hash)
     }
 
     @Test("Init with empty API key throws missingAPIKey")

@@ -130,9 +130,10 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
         }
 
         source.setCancelHandler { [weak self] in
-            if traceDebug { print("[Trace] dispatch source cancelled") }
-            self?.readSource = nil
-            self?.connection = nil
+            // A reconnected agent may have replaced this connection already.
+            guard let self, self.readSource === source else { return }
+            self.readSource = nil
+            self.connection = nil
         }
 
         readSource = source
