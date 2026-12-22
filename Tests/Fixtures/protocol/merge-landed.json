@@ -1,0 +1,74 @@
+[
+  {
+    "name": "work all uncommitted: in the target from the start, yet nothing landed",
+    "landed": false,
+    "committed": false,
+    "merged": false,
+    "uncommitted": true,
+    "target": "main",
+    "tipKnown": true
+  },
+  {
+    "name": "the same, where the merge began unknown",
+    "landed": false,
+    "committed": false,
+    "merged": false,
+    "uncommitted": true,
+    "target": "main",
+    "tipKnown": false
+  },
+  {
+    "name": "committed, not merged",
+    "landed": false,
+    "committed": true,
+    "merged": false,
+    "uncommitted": false,
+    "target": "main",
+    "tipKnown": true
+  },
+  {
+    "name": "a target that doesn't exist",
+    "landed": false,
+    "committed": true,
+    "merged": false,
+    "uncommitted": false,
+    "target": "no-such-branch",
+    "tipKnown": true
+  },
+  {
+    "name": "a target git would read as an option",
+    "landed": false,
+    "committed": true,
+    "merged": true,
+    "uncommitted": false,
+    "target": "--output=x",
+    "tipKnown": true
+  },
+  {
+    "name": "merged",
+    "landed": true,
+    "committed": true,
+    "merged": true,
+    "uncommitted": false,
+    "target": "main",
+    "tipKnown": true
+  },
+  {
+    "name": "merged, where the merge began unknown",
+    "landed": true,
+    "committed": true,
+    "merged": true,
+    "uncommitted": false,
+    "target": "main",
+    "tipKnown": false
+  },
+  {
+    "name": "merged, with a file left over",
+    "landed": true,
+    "committed": true,
+    "merged": true,
+    "uncommitted": true,
+    "target": "main",
+    "tipKnown": true
+  }
+]

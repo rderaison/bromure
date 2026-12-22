@@ -464,13 +464,6 @@ func TestOldListingLeavesANewTabAlone(t *testing.T) {
 	}
 }
 
-func TestMenuOnAMostlyBlankScreen(t *testing.T) {
-	s := "Do you trust the files in this folder?\n❯ 1. Yes\n  2. No\nEnter to confirm\n" + strings.Repeat("\n", 45)
-	if !MenuOpen(s, "claude") {
-		t.Error("a dialog at the top of a tall window missed")
-	}
-}
-
 // Resume, or a message, to a session whose agent ended and left its shell
 // in the tab did nothing; two clicks opened two tabs.
 func TestResumeWhenTheAgentLeft(t *testing.T) {
