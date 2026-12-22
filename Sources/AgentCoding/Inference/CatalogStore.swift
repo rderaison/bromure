@@ -72,6 +72,47 @@ public final class CatalogStore: @unchecked Sendable {
         return withInstalledExtras(base)
     }
 
+    /// The models as `/state` mirrors them, by repo: the catalog's (installed
+    /// or not) and any other installed one with its size, with `downloads`'
+    /// fields added. The state feed asks twice a second: the models folder is
+    /// listed once and each model's folder walked once, on any thread.
+    public func mirrorRows(downloads: [String: [String: Any]]) -> [String: [String: Any]] {
+        lock.lock(); let base = cachedRemote ?? ModelCatalog.baseline; lock.unlock()
+        let curated = Set(base.models.map { slug($0.repo) })
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: modelsDir.path)) ?? []
+        var installed: Set<String> = []
+        var rows: [String: [String: Any]] = [:]
+        for name in names where name.contains("--") {
+            let known = curated.contains(name)
+            guard let bytes = Self.installedSize(modelsDir.appendingPathComponent(name, isDirectory: true), measure: !known)
+            else { continue }
+            installed.insert(name)
+            if !known {
+                rows[name.replacingOccurrences(of: "--", with: "/")] =
+                    ["installed": true, "sizeGB": Double(bytes) / 1_000_000_000]
+            }
+        }
+        for m in base.models { rows[m.repo] = ["installed": installed.contains(slug(m.repo))] }
+        for (repo, fields) in downloads where rows[repo] != nil { rows[repo]?.merge(fields) { $1 } }
+        return rows
+    }
+
+    /// A model folder's bytes (0 unless `measure`), or nil when it isn't a
+    /// whole download: `resolvedModelDirectory`'s rules, in one walk.
+    private static func installedSize(_ dir: URL, measure: Bool) -> Int64? {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: dir.appendingPathComponent("config.json").path),
+              !fm.fileExists(atPath: dir.appendingPathComponent(incompleteMarkerName).path),
+              let files = fm.enumerator(at: dir, includingPropertiesForKeys: measure ? [.fileSizeKey] : nil)
+        else { return nil }
+        var total: Int64 = 0
+        for case let url as URL in files {
+            if url.lastPathComponent.hasSuffix(".partial") { return nil }
+            if measure { total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        }
+        return total
+    }
+
     /// Append any *already-downloaded* model that isn't in `cat` as an
     /// `installed`/untested entry, so replacing the catalog never hides a
     /// model the user has on disk (e.g. one retired from the curated list).

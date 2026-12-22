@@ -344,8 +344,11 @@ final class ACAutomationServer {
     /// Local-model management for the fat client: the SERVER's unified memory
     /// (for the RAM-fit gate), which models are installed there, and any
     /// in-flight download state — the engine + downloads run host-side, so the
-    /// client must gate/download against the server, not itself.
-    var onLocalModels: (() -> [String: Any])?
+    /// client must gate/download against the server, not itself. It reads the
+    /// models' folders, so it's called off the main thread, with what
+    /// `onModelDownloads` said there.
+    var onLocalModels: (@Sendable (_ downloads: [String: [String: Any]]) -> [String: Any])?
+    var onModelDownloads: (() -> [String: [String: Any]])?
     /// Drive a server-side model action (download/cancel/discard/remove) for a
     /// HF repo. `totalBytes` is used by `download` only.
     var onModelAction: ((_ action: String, _ repo: String, _ totalBytes: Int64) -> [String: Any])?
@@ -2720,7 +2723,10 @@ final class ACAutomationServer {
            Date().timeIntervalSince(snapshotCacheAt) < 0.4 {
             return (cache, snapshotCacheAt)
         }
+        var downloads: [String: [String: Any]] = [:]
         var snapshot: [String: Any] = DispatchQueue.main.sync {
+            downloads = self.onModelDownloads?() ?? [:]
+            let retention = self.onSecurityTimelineRetention?()
             var d: [String: Any] = [
                 "version": FatClient.protocolVersion,
                 "build": BuildInfo.dictionary,
@@ -2741,12 +2747,11 @@ final class ACAutomationServer {
                 "securityTimelineOldest": Self.jsonNumberOrNull(self.onSecurityTimelineOldest?() ?? nil),
                 // The same, in the host's own order (a clock set back makes
                 // times go backwards): its first row's number, and whose.
-                "securityTimelineOldestSeq": (self.onSecurityTimelineRetention?().oldestSeq).map { $0 as Any } ?? NSNull(),
-                "securityTimelineEpoch": (self.onSecurityTimelineRetention?().epoch).map { $0 as Any } ?? NSNull(),
+                "securityTimelineOldestSeq": (retention?.oldestSeq).map { $0 as Any } ?? NSNull(),
+                "securityTimelineEpoch": (retention?.epoch).map { $0 as Any } ?? NSNull(),
                 // A newer client syncs by deltas from this and ignores the
                 // rows above (kept for older clients for one release).
                 "securityTimelineHead": self.onSecurityTimelineHead?() ?? NSNull(),
-                "localModels": self.onLocalModels?() ?? [:],
                 "kubeClusters": self.onListKubeClusters?() ?? ["clusters": [], "status": [:]],
                 // Takes files attached to a task (POST /tasks/{id}/attachments):
                 // a client offers attaching only when this says so.
@@ -2765,6 +2770,7 @@ final class ACAutomationServer {
             if let presets = self.onListInstructionPresets?() { d["instructionPresets"] = presets }
             return d
         }
+        snapshot["localModels"] = self.onLocalModels?(downloads) ?? [:]
         // Machines asking to join (the fleet dialog) and the blocked ones.
         let admissions = MachineLinkHub.shared.admissionState()
         if !admissions.pending.isEmpty { snapshot["pendingMachines"] = admissions.pending }

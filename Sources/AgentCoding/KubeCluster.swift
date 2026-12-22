@@ -1171,6 +1171,8 @@ public final class KubeClusterStore {
 
     private let fileURL: URL?
     private let isMirror: Bool
+    @ObservationIgnored private let snapshotMemo = EncodedRowMemo()
+    private struct StatusRow: Equatable, Identifiable { let id: UUID; let status: KubeClusterStatus }
 
     /// `mirror: true` → in-memory only, fed by `mirror(...)`. Otherwise
     /// persisted at `fileURL` (default: BromureAC/kube/clusters.json).
@@ -1333,6 +1335,8 @@ public final class KubeClusterStore {
 
     /// `[String: Any]` for the control server's snapshot: the records as
     /// stored plus each cluster's status.
+    /// Read twice a second while a client is connected: a record is encoded
+    /// again only once it changed.
     public func snapshot() -> [String: Any] {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
@@ -1342,12 +1346,13 @@ public final class KubeClusterStore {
             return obj
         }
         return [
-            "clusters": clusters.compactMap { dict($0) },
-            "registries": registries.compactMap { dict($0) },
-            "connectors": connectors.compactMap { dict($0) },
-            "status": Dictionary(uniqueKeysWithValues: status.compactMap { k, v in
-                dict(v).map { (k.uuidString, $0) }
-            }),
+            "clusters": snapshotMemo.rows(clusters, "clusters", encode: dict),
+            "registries": snapshotMemo.rows(registries, "registries", encode: dict),
+            "connectors": snapshotMemo.rows(connectors, "connectors", encode: dict),
+            "status": Dictionary(uniqueKeysWithValues: snapshotMemo.rows(
+                status.map { StatusRow(id: $0.key, status: $0.value) }, "status") { r in
+                    dict(r.status).map { (r.id.uuidString, $0) }
+                }),
         ]
     }
 

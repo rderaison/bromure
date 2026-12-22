@@ -6811,24 +6811,12 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         // Fat-client Local Models: the server owns the engine + the downloads,
         // so it reports its OWN unified memory (the RAM-fit gate), which models
         // are installed here, and any in-flight download state.
-        server.onLocalModels = {
-            MainActor.assumeIsolated {
-                let mgr = ModelDownloadManager.shared
-                var models: [String: Any] = [:]
-                for m in CatalogStore.shared.effective().models {
-                    var d: [String: Any] = ["installed": CatalogStore.shared.isInstalled(repo: m.repo)]
-                    if let st = mgr.state(repo: m.repo) { for (k, v) in st.wireDict { d[k] = v } }
-                    models[m.repo] = d
-                }
-                // Installed-but-uncurated repos (`model pull <any HF repo>`):
-                // without these the fat client can neither see nor select
-                // what's actually on this machine.
-                for repo in CatalogStore.shared.installedRepos() where models[repo] == nil {
-                    models[repo] = ["installed": true,
-                                    "sizeGB": Double(CatalogStore.shared.installedBytes(repo: repo)) / 1_000_000_000]
-                }
-                return ["unifiedMemGB": HostMemory.unifiedMemoryGB(), "models": models]
-            }
+        server.onModelDownloads = {
+            MainActor.assumeIsolated { ModelDownloadManager.shared.states.mapValues(\.wireDict) }
+        }
+        server.onLocalModels = { downloads in
+            ["unifiedMemGB": HostMemory.unifiedMemoryGB(),
+             "models": CatalogStore.shared.mirrorRows(downloads: downloads)]
         }
         server.onModelAction = { action, repo, totalBytes in
             MainActor.assumeIsolated {
