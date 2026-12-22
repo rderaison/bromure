@@ -465,8 +465,15 @@ extension Daemon {
         let data = await GuestPriority.$current.withValue(o["background"] as? Bool == true ? .background : .normal) {
             await readableTranscript(id)
         }
+        return Self.transcriptSyncReply(data, o)
+    }
+
+    /// transcript-sync's answer for the conversation `data` (nil: none):
+    /// TranscriptSync's reply, compressed as macOS's `.zlib` (raw DEFLATE).
+    // @port-skip linux-only: daemon route plumbing, testable without a session
+    static func transcriptSyncReply(_ data: Data?, _ body: [String: Any]) -> ControlResponse {
         guard let data else { return ControlResponse(404, ["error": "No transcript", "transcriptSync": true]) }
-        var out = TranscriptSync.reply(data, to: o) { NPMRegistryTransforms.deflateRaw($0) }
+        var out = TranscriptSync.reply(data, to: body) { NPMRegistryTransforms.deflateRaw($0) }
         out["transcriptSync"] = true
         return ControlResponse(out["error"] == nil ? 200 : 500, JSONValue(foundation: out) ?? .object([:]))
     }
