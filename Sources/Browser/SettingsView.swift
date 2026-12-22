@@ -46,7 +46,7 @@ private enum AppSettingsCategory: String, CaseIterable, Identifiable {
 // MARK: - Main View
 
 struct SettingsView: View {
-    @AppStorage("vm.memoryGB") private var memoryGB = 2
+    @AppStorage("vm.memoryGB") private var memoryGB = VMConfig.defaultMemoryGB
     @AppStorage("vm.cpuCount") private var cpuCount = 0
     // Audio moved to per-profile (ProfileSettings.enableAudio)
     @AppStorage("vm.swapCmdCtrl") private var swapCmdCtrl = true
@@ -78,16 +78,10 @@ struct SettingsView: View {
     @State private var showRebuildConfirm = false
     @State private var pendingKeyboard: String?
     @State private var pendingScrolling: Bool?
-    @State private var pendingDisplayScale: Int?
 
     @State private var keyboardLayout: String = ""
     @State private var naturalScrolling: Bool = true
     @State private var displayScale: Int = 2
-
-    private var autoCPU: Int {
-        let mem = memoryGB > 0 ? memoryGB : 2
-        return min(max(2, mem * 2), ProcessInfo.processInfo.processorCount)
-    }
 
     static let keyboardLayouts: [(label: String, value: String)] = [
         ("US (QWERTY)", "us"),
@@ -179,12 +173,8 @@ struct SettingsView: View {
                 if let sc = pendingScrolling {
                     UserDefaults.standard.set(sc, forKey: "vm.naturalScrolling")
                 }
-                if let ds = pendingDisplayScale {
-                    UserDefaults.standard.set(ds, forKey: "vm.displayScale")
-                }
                 pendingKeyboard = nil
                 pendingScrolling = nil
-                pendingDisplayScale = nil
                 state?.regenerateImage()
             }
             Button("Cancel", role: .cancel) {
@@ -193,7 +183,6 @@ struct SettingsView: View {
                 displayScale = state?.currentDisplayScale ?? VMConfig.detectDisplayScale()
                 pendingKeyboard = nil
                 pendingScrolling = nil
-                pendingDisplayScale = nil
             }
         } message: {
             Text("Changing this setting requires rebuilding the base image. All open browser windows will be closed and any unsaved data will be lost.")
@@ -480,10 +469,10 @@ struct SettingsView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("CPU Cores").font(.headline)
-                Text("Number of processor cores available to the browser. Automatic scales with memory (2 cores per GB), up to the number of cores on this Mac.")
+                Text("Number of processor cores available to the browser. Automatic uses half of this Mac\u{2019}s cores, from 2 to 12.")
                     .settingDescription()
                 Picker("", selection: $cpuCount) {
-                    Text("Automatic (\(autoCPU))").tag(0)
+                    Text("Automatic (\(VMConfig.defaultCPUCount))").tag(0)
                     ForEach(1...ProcessInfo.processInfo.processorCount, id: \.self) { n in
                         Text("\(n)").tag(n)
                     }
@@ -773,10 +762,11 @@ struct SettingsView: View {
                     Text("API Port").font(.headline)
                     Text("The port for the automation API server. Tools connect here to list profiles, create sessions, and get CDP endpoints.")
                         .settingDescription()
-                    TextField("Port", text: Binding(
-                        get: { String(automationPort) },
-                        set: { automationPort = Int($0) ?? automationPort }
-                    ))
+                    // By value: applied when editing ends, not at each digit.
+                    TextField("Port", value: Binding(
+                        get: { automationPort },
+                        set: { if AutomationHTTP.port($0) != nil { automationPort = $0 } }
+                    ), format: .number.grouping(.never))
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 100)
                 }

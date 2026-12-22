@@ -33,14 +33,9 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
     /// Current trace events (oldest first).
     public var traceEvents: [TraceEvent] { store.queryEvents(filter: .all) }
 
-    /// Return events with a timestamp strictly greater than the given value.
-    public func eventsSince(timestamp: Double) -> [TraceEvent] {
-        return store.queryEvents(filter: TraceFilter(timeStart: timestamp))
-    }
-
     /// Remove all stored events and recreate the database.
     public func clearTrace() {
-        store.destroy()
+        store.clear()
     }
 
     /// Serialize all stored events as a JSON array.
@@ -80,12 +75,14 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
         socketDevice.setSocketListener(listener, forPort: Self.tracePort)
     }
 
+    /// Stop listening and delete the recorded events.
     public func stop() {
         if traceDebug { print("[Trace] stop") }
         readSource?.cancel()
         readSource = nil
         socketDevice?.removeSocketListener(forPort: Self.tracePort)
         connection = nil
+        store.close()
     }
 
     // MARK: - Connection handling
@@ -128,9 +125,10 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
         }
 
         source.setCancelHandler { [weak self] in
-            if traceDebug { print("[Trace] dispatch source cancelled") }
-            self?.readSource = nil
-            self?.connection = nil
+            // A reconnected agent may have replaced this connection already.
+            guard let self, self.readSource === source else { return }
+            self.readSource = nil
+            self.connection = nil
         }
 
         readSource = source

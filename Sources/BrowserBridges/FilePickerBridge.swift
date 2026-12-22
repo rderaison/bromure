@@ -16,8 +16,8 @@ import Virtualization
 ///                    "filename":"photo.jpg","mimeType":"image/jpeg"}
 ///             OR:  {"type":"pick_result","requestId":"...","status":"cancelled"}
 ///
-/// After sending "ok", the host transfers the file via FileTransferBridge.
-/// The guest agent waits for the file to appear on disk before notifying Chrome.
+/// "ok" follows the file, which goes via FileTransferBridge: the guest agent
+/// waits only so long for it to appear on disk before notifying Chrome.
 @MainActor
 public final class FilePickerBridge: NSObject, @unchecked Sendable {
     private static let pickerPort: UInt32 = 5600
@@ -125,12 +125,6 @@ public final class FilePickerBridge: NSObject, @unchecked Sendable {
             let lineData = pendingData[pendingData.startIndex..<newlineIndex]
             pendingData = Data(pendingData[(newlineIndex + 1)...])
 
-            if pendingData.count > 1_048_576 {
-                print("[FilePicker] buffer overflow, disconnecting")
-                readSource?.cancel()
-                return
-            }
-
             guard !lineData.isEmpty,
                   let json = try? JSONSerialization.jsonObject(with: Data(lineData)) as? [String: Any],
                   let type = json["type"] as? String
@@ -139,12 +133,21 @@ public final class FilePickerBridge: NSObject, @unchecked Sendable {
             if type == "pick" {
                 if panelOpen {
                     let requestId = json["requestId"] as? String ?? "?"
+                    // A page can ask over and over; nobody picks for that many.
+                    guard requestQueue.count < 8 else {
+                        sendCancelResponse(requestId: requestId)
+                        continue
+                    }
                     print("[FilePicker] panel already open, queuing request \(requestId)")
                     requestQueue.append(json)
                 } else {
                     handlePickRequest(json)
                 }
             }
+        }
+        if pendingData.count > 1_048_576 {
+            print("[FilePicker] message too long, disconnecting")
+            readSource?.cancel()
         }
     }
 
@@ -206,7 +209,7 @@ public final class FilePickerBridge: NSObject, @unchecked Sendable {
     }
 
     private func sendPickResult(url: URL, requestId: String) {
-        guard let conn = connection else {
+        guard connection != nil else {
             print("[FilePicker] sendPickResult: no connection!")
             return
         }
@@ -229,15 +232,18 @@ public final class FilePickerBridge: NSObject, @unchecked Sendable {
             "mimeType": mimeType,
             "size": fileSize,
         ]
-        sendJSON(fd: conn.fileDescriptor, json: resp)
-        print("[FilePicker] sent pick_result for \(requestId): \(filename)")
+        FileTransferBridge.whenSent(to: socketDevice) { [weak self] in
+            guard let self, let conn = self.connection else { return }
+            self.sendJSON(fd: conn.fileDescriptor, json: resp)
+            print("[FilePicker] sent pick_result for \(requestId): \(filename)")
+        }
     }
 
     // MARK: - Drag-and-drop
 
-    /// Send drop metadata to the guest after files have been sent via FileTransferBridge.
+    /// Send drop metadata to the guest once the files have been sent via FileTransferBridge.
     public func sendDrop(files: [URL], guestX: Int, guestY: Int) {
-        guard let conn = connection else {
+        guard connection != nil else {
             print("[FilePicker] sendDrop: no connection!")
             return
         }
@@ -257,8 +263,12 @@ public final class FilePickerBridge: NSObject, @unchecked Sendable {
             "x": guestX,
             "y": guestY,
         ]
-        sendJSON(fd: conn.fileDescriptor, json: msg)
-        print("[FilePicker] sent drop: \(fileInfos.count) file(s) at (\(guestX), \(guestY))")
+        let count = fileInfos.count
+        FileTransferBridge.whenSent(to: socketDevice) { [weak self] in
+            guard let self, let conn = self.connection else { return }
+            self.sendJSON(fd: conn.fileDescriptor, json: msg)
+            print("[FilePicker] sent drop: \(count) file(s) at (\(guestX), \(guestY))")
+        }
     }
 
     // MARK: - Drag hover

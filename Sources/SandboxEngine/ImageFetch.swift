@@ -118,6 +118,7 @@ public enum ImageFetch {
                 "\(path): expected \(sha256), got \(actual)")
         }
 
+        try Task.checkCancellation()
         progress("Expanding \(label)…")
         try await Task.detached(priority: .userInitiated) {
             try expandGzipSparse(from: scratchGz, to: destination,
@@ -255,9 +256,18 @@ final class LargeFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecke
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         defer { URLSessionRetirement.retire(session) }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            continuation = cont
-            session.downloadTask(with: url).resume()
+        let task = session.downloadTask(with: url)
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    continuation = cont
+                    task.resume()
+                }
+            } onCancel: { task.cancel() }
+        } catch {
+            // Told apart from a download that failed, which has a remedy.
+            try Task.checkCancellation()
+            throw error
         }
     }
 
@@ -265,9 +275,8 @@ final class LargeFileDownloader: NSObject, URLSessionDownloadDelegate, @unchecke
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
         // Throttle: a multi-GB pull at 4 KB callbacks would flood the UI.
-        // 16 MB ≈ 1% steps on the ~1.5 GB browser image — smooth without
-        // being chatty.
-        if totalBytesWritten - lastReportedBytes >= 16 * 1024 * 1024
+        // 1% steps are smooth without being chatty.
+        if totalBytesWritten - lastReportedBytes >= max(1024 * 1024, totalBytesExpectedToWrite / 100)
             || totalBytesWritten == totalBytesExpectedToWrite {
             lastReportedBytes = totalBytesWritten
             onProgress(totalBytesWritten, totalBytesExpectedToWrite)

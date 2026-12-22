@@ -46,14 +46,6 @@ public actor ExtensionCache {
         return dest
     }
 
-    public nonisolated func cachedPathSync(for extensionID: String) -> URL? {
-        let path = VMConfig.defaultStorageDirectory
-            .appendingPathComponent("extensions", isDirectory: true)
-            .appendingPathComponent(extensionID, isDirectory: true)
-            .appendingPathComponent("extension.crx")
-        return FileManager.default.fileExists(atPath: path.path) ? path : nil
-    }
-
     public func cachedPath(for extensionID: String) -> URL? {
         let path = crxFile(for: extensionID)
         return FileManager.default.fileExists(atPath: path.path) ? path : nil

@@ -152,7 +152,7 @@ enum ManualShots {
                 draft.settings.userExtensions = [CuratedExtensions.all[0]]
             }
             let view = ProfileSettingsView(draft: draft, profileDiskExists: false,
-                                           onSave: { _ in }, onCancel: {}, initialCategory: category)
+                                           onSave: { _ in true }, onCancel: {}, initialCategory: category)
             let title = String(format: NSLocalizedString("Profile Settings \u{2014} %@", comment: ""), "Work")
             return window(hosting(view), title: title,
                           style: [.titled, .closable, .resizable], size: NSSize(width: 680, height: 560))
@@ -294,6 +294,25 @@ enum ManualShots {
         }
     }
 
+    /// Since macOS 27 a sidebar's selected row is a system material, which
+    /// `cacheDisplay` draws black over the label. Paint the pill instead.
+    @MainActor
+    private static func paintSelections(in view: NSView) {
+        if let table = view as? NSTableView, table.effectiveStyle == .sourceList, table.selectedRow >= 0 {
+            table.selectionHighlightStyle = .none
+            pump(0.2)   // rebuilds the rows
+            if let row = table.rowView(atRow: table.selectedRow, makeIfNecessary: true) {
+                let pill = NSBox(frame: row.bounds.insetBy(dx: 10, dy: 0))
+                pill.boxType = .custom
+                pill.borderWidth = 0
+                pill.cornerRadius = 8
+                pill.fillColor = .labelColor.withAlphaComponent(0.08)
+                row.addSubview(pill, positioned: .below, relativeTo: nil)
+            }
+        }
+        for sub in view.subviews { paintSelections(in: sub) }
+    }
+
     /// Draw the whole window — the frame view, so the title bar comes along
     /// — into a 2× bitmap and write it as PNG.
     @MainActor
@@ -308,6 +327,7 @@ enum ManualShots {
                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
         else { return false }
         rep.size = bounds.size
+        paintSelections(in: frameView)
         frameView.cacheDisplay(in: bounds, to: rep)
         guard let data = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? data.write(to: URL(fileURLWithPath: path))) != nil

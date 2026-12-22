@@ -285,14 +285,8 @@ final class FileDrawerModel {
     let blockUnscannable: Bool
 
     init(virusTotalAPIKey: String? = nil, blockThreats: Bool = false, blockUnscannable: Bool = false) {
-        let bromureTmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bromure", isDirectory: true)
-        // Clean up stale session dirs from previous crashes
-        if FileManager.default.fileExists(atPath: bromureTmp.path) {
-            try? FileManager.default.removeItem(at: bromureTmp)
-        }
-        let tmpBase = bromureTmp
-            .appendingPathComponent("session-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let tmpBase = SessionScratch.current.url
+            .appendingPathComponent("files-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmpBase, withIntermediateDirectories: true)
         self.sessionDir = tmpBase
         self.userDownloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -309,8 +303,12 @@ final class FileDrawerModel {
         self.bridge = bridge
         self.isConnected = bridge.isConnected
 
-        bridge.onFileReceived = { [weak self] filename, data in
-            self?.handleReceivedFile(filename: filename, data: data)
+        bridge.onFileSaved = { [weak self] filename, url in
+            self?.handleReceivedFile(filename: filename, at: url)
+        }
+
+        bridge.onTransferFailed = { [weak self] filename in
+            self?.files.removeAll { $0.filename == filename && $0.progress != nil }
         }
 
         bridge.onTransferProgress = { [weak self] filename, received, total in
@@ -332,13 +330,6 @@ final class FileDrawerModel {
             }
         }
 
-        bridge.onFileListReceived = { [weak self] fileList in
-            if ProcessInfo.processInfo.environment["BROMURE_DEBUG"] != nil {
-                print("[FileDrawer] file list from guest: \(fileList)")
-            }
-            _ = self
-        }
-
         bridge.onConnectionChanged = { [weak self] connected in
             self?.isConnected = connected
         }
@@ -346,8 +337,8 @@ final class FileDrawerModel {
 
     /// Detach from the bridge (called on session teardown).
     func detach() {
-        bridge?.onFileReceived = nil
-        bridge?.onFileListReceived = nil
+        bridge?.onFileSaved = nil
+        bridge?.onTransferFailed = nil
         bridge?.onConnectionChanged = nil
         bridge?.onTransferProgress = nil
         bridge = nil
@@ -357,15 +348,14 @@ final class FileDrawerModel {
     }
 
     /// Handle a file received from the guest VM.
-    private func handleReceivedFile(filename: String, data: Data) {
+    private func handleReceivedFile(filename: String, at url: URL) {
         // Save to per-session temp directory (not ~/Downloads)
         let destURL = uniqueURL(for: filename, in: sessionDir)
         do {
-            try data.write(to: destURL)
+            try FileManager.default.moveItem(at: url, to: destURL)
         } catch {
-            if ProcessInfo.processInfo.environment["BROMURE_DEBUG"] != nil {
-                print("[FileDrawer] failed to save \(filename): \(error)")
-            }
+            print("[FileDrawer] failed to save \(filename): \(error)")
+            files.removeAll { $0.filename == filename && $0.progress != nil }
             return
         }
 
@@ -381,7 +371,7 @@ final class FileDrawerModel {
         } else {
             let newFile = TransferredFile(
                 filename: destURL.lastPathComponent,
-                size: data.count,
+                size: (try? destURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0,
                 direction: .guestToHost,
                 scanStatus: initialStatus,
                 localURL: destURL
@@ -406,8 +396,8 @@ final class FileDrawerModel {
                             transferredFile.isBlocked = true
                             try? FileManager.default.removeItem(at: destURL)
                         }
-                    default:
-                        transferredFile.scanStatus = .pending
+                    case .pending, .scanning:
+                        break   // scanFile answers or throws
                     }
                 } catch let vtError as VirusTotalError {
                     switch vtError {

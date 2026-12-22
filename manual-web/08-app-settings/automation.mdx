@@ -20,7 +20,7 @@ The **Automation** pane ("Remote browser control via HTTP API, CDP, and MCP") tu
 | **API Port** | "The port for the automation API server. Tools connect here to list profiles, create sessions, and get CDP endpoints." Default: `9222`. |
 | **Bind Address** | "Use 127.0.0.1 to only allow connections from this Mac. Use 0.0.0.0 to allow connections from other machines on the network." **127.0.0.1 (localhost only)** or **0.0.0.0 (all interfaces)**. Default: **127.0.0.1 (localhost only)**. |
 
-**API Port**, **Bind Address** and the rest of the pane appear only while **Enable Automation** is on. A new port or bind address takes effect the next time the server starts: turn **Enable Automation** off and on again, or quit and reopen Bromure Web Browser.
+**API Port**, **Bind Address** and the rest of the pane appear only while **Enable Automation** is on. A new port or bind address takes effect at once: the server restarts on it, and connections made to the old address stay open until they end.
 
 ## Which profiles automation can use
 
@@ -30,7 +30,7 @@ Turning on the server is not enough on its own: each profile decides whether too
 
 > **Warning:** The automation server has no authentication. Anything that can connect to the port can open windows, run JavaScript in them, read their pages, and take screenshots.
 
-With **127.0.0.1 (localhost only)** only programs on your Mac can connect. With **0.0.0.0 (all interfaces)** the pane shows a warning: "Binding to all interfaces exposes the automation API to your entire network. Anyone on your LAN can create browser sessions, execute JavaScript, and take screenshots. Only use this on trusted networks."
+With **127.0.0.1 (localhost only)** only programs on your Mac can connect. Web pages open on your Mac are refused. With **0.0.0.0 (all interfaces)** the pane shows a warning: "Binding to all interfaces exposes the automation API to your entire network. Anyone on your LAN can create browser sessions, execute JavaScript, and take screenshots. Only use this on trusted networks."
 
 ## Usage and API Reference
 

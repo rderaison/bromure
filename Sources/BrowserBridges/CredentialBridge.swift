@@ -49,7 +49,7 @@ public final class CredentialBridge: NSObject, @unchecked Sendable {
     public var icloudBridge: ICloudPasswordsBridge?
 
     /// Called to lazily connect to iCloud Passwords on first password request.
-    /// Set by the app layer (SafariSandbox.swift) since it owns the shared bridge.
+    /// Set by the app layer since it owns the shared bridge.
     public var onConnectICloudPasswords: (() async -> ICloudPasswordsBridge?)?
 
     // Only one ASAuthorization request at a time
@@ -149,8 +149,10 @@ public final class CredentialBridge: NSObject, @unchecked Sendable {
         }
 
         source.setCancelHandler { [weak self] in
-            self?.readSource = nil
-            self?.connection = nil
+            // A reconnected agent may have replaced this connection already.
+            guard let self, self.readSource === source else { return }
+            self.readSource = nil
+            self.connection = nil
         }
 
         source.resume()

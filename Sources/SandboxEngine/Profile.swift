@@ -264,7 +264,7 @@ public struct ProfileSettings: Codable, Equatable {
     /// Auto-connect WARP on session start (only used when vpnMode == .cloudflareWarp).
     public var warpAutoConnect: Bool = true
     /// Raw WireGuard .conf file content (only used when vpnMode == .wireGuard).
-    /// Migrated to Keychain — this field is cleared on save.
+    /// Holds the private key, and is saved with the profile as is.
     public var wireGuardConfig: String = ""
     /// Auto-connect WireGuard on session start (only used when vpnMode == .wireGuard).
     public var wireGuardAutoConnect: Bool = true

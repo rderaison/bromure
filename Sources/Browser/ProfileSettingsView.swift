@@ -122,14 +122,16 @@ enum BrowserGlyph {
 
 struct ProfileSettingsView: View {
     @State var draft: Profile
-    let profileDiskExists: Bool
+    @State private var profileDiskExists: Bool
+    private let originallyEncrypted: Bool
     let hasActiveSession: Bool
     /// Managed profiles ship in a signed manifest and can't be modified
     /// locally. The view renders normally but every input is disabled,
     /// Save is hidden, and Cancel reads "Close".
     let isReadOnly: Bool
-    var onDeleteProfileDisk: (() -> Void)?
-    var onSave: (Profile) -> Void
+    /// Both return false when nothing was done (a window has the disk).
+    var onDeleteProfileDisk: (() -> Bool)?
+    var onSave: (Profile) -> Bool
     var onCancel: () -> Void
     var onShowWarpEULA: ((@escaping () -> Void) -> Void)?
     var onShowPhishingConsent: ((@escaping () -> Void) -> Void)?
@@ -141,12 +143,13 @@ struct ProfileSettingsView: View {
     init(draft: Profile, profileDiskExists: Bool,
          hasActiveSession: Bool = false,
          isReadOnly: Bool = false,
-         onDeleteProfileDisk: (() -> Void)? = nil, onSave: @escaping (Profile) -> Void,
+         onDeleteProfileDisk: (() -> Bool)? = nil, onSave: @escaping (Profile) -> Bool,
          onCancel: @escaping () -> Void, onShowWarpEULA: ((@escaping () -> Void) -> Void)? = nil,
          onShowPhishingConsent: ((@escaping () -> Void) -> Void)? = nil,
          initialCategory: SettingsCategory = .general) {
         self._draft = State(initialValue: draft)
-        self.profileDiskExists = profileDiskExists
+        self._profileDiskExists = State(initialValue: profileDiskExists)
+        self.originallyEncrypted = draft.settings.encryptOnDisk
         self.hasActiveSession = hasActiveSession
         self.isReadOnly = isReadOnly
         self.onDeleteProfileDisk = onDeleteProfileDisk
@@ -275,7 +278,9 @@ struct ProfileSettingsView: View {
                            (draft.settings.virusTotalAPIKey ?? "").isEmpty {
                             showVirusTotalKeyError = true
                         } else {
-                            onSave(draft)
+                            // The Keychain only once the rest is saved: Cancel
+                            // must leave both as they were.
+                            if onSave(draft) { saveVPNSecrets() }
                         }
                     }
                         .buttonStyle(.borderedProminent)
@@ -302,7 +307,7 @@ struct ProfileSettingsView: View {
             titleVisibility: .visible
         ) {
             Button("Delete data and continue", role: .destructive) {
-                onDeleteProfileDisk?()
+                // Deleted on Save, so that Cancel can still back out.
                 draft.settings.encryptOnDisk = pendingEncryptOnDisk
             }
             Button("Cancel", role: .cancel) { }
@@ -451,7 +456,6 @@ struct ProfileSettingsView: View {
             )
             .onChange(of: draft.settings.persistent) { _, newValue in
                 if !newValue {
-                    draft.settings.encryptOnDisk = false
                     draft.settings.phishingWarning = false
                 }
             }
@@ -474,7 +478,7 @@ struct ProfileSettingsView: View {
                         titleVisibility: .visible
                     ) {
                         Button("Delete All Data", role: .destructive) {
-                            onDeleteProfileDisk?()
+                            if onDeleteProfileDisk?() == true { profileDiskExists = false }
                         }
                         Button("Cancel", role: .cancel) { }
                     } message: {
@@ -1465,7 +1469,7 @@ struct ProfileSettingsView: View {
                                     Text("Password")
                                         .frame(maxWidth: .infinity, alignment: .trailing)
                                         .foregroundStyle(.primary)
-                                    SecureField("", text: ikev2PasswordBinding)
+                                    SecureField("", text: $ikev2Password)
                                         .textFieldStyle(.roundedBorder)
                                 }
                             }
@@ -1475,7 +1479,7 @@ struct ProfileSettingsView: View {
                                     Text("Shared secret")
                                         .frame(maxWidth: .infinity, alignment: .trailing)
                                         .foregroundStyle(.primary)
-                                    SecureField("", text: ikev2PSKBinding)
+                                    SecureField("", text: $ikev2PSK)
                                         .textFieldStyle(.roundedBorder)
                                 }
                             }
@@ -1499,8 +1503,7 @@ struct ProfileSettingsView: View {
                                                 let b64 = data.base64EncodedString()
                                                 ikev2CertData = b64
                                                 ikev2CertName = url.lastPathComponent
-                                                VPNKeychain.store(profileID: draft.id, key: VPNKeychain.ikev2Cert, secret: b64)
-                                            }
+                                                            }
                                         }
                                     }
                                 }
@@ -1508,7 +1511,7 @@ struct ProfileSettingsView: View {
                                     Text("Passphrase")
                                         .frame(maxWidth: .infinity, alignment: .trailing)
                                         .foregroundStyle(.primary)
-                                    SecureField("", text: ikev2CertPassBinding)
+                                    SecureField("", text: $ikev2CertPass)
                                         .textFieldStyle(.roundedBorder)
                                 }
                             }
@@ -1604,7 +1607,7 @@ struct ProfileSettingsView: View {
                                 Text("Password")
                                     .frame(maxWidth: .infinity, alignment: .trailing)
                                     .foregroundStyle(.primary)
-                                SecureField("", text: openVPNPasswordBinding)
+                                SecureField("", text: $openVPNPassword)
                                     .textFieldStyle(.roundedBorder)
                             }
                         }
@@ -1845,7 +1848,7 @@ struct ProfileSettingsView: View {
                         isOn: Binding(
                             get: { draft.settings.encryptOnDisk },
                             set: { newValue in
-                                if profileDiskExists {
+                                if profileDiskExists, newValue != originallyEncrypted {
                                     pendingEncryptOnDisk = newValue
                                     showEncryptionWarning = true
                                 } else {
@@ -1854,6 +1857,7 @@ struct ProfileSettingsView: View {
                             }
                         )
                     )
+                    .disabled(profileDiskExists && hasActiveSession)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1951,46 +1955,15 @@ struct ProfileSettingsView: View {
         var errorDescription: String? { "Not a valid X.509 certificate" }
     }
 
-    // MARK: - IKEv2 Keychain Bindings
+    // MARK: - VPN secrets
 
-    private var ikev2PasswordBinding: Binding<String> {
-        Binding(
-            get: { ikev2Password },
-            set: { newValue in
-                ikev2Password = newValue
-                VPNKeychain.store(profileID: draft.id, key: VPNKeychain.ikev2Password, secret: newValue)
-            }
-        )
-    }
-
-    private var ikev2PSKBinding: Binding<String> {
-        Binding(
-            get: { ikev2PSK },
-            set: { newValue in
-                ikev2PSK = newValue
-                VPNKeychain.store(profileID: draft.id, key: VPNKeychain.ikev2PSK, secret: newValue)
-            }
-        )
-    }
-
-    private var ikev2CertPassBinding: Binding<String> {
-        Binding(
-            get: { ikev2CertPass },
-            set: { newValue in
-                ikev2CertPass = newValue
-                VPNKeychain.store(profileID: draft.id, key: VPNKeychain.ikev2CertPass, secret: newValue)
-            }
-        )
-    }
-
-    private var openVPNPasswordBinding: Binding<String> {
-        Binding(
-            get: { openVPNPassword },
-            set: { newValue in
-                openVPNPassword = newValue
-                VPNKeychain.store(profileID: draft.id, key: VPNKeychain.openVPNPassword, secret: newValue)
-            }
-        )
+    private func saveVPNSecrets() {
+        for (key, secret) in [(VPNKeychain.ikev2Password, ikev2Password), (VPNKeychain.ikev2PSK, ikev2PSK),
+                              (VPNKeychain.ikev2Cert, ikev2CertData), (VPNKeychain.ikev2CertPass, ikev2CertPass),
+                              (VPNKeychain.openVPNPassword, openVPNPassword)]
+        where secret != VPNKeychain.retrieve(profileID: draft.id, key: key) ?? "" {
+            VPNKeychain.store(profileID: draft.id, key: key, secret: secret)
+        }
     }
 
     private func validateProxyHost() {

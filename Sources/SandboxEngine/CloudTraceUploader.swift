@@ -45,7 +45,6 @@ public final class CloudTraceUploader: @unchecked Sendable {
 
     // Buffer / batching configuration.
     private let maxBatchEvents = 200
-    private let maxBatchBytes = 512 * 1024      // 512 KiB per POST
     private let flushInterval: TimeInterval = 2.0
     private let maxQueueEvents = 10_000         // ~upper bound before drops
     private let maxInflightRetries = 5
@@ -53,17 +52,25 @@ public final class CloudTraceUploader: @unchecked Sendable {
     // Serialization + state.
     private let queue = DispatchQueue(label: "io.bromure.cloudtrace", qos: .utility)
     private var buffer: [TraceEvent] = []
-    private var pending: [[TraceEvent]] = []    // batches awaiting retry
+    private var pending: [[TraceEvent]] = []    // batches awaiting upload
+    private var inFlight: [TraceEvent] = []     // the batch being uploaded
     private var flushTimer: DispatchSourceTimer?
     private var isFlushing = false
     private var isClosed = false
+    private var isFinished = false
+    private var onDrained: (() -> Void)?        // close() waiting for the end
     private var droppedEvents: Int = 0
 
-    public init?(ctx: SessionContext, policy: CloudTracePolicy) {
+    public convenience init?(ctx: SessionContext, policy: CloudTracePolicy) {
+        self.init(ctx: ctx, policy: policy,
+                  client: CloudTraceMTLS.makeClient(profileId: ctx.profileId, timeout: 15))
+    }
+
+    init?(ctx: SessionContext, policy: CloudTracePolicy, client: CloudTraceMTLSClient) {
         guard policy.enabled, policy.endpoint != nil else { return nil }
         self.ctx = ctx
         self.policy = policy
-        self.session = CloudTraceMTLS.makeClient(profileId: ctx.profileId, timeout: 15)
+        self.session = client
         startFlushTimer()
     }
 
@@ -72,7 +79,7 @@ public final class CloudTraceUploader: @unchecked Sendable {
     public func ingest(_ event: TraceEvent) {
         queue.async {
             guard !self.isClosed else { return }
-            if self.buffer.count + self.pending.reduce(0, { $0 + $1.count }) >= self.maxQueueEvents {
+            if self.buffer.count + self.inFlight.count + self.pending.reduce(0, { $0 + $1.count }) >= self.maxQueueEvents {
                 // Drop oldest pending batch to bound memory.
                 if !self.pending.isEmpty {
                     let dropped = self.pending.removeFirst()
@@ -89,19 +96,30 @@ public final class CloudTraceUploader: @unchecked Sendable {
         }
     }
 
-    /// Stop accepting events and flush anything buffered. Blocks up to
-    /// `timeout` seconds waiting for the last flush.
-    public func close(timeout: TimeInterval = 5.0) {
-        let sem = DispatchSemaphore(value: 0)
-        queue.async {
-            self.isClosed = true
-            self.flushTimer?.cancel()
-            self.flushTimer = nil
-            self.flushLocked()
-            sem.signal()
+    /// Stop accepting events and upload what is buffered, for at most
+    /// `timeout` seconds. Returns once it is sent or given up on.
+    public func close(timeout: TimeInterval = 5.0) async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async {
+                guard !self.isClosed else { cont.resume(); return }
+                self.isClosed = true
+                self.flushTimer?.cancel()
+                self.flushTimer = nil
+                self.onDrained = { cont.resume() }
+                self.flushLocked()
+                self.queue.asyncAfter(deadline: .now() + timeout) { self.finishClosing() }
+            }
         }
-        _ = sem.wait(timeout: .now() + timeout)
         session.shutdown()
+    }
+
+    /// Everything is sent, or the time is up. Nothing may be sent after this:
+    /// the client is about to shut down. Must be called from `queue`.
+    private func finishClosing() {
+        guard isClosed, !isFinished else { return }
+        isFinished = true
+        onDrained?()
+        onDrained = nil
     }
 
     // MARK: - Flush / upload
@@ -114,25 +132,35 @@ public final class CloudTraceUploader: @unchecked Sendable {
         flushTimer = t
     }
 
+    /// The batch in flight is over: on to the next. Must be called from `queue`.
+    private func finishBatch(dropped: Bool) {
+        if dropped { droppedEvents += inFlight.count }
+        inFlight = []
+        isFlushing = false
+        // Closing: nothing else comes to flush what is left in the buffer.
+        if isClosed || !pending.isEmpty { flushLocked() }
+    }
+
     /// Must be called from `queue`.
     private func flushLocked() {
-        guard !isFlushing else { return }
+        guard !isFlushing, !isFinished else { return }
         if !buffer.isEmpty {
             pending.append(buffer)
             buffer = []
         }
-        guard let next = pending.first else { return }
+        guard !pending.isEmpty else {
+            finishClosing()
+            return
+        }
         isFlushing = true
-        upload(batch: next, attempt: 1)
+        inFlight = pending.removeFirst()
+        upload(batch: inFlight, attempt: 1)
     }
 
     private func upload(batch: [TraceEvent], attempt: Int) {
         guard let endpoint = policy.endpoint else {
             // Shouldn't happen — `init?` already gated on this.
-            queue.async {
-                self.isFlushing = false
-                _ = self.pending.removeFirst()
-            }
+            queue.async { self.finishBatch(dropped: true) }
             return
         }
         let body = envelope(for: batch)
@@ -148,30 +176,16 @@ public final class CloudTraceUploader: @unchecked Sendable {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? -1
             let ok = err == nil && (200...299).contains(code)
             self.queue.async { [self] in
-                if ok {
-                    if !self.pending.isEmpty { _ = self.pending.removeFirst() }
-                    self.isFlushing = false
-                    // Chain to the next pending batch if any.
-                    if !self.pending.isEmpty { self.flushLocked() }
-                } else if attempt >= self.maxInflightRetries {
-                    // Give up on this batch — drop to unblock the queue.
-                    if !self.pending.isEmpty {
-                        let dropped = self.pending.removeFirst()
-                        self.droppedEvents += dropped.count
-                    }
-                    self.isFlushing = false
-                    if !self.pending.isEmpty { self.flushLocked() }
+                if ok || attempt >= self.maxInflightRetries {
+                    // Out of retries: drop the batch to unblock the queue.
+                    self.finishBatch(dropped: !ok)
                 } else {
                     // Exponential backoff with jitter: 1, 2, 4, 8, 16 s ± 20%.
                     let base = pow(2.0, Double(attempt - 1))
                     let jitter = Double.random(in: -0.2...0.2)
                     let delay = base * (1.0 + jitter)
                     self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self else { return }
-                        guard !self.isClosed else {
-                            self.isFlushing = false
-                            return
-                        }
+                        guard let self, !self.isFinished else { return }
                         self.upload(batch: batch, attempt: attempt + 1)
                     }
                 }

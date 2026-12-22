@@ -36,8 +36,7 @@ public final class EphemeralDisk {
                 .appendingPathExtension("aux.img")
             self.persist = true
         } else {
-            let tmpDir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("bromure", isDirectory: true)
+            let tmpDir = SessionScratch.current.url
             self.ephemeralURL = tmpDir.appendingPathComponent("session-\(sessionID).img")
             self.ephemeralAuxURL = tmpDir.appendingPathComponent("session-\(sessionID)-aux.img")
             self.persist = false
@@ -126,7 +125,6 @@ public final class EphemeralDisk {
             atPath: ephemeralURL.path
         ) else { return 0 }
 
-        _ = attrs[.size] as? UInt64 ?? 0
         // On APFS, the physical size of a clone starts at ~0 and grows
         // as blocks are written. Unfortunately, FileManager doesn't expose
         // physical size directly; we'd need stat(2) for st_blocks.

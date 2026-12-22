@@ -359,6 +359,10 @@ public final class TabBridge: NSObject, @unchecked Sendable {
 
     // MARK: - Connection lifecycle
 
+    /// Longest reply taken from the guest. A printed page comes as one line,
+    /// and a long illustrated one runs to tens of MB.
+    private static let maxLine = 128 * 1024 * 1024
+
     private func adopt(_ conn: VZVirtioSocketConnection) {
         // Tear down any previous connection — tab-agent reconnects, and we
         // only want the freshest one live.
@@ -382,15 +386,16 @@ public final class TabBridge: NSObject, @unchecked Sendable {
                 self.readSource?.cancel()
                 return
             }
+            // Only the new bytes can end a line: a PDF arrives as one of many MB.
+            var searched = self.pending.count
             self.pending.append(contentsOf: buf[0..<n])
-            if self.pending.count > 16 * 1024 * 1024 {
-                // tab-agent shouldn't ever hand us >16 MB of buffered JSON —
-                // something is pathological. Drop and disconnect.
+            if self.pending.count > Self.maxLine {
                 tbLog("[TabBridge] buffer overflow, dropping connection")
                 self.readSource?.cancel()
                 return
             }
-            while let nl = self.pending.firstIndex(of: UInt8(ascii: "\n")) {
+            while let nl = self.pending[(self.pending.startIndex + searched)...].firstIndex(of: UInt8(ascii: "\n")) {
+                searched = 0
                 let lineData = self.pending[self.pending.startIndex..<nl]
                 self.pending = Data(self.pending[(nl + 1)...])
                 if !lineData.isEmpty {

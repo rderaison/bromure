@@ -45,6 +45,7 @@
 "Try Again" = "やり直す";
 "Not enough disk space (%llu MB available). Free up space and try again." = "ディスク容量が不足しています（%llu MB 空き）。空き容量を確保してからやり直してください。";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "ネットワークを設定できませんでした。ネットワークが変わると Bromure が自動で再試行します。または「再試行」をクリックしてください。";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "このプロファイルの閲覧データは暗号化されていますが、その鍵がこの Mac のキーチェーンにありません。鍵を復元するか、プロファイルの閲覧データを削除してやり直してください。";
 
 /* ProfileSettingsView — Categories */
 "General" = "一般";
@@ -197,7 +198,7 @@
 "8 GB" = "8 GB";
 "16 GB" = "16 GB";
 "CPU Cores" = "CPUコア数";
-"Number of processor cores available to the browser. Automatic scales with memory (2 cores per GB), up to the number of cores on this Mac." = "ブラウザで使用可能なプロセッサコアの数です。「自動」はメモリに応じて調整され（1 GBあたり2コア）、このMacのコア数が上限となります。";
+"Number of processor cores available to the browser. Automatic uses half of this Mac’s cores, from 2 to 12." = "ブラウザで使用可能なプロセッサコアの数です。「自動」はこのMacのコアの半分（2〜12）を使用します。";
 "Automatic (%lld)" = "自動（%lld）";
 "Energy Mode" = "エネルギーモード";
 "Controls when idle browser sessions pause to save battery. Automatic follows your Mac\U2019s Low Power Mode. Low Power pauses after 3 minutes of inactivity regardless. High Power never pauses." = "アイドル状態のブラウザセッションを一時停止してバッテリーを節約するタイミングを制御します。「自動」はMacの低電力モードに従います。「省エネ」はMacの設定に関係なく、3分間操作がないと一時停止します。「高パフォーマンス」は一時停止しません。";

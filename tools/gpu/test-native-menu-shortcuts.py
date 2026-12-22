@@ -2,7 +2,7 @@
 """Exercise actual host shortcut map through AppKit menu dispatch."""
 import pathlib, subprocess, tempfile
 root = pathlib.Path(__file__).resolve().parents[2]
-source = (root / "Sources/Browser/SafariSandbox.swift").read_text()
+source = (root / "Sources/Browser/BrowserSession+NativeChrome.swift").read_text()
 start = source.index("    static let nativeMenuShortcutChords:")
 end = source.index("\n    ]", start) + 6
 mapping = source[start:end].replace("static let", "let", 1)

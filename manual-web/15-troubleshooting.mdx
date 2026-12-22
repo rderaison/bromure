@@ -153,7 +153,7 @@ To reclaim space, close windows you don't need, delete persistent profiles you n
 
 | Symptom | Cause and fix |
 |---|---|
-| `curl http://127.0.0.1:9222/health` fails to connect. | **Enable Automation** is off, Bromure Web Browser isn't running, or another program already uses the port. Check **Settings › Automation**; if the port is taken, choose another **API Port**, then turn **Enable Automation** off and on. Launch Bromure Web Browser from Terminal to see `[AutomationServer] ERROR: bind failed …` if the port is in use. |
+| `curl http://127.0.0.1:9222/health` fails to connect. | **Enable Automation** is off, Bromure Web Browser isn't running, or another program already uses the port. Check **Settings › Automation**; if the port is taken, choose another **API Port**. Launch Bromure Web Browser from Terminal to see `[AutomationServer] ERROR: bind failed …` if the port is in use. |
 | A profile is missing from `GET /profiles`. | Its **Allow Automation** setting is off. Turn it on in the profile's [Advanced](07-profile-settings/advanced.mdx) settings. |
 | `POST /sessions` returns `{"error": "Failed to create session"}`. | The profile name is misspelled, it doesn't allow automation, or Bromure Web Browser is still setting up. Check `GET /profiles`, and that the setup window isn't showing. |
 | The CDP proxy returns `502 Bad Gateway`. | The browser in that window isn't ready yet, or the window was closed. Wait a few seconds and retry. |

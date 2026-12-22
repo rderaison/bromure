@@ -31,7 +31,9 @@ Windows opened through the API are ordinary Bromure Web Browser windows: they ap
 
 ## The HTTP API
 
-The API speaks JSON over plain HTTP on the configured port. Every response is a JSON object with `Content-Type: application/json` and `Access-Control-Allow-Origin: *`; the connection closes after each response. Errors come back as `{"error": "message"}` with a 4xx or 5xx status. Request bodies are JSON.
+The API speaks JSON over plain HTTP on the configured port. Every response is a JSON object with `Content-Type: application/json`; the connection closes after each response. Errors come back as `{"error": "message"}` with a 4xx or 5xx status. Request bodies are JSON, up to 1 MB.
+
+Web pages can't use the API: a request that carries a page's `Origin`, or that reaches the server through a public host name, gets `403`. Programs such as `curl`, Puppeteer and Playwright aren't affected.
 
 In the API, a **session** is one browser window and its VM. Session IDs are UUIDs.
 
@@ -44,6 +46,7 @@ In the API, a **session** is one browser window and its VM. Session IDs are UUID
 | `GET` | `/sessions/<id>` | Describe one window. |
 | `DELETE` | `/sessions/<id>` | Close a window. |
 | `GET` | `/sessions/<id>/trace` | Read a window's recorded HTTP requests. |
+| `DELETE` | `/sessions/<id>/trace` | Delete a window's recorded HTTP requests. Recording goes on. |
 | any | `/cdp/<id>/…` | The CDP proxy (see [below](#the-cdp-proxy)). |
 
 Any other route returns `404` with `{"error": "Not found"}`.
@@ -224,7 +227,7 @@ curl http://127.0.0.1:9222/cdp/C0A7E1D2-94B3-4F8A-8E6C-51D07B2A9F13/json/version
 
 URLs that Chromium returns point at `ws://127.0.0.1:9222/devtools/…`, without the `/cdp/<id>` prefix. Insert the prefix, and use your own port if you changed it: `ws://127.0.0.1:9222/devtools/browser/<guid>` becomes `ws://127.0.0.1:9222/cdp/<id>/devtools/browser/<guid>`.
 
-The proxy waits up to 10 seconds for the browser to accept a connection, then answers `502 Bad Gateway`. A WebSocket with no traffic in either direction for 2 minutes is closed; clients that keep a connection open between commands should reconnect when that happens.
+The proxy waits up to 10 seconds for the browser to accept a connection, then answers `502 Bad Gateway`.
 
 ### Puppeteer
 
@@ -290,7 +293,7 @@ The subcommand accepts:
 
 | Option | Description |
 |---|---|
-| `--api-url URL` | The automation server to use. Default: `http://127.0.0.1:9222`. Use a numeric IP address, and change it if you changed **API Port**. |
+| `--api-url URL` | The automation server to use. Default: `http://127.0.0.1:9222`. Change it if you changed **API Port**. |
 | `--debug` | Adds development tools (see [below](#development-tools)). |
 
 The server identifies itself as `bromure`. The Bromure Web Browser app must be running.
@@ -300,6 +303,8 @@ The server identifies itself as `bromure`. The Bromure Web Browser app must be r
 - **Sessions.** `bromure_open_session` returns a session ID right away. The other tools take that `sessionId`; they connect to the window on first use, waiting up to 30 seconds for the browser to be ready, and then reuse the connection. Page tools act on the window's first tab.
 - **Profiles.** Tools that take a `profile` accept its exact name. If you leave it out and exactly one profile allows automation, that profile is used; otherwise the tool fails with the list of available profile names, so the assistant can choose.
 - **One-shot tools.** `bromure_search` and `bromure_get_page` open their own window, wait 5 seconds for the page to load, read it, and close the window again.
+
+- **Dialogs.** A page showing a JavaScript dialog (`alert`, `confirm`) stops answering until someone closes it in the window. A tool gives up after 30 seconds and says so.
 
 ### Session tools
 
@@ -341,7 +346,7 @@ These read the window's session recording, so recording must be on for the profi
 | `bromure_get_trace` | `sessionId` (required), `hostname`, `method`, `status` (`2xx`…`5xx`), `urlPattern`, `bodyContent`, `timeFrom`, `timeTo`, `tabId`, `limit` (default `100`), `format` (`summary` or `full`, default `summary`) | Returns recorded requests matching the filters, which work like the [trace route](#get-sessionsidtrace)'s. `limit` keeps the most recent events. `summary` gives one line per request (time, method, status, host, duration, URL); `full` returns the events as JSON. |
 | `bromure_trace_hostnames` | `sessionId` (required) | Lists every host name contacted, with its number of requests, busiest first. |
 | `bromure_trace_summary` | `sessionId` (required) | Summarizes the recording: total requests, number of hosts, requests per method and per status class, and the ten pages with the most requests. |
-| `bromure_clear_trace` | `sessionId` (required) | Acknowledges the request. In version 5.0.0 it does not delete recorded events; use **Clear** in the Session Recording window instead. |
+| `bromure_clear_trace` | `sessionId` (required) | Deletes the events recorded so far. Recording goes on. |
 
 ### Development tools
 
@@ -365,10 +370,10 @@ end tell
 | Command | Description |
 |---|---|
 | `create profile "name" [persistent bool] [color text] [home page text] [comments text]` | Creates a profile and returns its UUID. `persistent` defaults to `false`. `color` is one of `blue`, `red`, `green`, `orange`, `purple`, `pink`, `teal`, `gray`. |
-| `delete profile "name-or-uuid"` | Deletes a profile and its saved data, without asking. |
+| `delete profile "name-or-uuid"` | Deletes a profile and its saved data, without asking. Refused for managed profiles, and while the profile has a window open. |
 | `list profiles` | Returns all profiles as a JSON array (`id`, `name`, `persistent`, and `color` and `comments` when set). |
 | `get profile setting "profile" key "key"` | Returns a profile setting as text. |
-| `set profile setting "profile" key "key" to value "value"` | Changes a profile setting. |
+| `set profile setting "profile" key "key" to value "value"` | Changes a profile setting. An unknown key, an invalid value or a managed profile raises an error. |
 | `get app setting "key"` | Returns an app setting as text. |
 | `set app setting "key" to value "value"` | Changes an app setting. |
 | `get app state` | Returns JSON with `phase` (such as `ready`), `poolReady`, `sessionCount`, `sessions` (each with its `id`), and `profiles` (each with `id` and `name`). |
@@ -409,7 +414,7 @@ A few keys can only be set, not read. They store secrets in the Keychain or mana
 | `addRootCA` | A PEM-encoded certificate to add to the profile's root certificates. |
 | `clearRootCAs` | Any value; removes all the profile's root certificates. |
 
-> **Note:** Scripts bypass the checks the settings window makes. Setting `encryptOnDisk` or `browser` on a profile that already has saved data, for example, doesn't convert that data. Prefer the settings window for such changes.
+> **Note:** Scripts bypass the checks the settings window makes. Setting `browser` on a profile that already has saved data, for example, doesn't convert that data. Prefer the settings window for such changes. `encryptOnDisk` can't be changed at all once the profile has saved data: delete it first with **Delete Browsing Data…** in the settings window.
 
 ### App setting keys
 
@@ -428,7 +433,7 @@ A few keys can only be set, not read. They store secrets in the Keychain or mana
 | `phishingAnalysis.serverURL` | [Phishing Analysis Server](08-app-settings/network.mdx) | URL |
 | `launch.defaultProfileID` | [Open New Windows With](08-app-settings/general.mdx#open-new-windows-with) | A profile name or UUID when setting (stored as the UUID); empty = Last Used Profile |
 | `automation.enabled` | [Enable Automation](08-app-settings/automation.mdx) | Boolean; starts or stops the server at once |
-| `automation.port` | [API Port](08-app-settings/automation.mdx) | Integer |
+| `automation.port` | [API Port](08-app-settings/automation.mdx) | Integer, 1–65535; a running server moves to it at once |
 | `automation.bindAddress` | [Bind Address](08-app-settings/automation.mdx) | `127.0.0.1` or `0.0.0.0` |
 
 Changing `vm.memoryGB`, `vm.cpuCount`, `vm.networkMode`, `vm.bridgedInterface` or `vm.dnsServers` applies to the next window that opens. If windows are open, Bromure Web Browser asks **Restart sessions?** ("Hardware settings have changed. Restart all browser sessions to apply them?") with **Restart All** and **Later**. `vm.keyboardLayout` and `vm.naturalScrolling` take effect at the next image rebuild (**File › Recreate Base Image…**).

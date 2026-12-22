@@ -45,6 +45,7 @@
 "Try Again" = "Tentar Novamente";
 "Not enough disk space (%llu MB available). Free up space and try again." = "Espa\U00E7o em disco insuficiente (%llu MB dispon\U00EDveis). Libere espa\U00E7o e tente novamente.";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "Não foi possível configurar a rede. O Bromure tenta de novo quando sua rede muda, ou clique em Tentar novamente.";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "Os dados de navegação deste perfil estão criptografados e a chave não está nas Chaves deste Mac. Restaure a chave ou apague os dados de navegação do perfil para começar do zero.";
 
 /* ProfileSettingsView — Categories */
 "General" = "Geral";
@@ -197,7 +198,7 @@
 "8 GB" = "8 GB";
 "16 GB" = "16 GB";
 "CPU Cores" = "Núcleos de CPU";
-"Number of processor cores available to the browser. Automatic scales with memory (2 cores per GB), up to the number of cores on this Mac." = "Número de núcleos de processador disponíveis para o navegador. O modo automático ajusta conforme a memória (2 núcleos por GB), até o número de núcleos deste Mac.";
+"Number of processor cores available to the browser. Automatic uses half of this Mac’s cores, from 2 to 12." = "Número de núcleos de processador disponíveis para o navegador. O modo automático usa metade dos núcleos deste Mac, de 2 a 12.";
 "Automatic (%lld)" = "Automático (%lld)";
 "Energy Mode" = "Modo de energia";
 "Controls when idle browser sessions pause to save battery. Automatic follows your Mac\U2019s Low Power Mode. Low Power pauses after 3 minutes of inactivity regardless. High Power never pauses." = "Controla quando sessões de navegador inativas são pausadas para economizar bateria. “Automático” segue o Modo de Baixo Consumo do seu Mac. “Baixo consumo” pausa após 3 minutos de inatividade, independentemente do ajuste do Mac. “Alto desempenho” nunca pausa.";

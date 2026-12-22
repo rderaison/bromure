@@ -62,6 +62,9 @@ final class AutomationServer {
     /// Callback to get trace events for a session with optional filters.
     var onGetTrace: ((_ sessionID: String, _ filters: [String: String]) -> [[String: Any]])?
 
+    /// Callback to forget a session's trace events. False when it has none.
+    var onClearTrace: ((_ sessionID: String) -> Bool)?
+
     init(port: UInt16 = 9222, bindAddress: String = "127.0.0.1") {
         self.port = port
         self.bindAddress = bindAddress
@@ -142,52 +145,29 @@ final class AutomationServer {
         var linger = Darwin.linger(l_onoff: 1, l_linger: 2)
         setsockopt(clientFD, SOL_SOCKET, SO_LINGER, &linger, socklen_t(MemoryLayout<Darwin.linger>.size))
 
+        // A client that stops halfway through its request gives its thread back.
+        var limit = timeval(tv_sec: 30, tv_usec: 0)
+        setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.handleRequest(fd: clientFD)
+            guard let self else { Darwin.close(clientFD); return }
+            self.handleRequest(fd: clientFD)
         }
     }
 
     private func handleRequest(fd: Int32) {
-        var buf = [UInt8](repeating: 0, count: 65536)
-        var totalRead = 0
-
-        // Initial read — may contain headers + partial/full body
-        let n = Darwin.read(fd, &buf, buf.count)
-        guard n > 0 else {
-            Darwin.close(fd)
+        var received = Data()
+        guard let head = Self.readHead(fd: fd, into: &received) else {
+            if received.isEmpty { Darwin.close(fd) }
+            else { sendResponse(fd: fd, status: 400, body: ["error": "Bad request"]) }
             return
         }
-        totalRead = n
-
-        // Check if we have the full body by parsing Content-Length
-        if let raw = String(bytes: buf[0..<totalRead], encoding: .utf8),
-           let headerEnd = raw.range(of: "\r\n\r\n") {
-            let headers = String(raw[..<headerEnd.lowerBound]).lowercased()
-            if let clRange = headers.range(of: "content-length: "),
-               let clValue = Int(headers[clRange.upperBound...].prefix(while: { $0.isNumber })) {
-                let bodyStart = raw.distance(from: raw.startIndex, to: headerEnd.upperBound)
-                let bodyReceived = totalRead - bodyStart
-                // Read remaining body bytes if needed
-                var remaining = clValue - bodyReceived
-                while remaining > 0 && totalRead < buf.count {
-                    var tmp = [UInt8](repeating: 0, count: min(remaining, buf.count - totalRead))
-                    let extra = Darwin.read(fd, &tmp, tmp.count)
-                    if extra <= 0 { break }
-                    buf.replaceSubrange(totalRead..<totalRead + extra, with: tmp[0..<extra])
-                    totalRead += extra
-                    remaining -= extra
-                }
-            }
-        }
-
-        let raw = String(bytes: buf[0..<totalRead], encoding: .utf8) ?? ""
-        let lines = raw.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else {
-            sendResponse(fd: fd, status: 400, body: ["error": "Bad request"])
+        guard head.isAllowed() else {
+            sendResponse(fd: fd, status: 403, body: ["error": "Web pages can't use the automation API"])
             return
         }
 
-        let parts = requestLine.split(separator: " ", maxSplits: 2)
+        let parts = head.startLine.split(separator: " ", maxSplits: 2)
         guard parts.count >= 2 else {
             sendResponse(fd: fd, status: 400, body: ["error": "Bad request"])
             return
@@ -205,20 +185,19 @@ final class AutomationServer {
             let innerPath = slashIdx < rest.endIndex ? String(rest[slashIdx...]) : "/"
 
             handleCDPProxy(fd: fd, sessionID: sessionID, innerPath: innerPath,
-                           originalRequest: buf, requestLength: n, requestLine: requestLine,
-                           method: method)
+                           head: head, received: received)
             return
         }
 
         // Extract JSON body
         var bodyJSON: [String: Any] = [:]
-        if let bodyStart = raw.range(of: "\r\n\r\n") {
-            let bodyStr = String(raw[bodyStart.upperBound...])
-            if !bodyStr.isEmpty,
-               let data = bodyStr.data(using: .utf8),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                bodyJSON = json
-            }
+        guard let bodyLength = head.contentLength, bodyLength <= AutomationHTTP.maxBody,
+              Self.readMore(fd: fd, into: &received, upTo: head.length + bodyLength) else {
+            sendResponse(fd: fd, status: 400, body: ["error": "Bad request body"])
+            return
+        }
+        if let json = try? JSONSerialization.jsonObject(with: received.dropFirst(head.length).prefix(bodyLength)) as? [String: Any] {
+            bodyJSON = json
         }
 
         // API routes
@@ -256,6 +235,14 @@ final class AutomationServer {
                 sendResponse(fd: fd, status: 201, body: info.toDict())
             } else {
                 sendResponse(fd: fd, status: 500, body: ["error": "Failed to create session"])
+            }
+
+        case ("DELETE", _) where path.hasPrefix("/sessions/") && path.hasSuffix("/trace"):
+            let sessionID = String(path.dropFirst("/sessions/".count).dropLast("/trace".count))
+            if DispatchQueue.main.sync(execute: { self.onClearTrace?(sessionID) ?? false }) {
+                sendResponse(fd: fd, status: 200, body: ["status": "cleared"])
+            } else {
+                sendResponse(fd: fd, status: 404, body: ["error": "No trace for this session"])
             }
 
         // Trace: get captured events with optional query filters
@@ -424,8 +411,7 @@ final class AutomationServer {
     // MARK: - CDP Proxy
 
     private func handleCDPProxy(fd: Int32, sessionID: String, innerPath: String,
-                                originalRequest: [UInt8], requestLength: Int,
-                                requestLine: String, method: String) {
+                                head: AutomationHTTP.Head, received: Data) {
         // Get a vsock connection for this session, waiting up to 10s for the
         // guest cdp-agent to replenish the pool if it's temporarily empty.
         var proxyConn: CDPProxyConnection?
@@ -443,40 +429,9 @@ final class AutomationServer {
 
         let vsockFD = proxy.fd
 
-        // Rewrite the first HTTP request line: replace /cdp/:sessionId/... with /...
-        // Original: "GET /cdp/SESSION_ID/json/version HTTP/1.1"
-        // Rewritten: "GET /json/version HTTP/1.1"
-        let originalPath = "/cdp/\(sessionID)\(innerPath)"
-        let rewrittenPath = innerPath.isEmpty ? "/" : innerPath
-
-        let rawStr = String(bytes: originalRequest[0..<requestLength], encoding: .utf8) ?? ""
-        let rewritten = rawStr.replacingOccurrences(of: " \(originalPath) ", with: " \(rewrittenPath) ")
-
-        // Rewrite the Host header to the local CDP (Chromium validates it on
-        // the WebSocket upgrade as a DNS-rebinding guard) and strip any Origin
-        // header. Chromium also rejects WS upgrades whose Origin isn't an
-        // allowed localhost origin; when the automation server is reached over
-        // a non-localhost address (bindAddress 0.0.0.0), the client sends that
-        // address as Origin and Chromium 403s the upgrade. It accepts upgrades
-        // with no Origin, so drop the line. Anchoring on the leading CRLF
-        // removes the whole header line without disturbing the others.
-        let finalRequest = rewritten
-            .replacingOccurrences(
-                of: "Host: [^\r\n]+",
-                with: "Host: 127.0.0.1:9222",
-                options: .regularExpression
-            )
-            .replacingOccurrences(
-                of: "(?i)\r\nOrigin: [^\r\n]*",
-                with: "",
-                options: .regularExpression
-            )
-
-        // Send rewritten request to vsock
-        guard let requestData = finalRequest.data(using: .utf8) else {
-            sendResponse(fd: fd, status: 500, body: ["error": "Request encoding failed"])
-            return
-        }
+        // What came with the head goes along: the start of the body, or the
+        // first WebSocket frames of a client that didn't wait for the reply.
+        let requestData = head.forwarded(to: innerPath) + received.dropFirst(head.length)
 
         let ok = requestData.withUnsafeBytes { buf in
             Self.writeAll(fd: vsockFD, buf: buf.baseAddress!, count: buf.count)
@@ -487,47 +442,26 @@ final class AutomationServer {
             return
         }
 
-        // Check if this is a WebSocket upgrade (needs bidirectional bridge)
-        // or a regular HTTP request (read response by Content-Length)
-        if finalRequest.contains("Upgrade: websocket") {
+        if head.isWebSocketUpgrade {
             // WebSocket: bridge bidirectionally until either side closes.
             // Pass the activity callback so a command sent on an idle
             // WebSocket resumes the VM if it suspended in the meantime.
             Self.bridgeLoop(fd1: fd, fd2: vsockFD, onFd1Activity: proxy.onClientActivity)
             Darwin.close(fd)
         } else {
-            // HTTP: read response headers + body by Content-Length, then close
-            var responseBuf = Data()
-            var tmp = [UInt8](repeating: 0, count: 65536)
-            let headerSep = Data("\r\n\r\n".utf8)
-
-            // Read until we have headers
-            while responseBuf.range(of: headerSep) == nil {
-                let n = Darwin.read(vsockFD, &tmp, tmp.count)
-                if n <= 0 { break }
-                responseBuf.append(contentsOf: tmp[0..<n])
+            // HTTP: the rest of the request's body, then the whole response.
+            if let length = head.contentLength {
+                Self.copy(from: fd, to: vsockFD, count: head.length + length - received.count)
             }
-
-            // Parse Content-Length and read remaining body
-            if let str = String(data: responseBuf, encoding: .utf8),
-               let headerEnd = str.range(of: "\r\n\r\n") {
-                let headers = str[..<headerEnd.lowerBound].lowercased()
-                if let clRange = headers.range(of: "content-length: "),
-                   let cl = Int(headers[clRange.upperBound...].prefix(while: { $0.isNumber })) {
-                    let headerBytes = str.distance(from: str.startIndex, to: headerEnd.upperBound)
-                    var remaining = cl - (responseBuf.count - headerBytes)
-                    while remaining > 0 {
-                        let n = Darwin.read(vsockFD, &tmp, min(tmp.count, remaining))
-                        if n <= 0 { break }
-                        responseBuf.append(contentsOf: tmp[0..<n])
-                        remaining -= n
-                    }
-                }
+            var responseBuf = Data()
+            if let response = Self.readHead(fd: vsockFD, into: &responseBuf), let length = response.contentLength {
+                _ = Self.readMore(fd: vsockFD, into: &responseBuf, upTo: response.length + length)
             }
 
             // Forward the complete response to the client
             responseBuf.withUnsafeBytes { buf in
-                _ = Self.writeAll(fd: fd, buf: buf.baseAddress!, count: buf.count)
+                guard let base = buf.baseAddress else { return }
+                _ = Self.writeAll(fd: fd, buf: base, count: buf.count)
             }
             Darwin.close(fd)
         }
@@ -552,8 +486,11 @@ final class AutomationServer {
         while true {
             fds[0].revents = 0
             fds[1].revents = 0
-            let ret = poll(&fds, 2, 120_000) // 120s timeout
-            if ret <= 0 { break }
+            // No timeout: a client may well say nothing for minutes.
+            if poll(&fds, 2, -1) < 0 {
+                if errno == EINTR { continue }
+                break
+            }
 
             for i in 0..<2 {
                 guard fds[i].revents & Int16(POLLIN) != 0 else { continue }
@@ -618,6 +555,37 @@ final class AutomationServer {
         )
     }
 
+    /// Read until `data` holds a whole head. Nil when it ends early or never does.
+    private static func readHead(fd: Int32, into data: inout Data) -> AutomationHTTP.Head? {
+        while true {
+            if let head = AutomationHTTP.Head(data) { return head }
+            guard data.count < AutomationHTTP.maxHead,
+                  readMore(fd: fd, into: &data, upTo: data.count + 1) else { return nil }
+        }
+    }
+
+    /// Read until `data` holds at least `count` bytes.
+    private static func readMore(fd: Int32, into data: inout Data, upTo count: Int) -> Bool {
+        var buf = [UInt8](repeating: 0, count: 65536)
+        while data.count < count {
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { return false }
+            data.append(contentsOf: buf[0..<n])
+        }
+        return true
+    }
+
+    private static func copy(from source: Int32, to target: Int32, count: Int) {
+        var remaining = count
+        var buf = [UInt8](repeating: 0, count: 65536)
+        while remaining > 0 {
+            let n = Darwin.read(source, &buf, min(buf.count, remaining))
+            guard n > 0, writeAll(fd: target, buf: buf, count: n) else { return }
+            remaining -= n
+        }
+    }
+
     private static func readAll(fd: Int32, buf: UnsafeMutablePointer<UInt8>, count: Int) -> Bool {
         var read = 0
         while read < count {
@@ -655,7 +623,7 @@ final class AutomationServer {
 
         let jsonData = (try? JSONSerialization.data(withJSONObject: body, options: [.prettyPrinted, .sortedKeys])) ?? Data()
 
-        let header = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: application/json\r\nContent-Length: \(jsonData.count)\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+        let header = "HTTP/1.1 \(status) \(statusText)\r\nContent-Type: application/json\r\nContent-Length: \(jsonData.count)\r\nConnection: close\r\n\r\n"
         let response = header.data(using: .utf8)! + jsonData
 
         response.withUnsafeBytes { buf in

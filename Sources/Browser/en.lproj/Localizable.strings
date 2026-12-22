@@ -45,6 +45,7 @@
 "Try Again" = "Try Again";
 "Not enough disk space (%llu MB available). Free up space and try again." = "Not enough disk space (%llu MB available). Free up space and try again.";
 "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again." = "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again.";
+"This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over." = "This profile’s browsing data is encrypted, and its key isn’t in this Mac’s Keychain. Restore the key, or delete the profile’s browsing data to start over.";
 
 /* ProfileSettingsView — Categories */
 "General" = "General";
@@ -197,7 +198,7 @@
 "8 GB" = "8 GB";
 "16 GB" = "16 GB";
 "CPU Cores" = "CPU Cores";
-"Number of processor cores available to the browser. Automatic scales with memory (2 cores per GB), up to the number of cores on this Mac." = "Number of processor cores available to the browser. Automatic scales with memory (2 cores per GB), up to the number of cores on this Mac.";
+"Number of processor cores available to the browser. Automatic uses half of this Mac’s cores, from 2 to 12." = "Number of processor cores available to the browser. Automatic uses half of this Mac’s cores, from 2 to 12.";
 "Automatic (%lld)" = "Automatic (%lld)";
 "Energy Mode" = "Energy Mode";
 "Controls when idle browser sessions pause to save battery. Automatic follows your Mac\U2019s Low Power Mode. Low Power pauses after 3 minutes of inactivity regardless. High Power never pauses." = "Controls when idle browser sessions pause to save battery. Automatic follows your Mac\U2019s Low Power Mode. Low Power pauses after 3 minutes of inactivity regardless. High Power never pauses.";

@@ -34,7 +34,6 @@ final class AppState: @unchecked Sendable {
     var poolReady = false
     var sessionCount = 0
     var profileVersion = 0
-    var isLaunching = false
     var initSteps: [InitStep] = []
     var consoleLog: String = ""
 
@@ -63,6 +62,8 @@ final class AppState: @unchecked Sendable {
     private let imageManager: LinuxImageManager
     private let storageDir: URL
     private var initTask: Task<Void, Never>?
+    /// Which install the progress on screen belongs to.
+    private var installID = 0
 
     /// Profile management
     let profileManager: ProfileManager
@@ -213,6 +214,14 @@ final class AppState: @unchecked Sendable {
         profileVersion &+= 1
     }
 
+    /// Delete a profile the caller checked is neither managed nor in use.
+    func deleteProfile(id: UUID) {
+        profileManager.deleteProfile(id: id)
+        if selectedProfileID == id { selectedProfileID = profileManager.allProfiles.first?.id }
+        if launchProfileID == id { launchProfileID = nil }  // back to the last-used profile
+        profileVersion &+= 1
+    }
+
     /// Remove a single enrollment. Other enrollments are untouched.
     func unenrollManagedProfile(installId: String) {
         ManagedProfileSync.shared.unenroll(installId: installId)
@@ -244,6 +253,18 @@ final class AppState: @unchecked Sendable {
         }
     }
 
+    /// Cancel the install, if one is running, and run `next` once it has
+    /// stopped: two of them would write and delete the same files.
+    private func replaceInstall(_ next: @escaping @MainActor () async -> Void) {
+        installID += 1
+        let previous = initTask
+        previous?.cancel()
+        initTask = Task {
+            await previous?.value
+            await next()
+        }
+    }
+
     func startInit() {
         phase = .initializing(status: "Preparing...", progress: nil)
         initSteps = []
@@ -255,7 +276,9 @@ final class AppState: @unchecked Sendable {
         let scale = defaults.object(forKey: "vm.displayScale") as? Int
         let kernelOpts = defaults.string(forKey: "vm.extraKernelOptions") ?? VMConfig.defaultExtraKernelOptions
 
-        initTask = Task { [self] in
+        replaceInstall { [self] in
+            guard !Task.isCancelled else { return }
+            let install = installID
             // Download path: one continuous phase-weighted bar for the
             // whole install (download → verify → expand → boot files →
             // postinstall/personalisation), driven by the shared
@@ -263,6 +286,7 @@ final class AppState: @unchecked Sendable {
             let mapper = BrowserInstallProgress()
             let handleDownload: (ProgressEvent) -> Void = { [weak self] event in
                 DispatchQueue.main.async {
+                    guard self?.installID == install else { return }
                     self?.handleDownloadProgress(event, mapper: mapper)
                 }
             }
@@ -270,6 +294,7 @@ final class AppState: @unchecked Sendable {
             // checklist + netboot download bar + console).
             let handleBake: (ProgressEvent) -> Void = { [weak self] event in
                 DispatchQueue.main.async {
+                    guard self?.installID == install else { return }
                     self?.handleProgress(event)
                 }
             }
@@ -481,7 +506,12 @@ final class AppState: @unchecked Sendable {
             phase = .warmingUp
             restartPool()
         } catch {
-            phase = .error(Self.localizedMessage(for: error))
+            // The image in use wasn't touched, and neither was the pool.
+            phase = poolReady ? .ready : .warmingUp
+            let failure = NSAlert()
+            failure.messageText = NSLocalizedString("The packages couldn\u{2019}t be installed", comment: "Postinstall steps failed")
+            failure.informativeText = Self.localizedMessage(for: error)
+            failure.runModal()
         }
     }
 
@@ -618,6 +648,11 @@ final class AppState: @unchecked Sendable {
                     ),
                     mb
                 )
+            case .profileKeyMissing:
+                return NSLocalizedString(
+                    "This profile\u{2019}s browsing data is encrypted, and its key isn\u{2019}t in this Mac\u{2019}s Keychain. Restore the key, or delete the profile\u{2019}s browsing data to start over.",
+                    comment: "Error shown when an encrypted profile can't be unlocked"
+                )
             case .networkFilterFailed:
                 return NSLocalizedString(
                     "Couldn't set up networking. Bromure tries again when your network changes, or click Try Again.",
@@ -637,15 +672,9 @@ final class AppState: @unchecked Sendable {
         let defaults = UserDefaults.standard
         let memGB = defaults.integer(forKey: "vm.memoryGB")
         let cpus = defaults.integer(forKey: "vm.cpuCount")
-        let defaultMemGB: Int = {
-            let hostMemGB = ProcessInfo.processInfo.physicalMemory / (1024 * 1024 * 1024)
-            if hostMemGB < 18 { return 2 }
-            if hostMemGB < 36 { return 3 }
-            return 4
-        }()
         return VMConfig(
             cpuCount: cpus > 0 ? cpus : nil,
-            memorySize: UInt64(memGB > 0 ? memGB : defaultMemGB) * 1024 * 1024 * 1024,
+            memorySize: UInt64(memGB > 0 ? memGB : VMConfig.defaultMemoryGB) * 1024 * 1024 * 1024,
             enableAudio: true,
             enableFileTransfer: true,
             enableClipboardSharing: true
@@ -676,12 +705,8 @@ final class AppState: @unchecked Sendable {
 
     /// Close all sessions, delete the base image, and rebuild with new settings.
     func regenerateImage() {
-        // Cancel any in-progress operations
-        initTask?.cancel()
-        initTask = nil
         installReason = .rebuild
-
-        Task {
+        replaceInstall { [self] in
             // Close all browser sessions first
             await onCloseAllSessions?()
 
@@ -697,17 +722,13 @@ final class AppState: @unchecked Sendable {
     }
 
     func resetBaseImage() {
-        // Cancel any in-progress operations
-        initTask?.cancel()
-        initTask = nil
-
-        Task {
+        replaceInstall { [self] in
             await onCloseAllSessions?()
             await pool?.shutdown()
             pool = nil
             poolReady = false
+            deleteImageFiles()
         }
-        deleteImageFiles()
         initSteps = []
         phase = .needsSetup
     }
