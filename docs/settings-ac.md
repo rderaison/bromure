@@ -7,7 +7,7 @@ Each profile in Bromure Agentic Coding has its own independent configuration acr
 ## General
 
 <p align="center">
-  <img src="Resources/ac/editor_general_en.jpg" width="600" alt="General settings panel">
+  <img src="../Resources/ac/editor_general_en.jpg" width="600" alt="General settings panel">
 </p>
 
 Basic identity and behavior for the profile.
@@ -28,7 +28,7 @@ Basic identity and behavior for the profile.
 ## Agents
 
 <p align="center">
-  <img src="Resources/ac/editor_agent_en.jpg" width="600" alt="Agents settings panel">
+  <img src="../Resources/ac/editor_agent_en.jpg" width="600" alt="Agents settings panel">
 </p>
 
 Choose which coding agents are available in this profile and how they authenticate. The agent marked **Primary** is auto-launched in the first kitty tab when a session opens; other enabled agents are installed and authenticated but started on demand from a new tab.
@@ -52,7 +52,7 @@ Choose which coding agents are available in this profile and how they authentica
 ## Fusion
 
 <p align="center">
-  <img src="Resources/ac/editor_fusion_en.jpg" width="600" alt="Fusion settings panel">
+  <img src="../Resources/ac/editor_fusion_en.jpg" width="600" alt="Fusion settings panel">
 </p>
 
 **Fusion (BETA)** answers each prompt with *multiple* models at once: a judge model maps where the drafts agree, conflict, and each shine, then synthesizes a single best reply that is delivered to Claude Code as if one model wrote it. Fusion runs on the **Claude Code** session (it works by intercepting Claude's API), so it needs at least two configured agents in this profile. It is engaged per session from the ⚡ button in the session window's title bar; the configuration below sets which agents take part and which model judges.
@@ -68,7 +68,7 @@ Choose which coding agents are available in this profile and how they authentica
 ## Folders
 
 <p align="center">
-  <img src="Resources/ac/editor_folders_en.jpg" width="600" alt="Folders settings panel">
+  <img src="../Resources/ac/editor_folders_en.jpg" width="600" alt="Folders settings panel">
 </p>
 
 Mac folders to share into the VM. Each folder is mounted at `/home/ubuntu/<basename>` (e.g., `~/Documents` → `~ubuntu/Documents`). Capped at 8 folders per profile.
@@ -83,7 +83,7 @@ Mac folders to share into the VM. Each folder is mounted at `/home/ubuntu/<basen
 ## Credentials
 
 <p align="center">
-  <img src="Resources/ac/editor_credentials_en.jpg" width="600" alt="Credentials settings panel">
+  <img src="../Resources/ac/editor_credentials_en.jpg" width="600" alt="Credentials settings panel">
 </p>
 
 Secrets and identities injected into the VM at session start. All real values stay on the host; the MITM proxy substitutes them for fake placeholders on the wire so secrets never enter the VM's address space.
@@ -124,7 +124,7 @@ Secrets and identities injected into the VM at session start. All real values st
 ## Environment
 
 <p align="center">
-  <img src="Resources/ac/editor_environment_en.jpg" width="600" alt="Environment settings panel">
+  <img src="../Resources/ac/editor_environment_en.jpg" width="600" alt="Environment settings panel">
 </p>
 
 Plain `KEY=VALUE` pairs exported into every shell in the VM via `proxy.env` (sourced from `.bashrc`). Values are written verbatim — no proxy substitution — so do not put secrets here. Intended for non-secret toggles such as log levels, feature flags, and build options.
@@ -139,7 +139,7 @@ Plain `KEY=VALUE` pairs exported into every shell in the VM via `proxy.env` (sou
 ## MCP
 
 <p align="center">
-  <img src="Resources/ac/editor_mcp_en.jpg" width="600" alt="MCP settings panel">
+  <img src="../Resources/ac/editor_mcp_en.jpg" width="600" alt="MCP settings panel">
 </p>
 
 Model Context Protocol servers that give the agent access to external tools and context. Configurations are translated into the appropriate format for the active agent (Claude Code JSON or Codex TOML) and injected into the VM at boot.
@@ -154,7 +154,7 @@ Model Context Protocol servers that give the agent access to external tools and 
 ## Tracing
 
 <p align="center">
-  <img src="Resources/ac/editor_tracing_en.jpg" width="600" alt="Tracing settings panel">
+  <img src="../Resources/ac/editor_tracing_en.jpg" width="600" alt="Tracing settings panel">
 </p>
 
 Controls how the MITM proxy records traffic for this profile. Higher levels write encrypted body files to disk; all are opt-in. Recorded data can be viewed in App → Trace Inspector (⇧⌘I).
@@ -171,7 +171,7 @@ Controls how the MITM proxy records traffic for this profile. Higher levels writ
 ## Guardrails
 
 <p align="center">
-  <img src="Resources/ac/editor_guardrails_en.jpg" width="600" alt="Guardrails settings panel">
+  <img src="../Resources/ac/editor_guardrails_en.jpg" width="600" alt="Guardrails settings panel">
 </p>
 
 Host-side policy engine that strips destructive operations from the protocols the agent speaks. Enforcement happens inside the MITM proxy on the host, so a misbehaving or compromised agent in the VM cannot bypass it — blocked calls return a hard 403 error that the agent sees as a normal API failure.
@@ -194,7 +194,7 @@ Each resource supports three modes: **Off** (no filtering — default), **Block 
 ## Supply Chain
 
 <p align="center">
-  <img src="Resources/ac/editor_supplychain_en.jpg" width="600" alt="Supply Chain settings panel">
+  <img src="../Resources/ac/editor_supplychain_en.jpg" width="600" alt="Supply Chain settings panel">
 </p>
 
 Bromure scans every package fetch (npm, PyPI, Cargo, RubyGems, Maven, NuGet, Go modules, Packagist) through the host MITM proxy and applies these policies before the agent sees the response. The in-VM `.npmrc` / `pip.conf` can only further restrict these settings — they cannot loosen them. Use the per-package allowlists for surgical overrides. All severity pickers offer **Low and above**, **Medium and above**, **High and above**, or **Critical only**.
@@ -221,7 +221,7 @@ Bromure scans every package fetch (npm, PyPI, Cargo, RubyGems, Maven, NuGet, Go 
 ## Prompt Injection
 
 <p align="center">
-  <img src="Resources/ac/editor_promptinjection_en.jpg" width="600" alt="Prompt Injection settings panel">
+  <img src="../Resources/ac/editor_promptinjection_en.jpg" width="600" alt="Prompt Injection settings panel">
 </p>
 
 Bromure scans the agent's AI traffic on-device for injected / rogue instructions — nothing leaves the Mac. Each detector uses a local model, downloaded from bromure.io the first time you enable it. Detections surface in the **Security Log** window (Window → Security Log…).
@@ -239,7 +239,7 @@ Bromure scans the agent's AI traffic on-device for injected / rogue instructions
 ## Appearance
 
 <p align="center">
-  <img src="Resources/ac/editor_appearance_en.jpg" width="600" alt="Appearance settings panel">
+  <img src="../Resources/ac/editor_appearance_en.jpg" width="600" alt="Appearance settings panel">
 </p>
 
 Visual appearance of the kitty terminal window. Defaults are seeded from your macOS Terminal.app default profile.
@@ -259,7 +259,7 @@ Visual appearance of the kitty terminal window. Defaults are seeded from your ma
 ## Resources
 
 <p align="center">
-  <img src="Resources/ac/editor_resources_en.jpg" width="600" alt="Resources settings panel">
+  <img src="../Resources/ac/editor_resources_en.jpg" width="600" alt="Resources settings panel">
 </p>
 
 Storage layers, memory, and network configuration for the profile's VM.
