@@ -708,7 +708,7 @@ private struct DrawerSurface: ViewModifier {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         if #available(macOS 26.0, *) {
             content
-                .background(Color(nsColor: .windowBackgroundColor).opacity(0.55), in: shape)
+                .background(Color.platformWindowBackground.opacity(0.55), in: shape)
                 .glassEffect(.regular, in: shape)
                 .clipShape(shape)
                 .shadow(color: .black.opacity(0.18), radius: 24, y: 8)

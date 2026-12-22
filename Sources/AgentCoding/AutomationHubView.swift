@@ -289,7 +289,7 @@ struct AutomationHubView: View {
                     securityBar
                 }
             }
-            .modifier(GlassCapsule(cornerRadius: 20))
+            .modifier(BoardPanel())
             .padding(.horizontal, 12)
             .padding(.top, 10)
             .padding(.bottom, 4)
@@ -343,7 +343,7 @@ struct AutomationHubView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(BoardBackdrop())
+        .background(Color.platformWindowBackground)
         .animation(.easeInOut(duration: 0.2), value: hub.flash)
         .environment(\.findingRouting, FindingRouting(
             rooms: actions.switchboardRooms(),
@@ -641,7 +641,7 @@ struct HubCard<Content: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(FloatingCardBackground(cornerRadius: 12))
+        .modifier(FloatingCardBackground())
     }
 }
 
@@ -980,10 +980,10 @@ private struct AutomationKindCard: View {
             }
             .padding(18)
             .frame(maxWidth: .infinity, minHeight: 330, alignment: .topLeading)
-            .modifier(FloatingCardBackground(cornerRadius: 14, hovering: hovering))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .modifier(FloatingCardBackground(hovering: hovering))
+            .overlay(RoundedRectangle(cornerRadius: Color.acCardRadius, style: .continuous)
                 .strokeBorder(hovering ? tint.opacity(0.55) : .clear, lineWidth: 1.5))
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            .contentShape(RoundedRectangle(cornerRadius: Color.acCardRadius))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
@@ -1058,7 +1058,7 @@ struct HubSecurityWelcome: View {
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, minHeight: 130, alignment: .topLeading)
-                        .modifier(FloatingCardBackground(cornerRadius: 12))
+                        .modifier(FloatingCardBackground())
                     }
                 }
                 .frame(maxWidth: 820)
@@ -1121,7 +1121,7 @@ struct HubStatTile: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(14)
-            .modifier(FloatingCardBackground(cornerRadius: 12, hovering: hovering))
+            .modifier(FloatingCardBackground(hovering: hovering))
             .contentShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)

@@ -137,7 +137,7 @@ struct NetworkLineageView: View {
             .padding(12)
         }
         .frame(minWidth: 640, idealWidth: 760, minHeight: 520, idealHeight: 680)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.platformWindowBackground)
     }
 
     private func steps(_ lineage: FlowLineage) -> some View {

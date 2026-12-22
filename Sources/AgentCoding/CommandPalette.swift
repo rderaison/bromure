@@ -148,10 +148,9 @@ struct CommandPaletteView: View {
                 }
             }
             .frame(width: 620)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.25), radius: 30, y: 14)
+            .background(Color.platformControlBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.acHairline))
+            .shadow(color: .black.opacity(0.22), radius: 24, y: 12)
             .background(GeometryReader { g in
                 Color.clear
                     .onAppear { onCardFrame(g.frame(in: .global)) }
@@ -182,9 +181,9 @@ struct CommandPaletteView: View {
         HStack(spacing: 11) {
             Image(systemName: item.icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(item.tint)
                 .frame(width: 26, height: 26)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(item.tint.gradient))
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(item.tint.opacity(0.12)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
                 if !item.subtitle.isEmpty {
@@ -201,7 +200,7 @@ struct CommandPaletteView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
             .fill(on ? Color.accentColor.opacity(0.14) : .clear))
         .contentShape(Rectangle())
     }

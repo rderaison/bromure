@@ -649,7 +649,7 @@ extension FlameGraphView {
             // BROMURE_SHOT_WIDTH: a narrower surface (the popover, a small window).
             let w = CGFloat(Double(ProcessInfo.processInfo.environment["BROMURE_SHOT_WIDTH"] ?? "") ?? 1000)
             let host = NSHostingView(rootView: content.padding(14)
-                .frame(width: w, height: 460).background(Color(nsColor: .windowBackgroundColor)))
+                .frame(width: w, height: 460).background(Color.platformWindowBackground))
             host.frame = NSRect(x: 0, y: 0, width: w, height: 460)
             let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

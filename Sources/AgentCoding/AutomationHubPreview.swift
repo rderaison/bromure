@@ -57,7 +57,7 @@ enum AutomationHubPreview {
                                           workspaceName: "Platform", initialAssignment: here,
                                           onAdd: { _, _, _, _ in }, onClose: {})
                 .padding(30)
-                .background(BoardBackdrop())), NSSize(width: 680, height: 230))
+                .background(Color.platformWindowBackground)), NSSize(width: 680, height: 230))
         }
         if which == "hub-task-editor" || which == "hub-task-editor-glass" {
             let profiles = [Profile(id: ws1, name: "Platform", tool: .claude, authMode: .token),
@@ -72,7 +72,7 @@ enum AutomationHubPreview {
                                             onCancel: {}, assignees: demoChoices, canAssign: true,
                                             glass: glass)
                 .padding(glass ? 20 : 0)
-                .background(glass ? AnyView(BoardBackdrop()) : AnyView(Color.clear))),
+                .background(glass ? AnyView(Color.platformWindowBackground) : AnyView(Color.clear))),
                     NSSize(width: glass ? 800 : 720, height: glass ? 680 : 620))
         }
         if which == "hub-assign" {

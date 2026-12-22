@@ -943,6 +943,7 @@ struct ProfileEditorView: View {
         #if os(macOS)
         // Flexible, with a minimum that fits the whole sidebar (Security group
         // included) and the widest pane; the hosting window sizes to the ideal.
+        .background(Color.platformWindowBackground)
         .frame(minWidth: Self.minWindowSize.width, idealWidth: Self.idealWindowSize.width,
                maxWidth: .infinity,
                minHeight: Self.minWindowSize.height, idealHeight: Self.idealWindowSize.height,
@@ -1137,7 +1138,7 @@ struct ProfileEditorView: View {
                                     } icon: {
                                         categoryIcon(category)
                                             .frame(width: 22, height: 22)
-                                            .background(category.color.gradient,
+                                            .background(category.color.opacity(0.13),
                                                         in: RoundedRectangle(cornerRadius: 5))
                                     }
                                     .tag(category)
@@ -1147,6 +1148,7 @@ struct ProfileEditorView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
                 // The search lands on its first match.
                 .onChange(of: categorySearch) { _, _ in
                     if let first = searchedCategories.first, !searchedCategories.contains(selectedCategory) {
@@ -1157,10 +1159,11 @@ struct ProfileEditorView: View {
             // iOS renders sidebar rows in a larger type — 170pt wraps
             // "Credentials" / "Environment" into two lines there.
             #if os(macOS)
-            .frame(width: 170)
+            .frame(width: 180)
             #else
             .frame(width: 230)
             #endif
+            .background(Color.acSidebar)
 
             Divider()
 
@@ -1199,7 +1202,7 @@ struct ProfileEditorView: View {
                                     } icon: {
                                         categoryIcon(category)
                                             .frame(width: 22, height: 22)
-                                            .background(category.color.gradient,
+                                            .background(category.color.opacity(0.13),
                                                         in: RoundedRectangle(cornerRadius: 5))
                                     }
                                 }
@@ -1310,16 +1313,16 @@ struct ProfileEditorView: View {
                 .interpolation(.high)
                 .scaledToFit()
                 .frame(width: 16, height: 16)
-                .foregroundStyle(.white)
+                .foregroundStyle(category.color)
         } else {
             Image(systemName: category.symbol)
                 .font(.system(size: 12))
-                .foregroundStyle(.white)
+                .foregroundStyle(category.color)
         }
         #else
         Image(systemName: category.symbol)
             .font(.system(size: 12))
-            .foregroundStyle(.white)
+            .foregroundStyle(category.color)
         #endif
     }
 
@@ -1590,6 +1593,7 @@ struct ProfileEditorView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
         #else
         VStack(alignment: .leading, spacing: 16) {
             if draft.id != ProfileStore.templateID {
@@ -5968,6 +5972,7 @@ struct LocalModelsSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
     }
 
     /// Installed repos absent from the curated catalog — server-side on the

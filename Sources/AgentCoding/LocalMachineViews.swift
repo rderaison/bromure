@@ -297,7 +297,7 @@ struct MachineAgentsView: View {
                 .background(.bar)
         }
         .frame(minWidth: 520, minHeight: 480)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.platformWindowBackground)
     }
 
     private var header: some View {

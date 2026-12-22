@@ -843,7 +843,7 @@ struct SessionHeaderView: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
                                 .foregroundStyle(.white)
-                                .background(Capsule().fill(Color.accentColor.gradient))
+                                .background(Capsule().fill(Color.accentColor))
                                 .shadow(color: Color.accentColor.opacity(0.35), radius: 6, y: 2)
                         }
                         .buttonStyle(.plain)
@@ -2906,7 +2906,7 @@ struct NewWorktreeSheet: View {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.accentColor.gradient)
+                        .fill(Color.accentColor)
                     Image(systemName: "arrow.triangle.branch")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)

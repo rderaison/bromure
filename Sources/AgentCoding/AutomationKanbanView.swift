@@ -165,7 +165,7 @@ struct AutomationKanbanView: View {
                 }
             }
         }
-        .background(BoardBackdrop(tints: [.orange, .pink, .blue]))
+        .background(Color.platformWindowBackground)
     }
 
     private var header: some View {
@@ -309,7 +309,7 @@ struct KanbanColumn<Content: View>: View {
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
-                    .background(Circle().fill(accent.gradient))
+                    .background(Circle().fill(accent))
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title)
                         .font(.system(size: 13, weight: .semibold))
@@ -336,7 +336,7 @@ struct KanbanColumn<Content: View>: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .modifier(GlassCapsule(cornerRadius: 14))
+            .modifier(BoardPanel())
             if compact {
                 cards   // inline — the whole board scrolls
             } else {
@@ -415,117 +415,48 @@ struct BoardPrimaryButtonStyle: ButtonStyle {
 }
 #endif
 
-/// Liquid Glass on macOS 26 (a thin material before, and off the Mac).
-struct GlassCapsule: ViewModifier {
-    var cornerRadius: CGFloat
-    @Environment(\.colorScheme) private var scheme
+/// A bar or panel lying on a board: the card colour behind a hairline.
+struct BoardPanel: ViewModifier {
+    var cornerRadius: CGFloat = Color.acCardRadius
 
     func body(content: Content) -> some View {
-        #if os(macOS)
-        // Dark: the glass picks its text color from what it thinks is
-        // behind it and drew titles dark-on-dark — the material is legible.
-        if #available(macOS 26.0, *), scheme != .dark {
-            content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            fallback(content)
-        }
-        #else
-        fallback(content)
-        #endif
-    }
-
-    private func fallback(_ content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.07)))
+            .background(shape.fill(Color.platformControlBackground))
+            .overlay(shape.strokeBorder(Color.acHairline))
     }
 }
 
-/// A card floating on a board's backdrop — the task board's look: solid,
-/// softly shadowed, lifted a little under the pointer.
+/// A card's ground: flat behind a hairline, which darkens under the pointer.
+/// (Drawn for every card of a board: a shadow each cost more than the cards.)
 struct FloatingCardBackground: ViewModifier {
-    var cornerRadius: CGFloat = 12
     var hovering = false
-    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        content.background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Color.platformControlBackground.opacity(scheme == .dark ? 0.85 : 0.96))
-                .shadow(color: .black.opacity(hovering ? 0.12 : 0.05),
-                        radius: hovering ? 10 : 4, y: hovering ? 4 : 2))
-    }
-}
-
-/// A board's backdrop: the window colour washed with a few soft tints, so
-/// glass and cards have something to sit on.
-struct BoardBackdrop: View {
-    var tints: [Color] = [.blue, .purple, .teal]
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let a = scheme == .dark ? 0.16 : 0.10
-        ZStack {
-            Color.platformWindowBackground
-            if #available(macOS 15.0, iOS 18.0, visionOS 2.0, *) {
-                MeshGradient(width: 3, height: 3, points: [
-                    [0, 0], [0.5, 0], [1, 0],
-                    [0, 0.5], [0.55, 0.45], [1, 0.5],
-                    [0, 1], [0.5, 1], [1, 1],
-                ], colors: [
-                    tints[0].opacity(a), .clear, tints[1].opacity(a * 0.8),
-                    .clear, tints[2].opacity(a * 0.5), .clear,
-                    tints[1].opacity(a * 0.6), .clear, tints[0].opacity(a * 0.7),
-                ])
-            } else {
-                LinearGradient(colors: [tints[0].opacity(a), .clear, tints[1].opacity(a)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-            }
-        }
-        .ignoresSafeArea()
+        let shape = RoundedRectangle(cornerRadius: Color.acCardRadius, style: .continuous)
+        content
+            .background(shape.fill(Color.platformControlBackground))
+            .overlay(shape.strokeBorder(hovering ? Color.accentColor.opacity(0.55) : Color.acHairline))
     }
 }
 
 // MARK: - Cards
 
-/// Shared card chrome: a raised surface that lifts on hover. A tint marks a
-/// state (needs you, in review, attention) with a bar down the leading edge.
+/// Shared card chrome. A tint marks a state (needs you, in review, attention)
+/// with the brand's short rule on the card's top edge, as over a message.
 struct CardChrome: ViewModifier {
     var borderTint: Color = .clear
     @State private var hovering = false
-    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         content
-            .padding(.vertical, 12)
-            .padding(.horizontal, 13)
-            // Room for the state bar on EVERY card, so a card that gains
-            // one (an error) doesn't shift its content sideways.
-            .padding(.leading, 6)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                shape
-                    .fill(Color.platformControlBackground.opacity(scheme == .dark ? 0.85 : 0.96))
-                    .shadow(color: .black.opacity(hovering ? 0.14 : 0.06),
-                            radius: hovering ? 12 : 4, y: hovering ? 6 : 2))
-            .overlay(alignment: .leading) {
-                if borderTint != .clear {
-                    // State as an inset capsule, not a hard edge.
-                    Capsule()
-                        .fill(borderTint.gradient)
-                        .frame(width: 4)
-                        .padding(.vertical, 10)
-                        .padding(.leading, 6)
-                }
+            .modifier(FloatingCardBackground(hovering: hovering))
+            .overlay(alignment: .topLeading) {
+                Rectangle().fill(borderTint).frame(width: 52, height: 2).padding(.leading, 12)
             }
-            .overlay(shape.strokeBorder(
-                LinearGradient(colors: [Color.white.opacity(scheme == .dark ? 0.12 : 0.7),
-                                        Color.primary.opacity(hovering ? 0.12 : 0.06)],
-                               startPoint: .top, endPoint: .bottom)))
-            .scaleEffect(hovering ? 1.012 : 1)
-            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: hovering)
+            .animation(.easeOut(duration: 0.12), value: hovering)
             .onHover { hovering = $0 }
     }
 }
