@@ -1,7 +1,10 @@
 package sessions
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,6 +20,7 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/panes"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
+	"github.com/rderaison/bromure/sidecar/internal/store"
 	"github.com/rderaison/bromure/sidecar/internal/vpath"
 )
 
@@ -94,6 +98,7 @@ type Engine struct {
 	panesUp      bool
 	onChange     []func()
 	saveDisabled bool
+	file         *store.File // sessions.json
 	// Each session's agent status at the last refresh ("" = no agent):
 	// what CountsReply compares against. In memory only: a session seen
 	// for the first time since launch is a baseline, never a reply.
@@ -139,19 +144,57 @@ type Engine struct {
 // New loads sessions.json and the host id.
 func New(connect func() (panes.Client, error)) *Engine {
 	e := &Engine{connect: connect, lastAgents: map[int]AgentProc{}, lastPrompt: map[int]bool{}}
-	if data, err := os.ReadFile(paths.HostIDFile()); err == nil && ParseUUID(string(data)) != "" {
-		e.HostID = ParseUUID(string(data))
-	} else {
+	id, err := os.ReadFile(paths.HostIDFile())
+	if e.HostID = ParseUUID(string(id)); e.HostID == "" {
+		// A new id is a new machine to every client: a file that only
+		// couldn't be read this time is left for the next start.
 		e.HostID = NewUUID()
-		_ = os.WriteFile(paths.HostIDFile(), []byte(e.HostID), 0o600)
-	}
-	if data, err := os.ReadFile(paths.SessionsFile()); err == nil {
-		var list []Session
-		if json.Unmarshal(data, &list) == nil {
-			e.sessions = list
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			if err := store.WriteFile(paths.HostIDFile(), []byte(e.HostID), 0o600); err != nil {
+				logx.Printf("sessions: host id: %v", err)
+			}
 		}
 	}
+	e.file = &store.File{Path: paths.SessionsFile()}
+	data, err := e.file.Read()
+	if err != nil {
+		logx.Printf("sessions: %v", err)
+	}
+	list, bad := decodeSessions(data)
+	if bad > 0 {
+		logx.Printf("sessions: %d record(s) in %s couldn't be read", bad, paths.SessionsFile())
+		e.file.Damaged()
+	}
+	e.sessions = list
 	return e
+}
+
+// decodeSessions reads sessions.json record by record: one that can't be
+// read doesn't take the others with it. bad counts what was lost.
+func decodeSessions(data []byte) (list []Session, bad int) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, 0
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return nil, 1
+	}
+	for d.More() {
+		var raw json.RawMessage
+		if d.Decode(&raw) != nil {
+			return list, bad + 1 // cut short: what comes after is lost
+		}
+		var s Session
+		if json.Unmarshal(raw, &s) != nil || ParseUUID(s.ID) == "" {
+			bad++
+			continue
+		}
+		list = append(list, s)
+	}
+	if _, err := d.Token(); err != nil {
+		bad++
+	}
+	return list, bad
 }
 
 // OnChange registers a callback for session list changes.
@@ -322,6 +365,9 @@ func (e *Engine) refresh() {
 		}
 	}
 	e.mu.Lock()
+	if agentsIn == nil {
+		agentsIn = e.lastAgents
+	}
 	e.panesUp = true
 	e.lastWindows = windows
 	e.lastAgents = agentsIn
@@ -492,7 +538,7 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 }
 
 // runningAgents: which agent runs in each window — the window's process
-// tree searched for a known agent program.
+// tree searched for a known agent program. nil when the pane host didn't say.
 func (e *Engine) runningAgents(windows []Window) map[int]AgentProc {
 	out := map[int]AgentProc{}
 	var procs []panes.Proc
@@ -501,7 +547,7 @@ func (e *Engine) runningAgents(windows []Window) map[int]AgentProc {
 		procs, err = c.ProcTable()
 		return err
 	}); err != nil {
-		return out
+		return nil // no look: what ran a moment ago still does
 	}
 	byWindow := map[int][]panes.Proc{}
 	for _, p := range procs {
@@ -652,11 +698,12 @@ func (e *Engine) saveLocked() {
 	}
 	data, err := json.MarshalIndent(e.sessions, "", "  ")
 	if err != nil {
+		logx.Printf("sessions: couldn't save the sessions: %v", err)
 		return
 	}
-	p := paths.SessionsFile()
-	_ = os.WriteFile(p+".tmp", data, 0o600)
-	_ = os.Rename(p+".tmp", p)
+	if err := e.file.Write(data); err != nil {
+		logx.Printf("sessions: couldn't save the sessions: %v", err)
+	}
 }
 
 func (e *Engine) update(id string, change func(*Session)) {

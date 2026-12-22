@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
@@ -13,7 +14,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
+	"github.com/rderaison/bromure/sidecar/internal/store"
 )
 
 // Comment markers on authorized_keys lines.
@@ -68,11 +71,16 @@ func loadOrCreateHostKey() (ssh.Signer, error) {
 	}
 	key, ok := readHostSeed()
 	if !ok {
+		// Every client has this key pinned: one that is there but couldn't
+		// be read this time isn't replaced.
+		if _, err := os.ReadFile(paths.HostKey()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
 		seed := make([]byte, ed25519.SeedSize)
 		if _, err := rand.Read(seed); err != nil {
 			return nil, err
 		}
-		if err := writeAtomic(paths.HostKey(), seed); err != nil {
+		if err := store.WriteFile(paths.HostKey(), seed, 0o600); err != nil {
 			return nil, err
 		}
 		_ = paths.ProtectFile(paths.HostKey())
@@ -82,7 +90,7 @@ func loadOrCreateHostKey() (ssh.Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = writeAtomic(paths.HostKeyPub(), []byte(publicLine(signer.PublicKey(), hostKeyComment)))
+	_ = store.WriteFile(paths.HostKeyPub(), []byte(publicLine(signer.PublicKey(), hostKeyComment)), 0o600)
 	return signer, nil
 }
 
@@ -158,13 +166,24 @@ func fileLines(body string) []string {
 	return strings.FieldsFunc(body, func(r rune) bool { return r == '\n' || r == '\r' })
 }
 
-func listLocked() []AuthorizedKey {
+// readKeysLocked is authorized_keys' lines (none when there is no file).
+// Who rewrites the file stops at an error: written from what couldn't be
+// read, it would lose every key in it.
+func readKeysLocked() ([]string, error) {
 	body, err := os.ReadFile(paths.AuthorizedKeys())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return fileLines(string(body)), nil
+}
+
+func listLocked() ([]AuthorizedKey, error) {
+	lines, err := readKeysLocked()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []AuthorizedKey
-	for _, raw := range fileLines(string(body)) {
+	for _, raw := range lines {
 		line := strings.Trim(raw, " \t")
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -183,14 +202,15 @@ func listLocked() []AuthorizedKey {
 		}
 		out = append(out, AuthorizedKey{Line: line, Type: parts[0], Comment: comment, Fingerprint: fp})
 	}
-	return out
+	return out, nil
 }
 
 // ListAuthorizedKeys is authorized_keys, comments and blank lines left out.
 func ListAuthorizedKeys() []AuthorizedKey {
 	fileMu.Lock()
 	defer fileMu.Unlock()
-	return listLocked()
+	keys, _ := listLocked()
+	return keys
 }
 
 func fingerprintOfLine(line string) string {
@@ -243,7 +263,7 @@ func writeKeysLocked(lines []string) error {
 	if body != "" {
 		body += "\n"
 	}
-	if err := writeAtomic(paths.AuthorizedKeys(), []byte(body)); err != nil {
+	if err := store.WriteFile(paths.AuthorizedKeys(), []byte(body), 0o600); err != nil {
 		return err
 	}
 	_ = paths.ProtectFile(paths.AuthorizedKeys())
@@ -262,9 +282,10 @@ func AddAuthorizedKey(raw string) error {
 		fileMu.Unlock()
 		return err
 	}
-	var lines []string
-	if body, err := os.ReadFile(paths.AuthorizedKeys()); err == nil {
-		lines = fileLines(string(body))
+	lines, err := readKeysLocked()
+	if err != nil {
+		fileMu.Unlock()
+		return err
 	}
 	blob := keyBlob(key)
 	kept := lines[:0]
@@ -274,7 +295,7 @@ func AddAuthorizedKey(raw string) error {
 		}
 	}
 	kept = append(kept, key)
-	err := writeKeysLocked(kept)
+	err = writeKeysLocked(kept)
 	fileMu.Unlock()
 	if err != nil {
 		return err
@@ -288,7 +309,11 @@ func AddAuthorizedKey(raw string) error {
 // equals or contains it.
 func RemoveAuthorizedKey(selector string) error {
 	fileMu.Lock()
-	keys := listLocked()
+	keys, err := listLocked()
+	if err != nil {
+		fileMu.Unlock()
+		return err
+	}
 	sel := strings.Trim(selector, " \t")
 	if idx, err := strconv.Atoi(sel); err == nil && idx >= 1 && idx <= len(keys) {
 		keys = append(keys[:idx-1], keys[idx:]...)
@@ -306,7 +331,7 @@ func RemoveAuthorizedKey(selector string) error {
 	for _, k := range keys {
 		lines = append(lines, k.Line)
 	}
-	err := writeKeysLocked(lines)
+	err = writeKeysLocked(lines)
 	fileMu.Unlock()
 	if err != nil {
 		return err
@@ -321,7 +346,12 @@ func RemoveAuthorizedKey(selector string) error {
 // sync never disturbs live sessions).
 func SetManagedKeys(marker string, lines []string) {
 	fileMu.Lock()
-	current := listLocked()
+	current, err := listLocked()
+	if err != nil {
+		fileMu.Unlock()
+		logx.Printf("ssh: the account's keys weren't applied: %v", err)
+		return
+	}
 	managedNow := map[string]bool{}
 	var manual []AuthorizedKey
 	for _, k := range current {
@@ -369,7 +399,9 @@ func SetManagedKeys(marker string, lines []string) {
 		out = append(out, k.Line)
 	}
 	out = append(out, desired...)
-	_ = writeKeysLocked(out)
+	if err := writeKeysLocked(out); err != nil {
+		logx.Printf("ssh: the account's keys weren't saved: %v", err)
+	}
 	fileMu.Unlock()
 	reloadRunning()
 }
@@ -381,10 +413,13 @@ type keySet struct {
 	machineOnly map[string]string
 }
 
-func loadKeySet() keySet {
+func loadKeySet() (keySet, error) {
 	fileMu.Lock()
-	keys := listLocked()
+	keys, err := listLocked()
 	fileMu.Unlock()
+	if err != nil {
+		return keySet{}, err
+	}
 	ks := keySet{authorized: map[string]bool{}, machineOnly: map[string]string{}}
 	for _, k := range keys {
 		pk, err := parseKeyLine(k.Line)
@@ -397,17 +432,5 @@ func loadKeySet() keySet {
 			ks.machineOnly[blob] = strings.TrimPrefix(k.Comment, MachineKeyMarker)
 		}
 	}
-	return ks
-}
-
-func writeAtomic(p string, data []byte) error {
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return ks, nil
 }
