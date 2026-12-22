@@ -40,7 +40,7 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
 
     /// Remove all stored events and recreate the database.
     public func clearTrace() {
-        store.destroy()
+        store.clear()
     }
 
     /// Serialize all stored events as a JSON array.
@@ -80,12 +80,14 @@ public final class TraceBridge: NSObject, @unchecked Sendable {
         socketDevice.setSocketListener(listener, forPort: Self.tracePort)
     }
 
+    /// Stop listening and delete the recorded events.
     public func stop() {
         if traceDebug { print("[Trace] stop") }
         readSource?.cancel()
         readSource = nil
         socketDevice?.removeSocketListener(forPort: Self.tracePort)
         connection = nil
+        store.close()
     }
 
     // MARK: - Connection handling

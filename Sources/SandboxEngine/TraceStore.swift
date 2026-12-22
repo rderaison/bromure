@@ -59,8 +59,8 @@ public final class TraceStore {
     public init(sessionID: String, inMemory: Bool = false) {
         self.sessionID = sessionID
         self.inMemory = inMemory
-        self.databaseURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bromure-trace-\(sessionID).sqlite")
+        self.databaseURL = SessionScratch.current.url
+            .appendingPathComponent("trace-\(sessionID).sqlite")
 
         openDatabase()
         createSchema()
@@ -389,28 +389,26 @@ public final class TraceStore {
         try FileManager.default.copyItem(at: databaseURL, to: url)
     }
 
-    public func destroy() {
+    /// Forget every event and start over.
+    public func clear() {
+        close()
+        openDatabase()
+        createSchema()
+        prepareStatements()
+    }
+
+    /// Close the database and delete its files. Queries then find nothing and
+    /// inserts are dropped.
+    public func close() {
         finalizeStatements()
         if let db = db {
             sqlite3_close_v2(db)
             self.db = nil
         }
-
-        if !inMemory {
-            let fm = FileManager.default
-            try? fm.removeItem(at: databaseURL)
-
-            // Also remove WAL and SHM files
-            let walURL = databaseURL.appendingPathExtension("wal")
-            let shmURL = databaseURL.appendingPathExtension("shm")
-            try? fm.removeItem(at: walURL)
-            try? fm.removeItem(at: shmURL)
+        guard !inMemory else { return }
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: databaseURL.path + suffix)
         }
-
-        // Reopen fresh
-        openDatabase()
-        createSchema()
-        prepareStatements()
     }
 
     // MARK: - WHERE clause builder

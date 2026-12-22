@@ -61,6 +61,20 @@ public final class ProfileDisk {
         FileManager.default.fileExists(atPath: url.path)
     }
 
+    // MARK: - Unmount
+
+    /// Printed on the guest's console when ``unmountCommand(profileID:encrypted:)`` is done.
+    public static let unmountedMarker = "BROMURE_UNMOUNTED"
+
+    /// Root shell command that flushes a profile's disk and lets go of it.
+    /// The marker is written in two halves: the console echoes the command
+    /// itself, which must not pass for its result.
+    public static func unmountCommand(profileID: UUID, encrypted: Bool) -> String {
+        var command = "sync; umount /home/chrome/.\(profileID.uuidString) 2>/dev/null"
+        if encrypted { command += " && cryptsetup close profile_data 2>/dev/null" }
+        return command + "; printf '%s%s\\n' BROMURE_ UNMOUNTED"
+    }
+
     // MARK: - Keychain
 
     /// Retrieve or generate the LUKS encryption key for a profile.

@@ -68,7 +68,8 @@ public final class VMAutoSuspend {
     /// Last LPM reading, used to detect transitions while in .automatic.
     private var lastLPM: Bool
 
-    private var isSuspended = false
+    private let power: VMPauseControl
+    private var isSuspended: Bool { power.isPausedOrPausing }
     private var lastPacketCount: UInt64 = 0
     private var idleStart: Date?
     private var checkTimer: Timer?
@@ -77,7 +78,10 @@ public final class VMAutoSuspend {
     private var powerObserver: NSObjectProtocol?
 
     /// Called when the VM is suspended or resumed. Bool = isSuspended.
-    public var onStateChanged: ((Bool) -> Void)?
+    public var onStateChanged: ((Bool) -> Void)? {
+        get { power.onChange }
+        set { power.onChange = newValue }
+    }
     /// Shared-browser owners supply all currently visible windows of this VM.
     public var windowsProvider: (() -> [NSWindow])?
     private var ownedWindows: [NSWindow] { windowsProvider?() ?? window.map { [$0] } ?? [] }
@@ -91,6 +95,8 @@ public final class VMAutoSuspend {
         modeProvider: @escaping @MainActor () -> EnergyMode
     ) {
         self.vm = vm
+        self.power = VMPauseControl(pause: { [weak vm] in try await vm?.pause() },
+                                    resume: { [weak vm] in try await vm?.resume() })
         self.window = window
         self.networkFilter = networkFilter
         self.isMicrophoneEnabled = isMicrophoneEnabled
@@ -163,6 +169,13 @@ public final class VMAutoSuspend {
         if isSuspended {
             resumeVM()
         }
+    }
+
+    /// ``stop()``, returning once the VM runs again: for a teardown that still
+    /// has something to ask of the guest.
+    public func stopAndResume() async {
+        stop()
+        await power.settle()
     }
 
     /// Whether the VM is idle-suspended (paused, or pausing).
@@ -308,32 +321,63 @@ public final class VMAutoSuspend {
 
     private func suspendVM() {
         guard let vm, !isSuspended, vm.canPause else { return }
-        isSuspended = true
         print("[VMAutoSuspend] suspending VM (idle for \(Int(idleThreshold))s)")
-        Task { @MainActor in
-            do {
-                try await vm.pause()
-                self.onStateChanged?(true)
-            } catch {
-                print("[VMAutoSuspend] pause failed: \(error)")
-                self.isSuspended = false
+        power.set(paused: true)
+    }
+
+    private func resumeVM() {
+        guard isSuspended else { return }
+        idleStart = nil
+        lastPacketCount = networkFilter?.packetCount ?? 0
+        print("[VMAutoSuspend] resuming VM")
+        power.set(paused: false)
+    }
+}
+
+/// Pauses and resumes a VM, one transition at a time. VZ refuses a resume
+/// while a pause is under way, so a change of mind waits for the transition
+/// that is running and then undoes it, instead of being lost.
+@MainActor
+final class VMPauseControl {
+    /// The state last asked for; the VM may still be on its way there.
+    private var wantsPause = false
+    private var isPaused = false
+    private var transition: Task<Void, Never>?
+    private let pause: () async throws -> Void
+    private let resume: () async throws -> Void
+    /// Called after each completed transition. Bool = paused.
+    var onChange: ((Bool) -> Void)?
+
+    init(pause: @escaping () async throws -> Void, resume: @escaping () async throws -> Void) {
+        self.pause = pause
+        self.resume = resume
+    }
+
+    /// Paused, or about to be.
+    var isPausedOrPausing: Bool { isPaused || wantsPause }
+
+    func set(paused: Bool) {
+        wantsPause = paused
+        guard transition == nil else { return }
+        transition = Task { @MainActor in
+            defer { transition = nil }
+            while wantsPause != isPaused {
+                let target = wantsPause
+                do {
+                    try await target ? pause() : resume()
+                    isPaused = target
+                    onChange?(target)
+                } catch {
+                    print("[VMAutoSuspend] \(target ? "pause" : "resume") failed: \(error)")
+                    // Still running after a failed pause. After a failed resume
+                    // it stays paused, and the next request tries again.
+                    wantsPause = false
+                    return
+                }
             }
         }
     }
 
-    private func resumeVM() {
-        guard let vm, isSuspended else { return }
-        isSuspended = false
-        idleStart = nil
-        lastPacketCount = networkFilter?.packetCount ?? 0
-        print("[VMAutoSuspend] resuming VM")
-        Task { @MainActor in
-            do {
-                try await vm.resume()
-                self.onStateChanged?(false)
-            } catch {
-                print("[VMAutoSuspend] resume failed: \(error)")
-            }
-        }
-    }
+    /// Wait for the transition under way, if any.
+    func settle() async { await transition?.value }
 }

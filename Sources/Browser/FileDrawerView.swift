@@ -285,14 +285,8 @@ final class FileDrawerModel {
     let blockUnscannable: Bool
 
     init(virusTotalAPIKey: String? = nil, blockThreats: Bool = false, blockUnscannable: Bool = false) {
-        let bromureTmp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("bromure", isDirectory: true)
-        // Clean up stale session dirs from previous crashes
-        if FileManager.default.fileExists(atPath: bromureTmp.path) {
-            try? FileManager.default.removeItem(at: bromureTmp)
-        }
-        let tmpBase = bromureTmp
-            .appendingPathComponent("session-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let tmpBase = SessionScratch.current.url
+            .appendingPathComponent("files-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmpBase, withIntermediateDirectories: true)
         self.sessionDir = tmpBase
         self.userDownloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first

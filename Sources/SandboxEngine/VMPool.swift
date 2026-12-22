@@ -49,6 +49,8 @@ public final class VMPool {
 
     public struct WarmVM {
         public let retirement = RetirementState()
+        /// The VM's delegate until a session installs its own (VZ holds it weakly).
+        fileprivate let monitor: PoolVMDelegate
         @MainActor public var resourcesReleased: Bool { retirement.completed }
         public let vm: VZVirtualMachine
         public let ephemeralDisk: EphemeralDisk
@@ -104,14 +106,7 @@ public final class VMPool {
     private var warmVM: WarmVM?
     private var shutdownRequested = false
     private var isWarming = false
-    private var configListenerDelegate: ConfigListenerDelegate?
-    private var configListenerCleanup: (() -> Void)?
-    private var rejectListenerDelegate: RejectListenerDelegate?
-    private var poolVMDelegate: PoolVMDelegate?
     private var suspendTimer: Timer?
-    /// MAC address claimed by an in-flight warmUp() that hasn't set warmVM yet.
-    /// Ensures shutdown() can release it even if warmUp is interrupted.
-    private var warmingMAC: String?
 
     public var hasWarmVM: Bool { warmVM != nil }
 
@@ -170,11 +165,9 @@ public final class VMPool {
         let warm = try await bootVM(bridgedInterface: bridgedIface, requestedConfig: requestedConfig)
         if shutdownRequested {
             _ = await Self.releaseResources(warm)
-            warmingMAC = nil
             return
         }
         warmVM = warm
-        warmingMAC = nil  // Now tracked by warmVM.macAddress
 
         // Do NOT inflate the balloon here. Measured on macOS 26 (footprint
         // of the per-VM Virtualization helper): a freshly booted warm VM
@@ -233,15 +226,34 @@ public final class VMPool {
             try? ephDisk.destroy()
             throw SandboxError.macPoolExhausted
         }
-        warmingMAC = mac
 
-        let bootedNetworkMode = bridgedInterface ?? "nat"
+        // Everything the boot has taken so far, given back if it fails.
+        var networkFilter: NetworkFilter?
+        var gpuSessions: [any HostGraphicsSession] = []
+        do {
+            return try await bootVM(config: config, bridgedInterface: bridgedInterface, disk: ephDisk, mac: mac,
+                                    networkFilter: &networkFilter, gpuSessions: &gpuSessions)
+        } catch {
+            networkFilter?.stop()
+            gpuSessions.forEach { $0.stop() }
+            MACAddressPool.shared.release(mac)
+            try? ephDisk.destroy()
+            throw error
+        }
+    }
+
+    private func bootVM(config: VMConfig, bridgedInterface: String?, disk ephDisk: EphemeralDisk, mac: String,
+                        networkFilter: inout NetworkFilter?,
+                        gpuSessions: inout [any HostGraphicsSession]) async throws -> WarmVM {
+        // Settings ▸ Network ▸ DNS servers; they apply to NAT only.
+        let dnsOverride = bridgedInterface == nil
+            ? Self.parseDNSServers(UserDefaults.standard.string(forKey: "vm.dnsServers")) : []
+
 
         // Always use VZFileHandleNetworkDeviceAttachment backed by NetworkFilter.
         // This avoids the NO-CARRIER bug from swapping attachment types at runtime.
         // Retry up to 3 times with backoff: on first launch after Gatekeeper approval
         // the vmnet entitlement may not be effective immediately.
-        var networkFilter: NetworkFilter?
         for attempt in 1...3 {
             // NAT boots offline too (the shared switch doesn't need the host's
             // details); only bridging needs a real interface.
@@ -257,14 +269,14 @@ public final class VMPool {
                                                  bridgePeers: !isolatePeers,
                                                  pinnedOctet: pinnedOctet)
                     if let port = VMNetSwitch.shared.attachPort() {
-                        networkFilter = NetworkFilter(networkInfo: netInfo, switchPort: port)
+                        networkFilter = NetworkFilter(networkInfo: netInfo, dnsOverrideServers: dnsOverride, switchPort: port)
                         if networkFilter == nil { VMNetSwitch.shared.detachPort(port) }
                     }
                     if networkFilter == nil {
                         // Switch couldn't start (e.g. entitlement not yet effective)
                         // — fall back to a per-VM vmnet interface on our own subnet.
                         let subnet = NetworkIdentity.subnet(avoiding: netInfo)
-                        networkFilter = NetworkFilter(networkInfo: netInfo, subnet: subnet)
+                        networkFilter = NetworkFilter(networkInfo: netInfo, dnsOverrideServers: dnsOverride, subnet: subnet)
                     }
                 } else {
                     networkFilter = NetworkFilter(networkInfo: netInfo, bridgedInterface: bridgedInterface)
@@ -278,9 +290,6 @@ public final class VMPool {
         }
         guard let networkFilter else {
             print("[VMPool] Failed to create NetworkFilter after 3 attempts")
-            MACAddressPool.shared.release(mac)
-            warmingMAC = nil
-            try? ephDisk.destroy()
             throw SandboxError.networkFilterFailed
         }
 
@@ -296,8 +305,6 @@ public final class VMPool {
             macAddress: mac
         )
 
-        var graphicsSession: (any HostGraphicsSession)?
-        var additionalGraphicsSessions: [any HostGraphicsSession] = []
         let requestedMetal = experimentalGPU && config.enableGPU && config.enableMetalRenderer &&
             imageManager.supportsExperimentalVirgl && MetalRendererPreference.isSupported
         if requestedMetal, #available(macOS 27.0, *) {
@@ -318,8 +325,7 @@ public final class VMPool {
                 } catch {
                     sessions.forEach { $0.stop() }; vzConfig.customVirtioDevices = []; throw error
                 }
-                graphicsSession = sessions.first
-                additionalGraphicsSessions = Array(sessions.dropFirst())
+                gpuSessions = sessions
                 print("[VMPool] Sandboxed VirGL/Metal renderer selected (\(sessions.count) GPU devices)")
             } catch {
                 print("[VMPool] Experimental GPU unavailable; using software: \(error)")
@@ -337,6 +343,8 @@ public final class VMPool {
         try vzConfig.validate()
 
         let vm = VZVirtualMachine(configuration: vzConfig)
+        let monitor = PoolVMDelegate()
+        vm.delegate = monitor
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             DispatchQueue.main.async {
                 vm.start { result in
@@ -349,7 +357,8 @@ public final class VMPool {
         }
 
         let onBoot = "/usr/local/bin/on-boot.sh"
-        let waiter = await waitForBoot(outputPipe: outputPipe, inputPipe: inputPipe, onBootDetected: onBoot)
+        let waiter = try await waitForBoot(outputPipe: outputPipe, inputPipe: inputPipe, monitor: monitor,
+                                           onBootDetected: onBoot)
 
         // Run the in-guest network probe in the background — don't block warm-up.
         // The probe (on-boot.sh) takes ~1–8s on a healthy network and up to ~12s
@@ -364,11 +373,8 @@ public final class VMPool {
             }
         }
 
-        let poolDelegate = PoolVMDelegate()
-        vm.delegate = poolDelegate
-        self.poolVMDelegate = poolDelegate
-
         return WarmVM(
+            monitor: monitor,
             vm: vm,
             ephemeralDisk: ephDisk,
             serialInput: inputPipe,
@@ -377,10 +383,10 @@ public final class VMPool {
             serialWaiter: waiter,
             macAddress: mac,
             networkDiagnosisBox: diagnosisBox,
-            bootedNetworkMode: bootedNetworkMode,
+            bootedNetworkMode: bridgedInterface ?? "nat",
             requestedMetalRenderer: requestedMetal,
-            graphicsSession: graphicsSession,
-            additionalGraphicsSessions: additionalGraphicsSessions
+            graphicsSession: gpuSessions.first,
+            additionalGraphicsSessions: Array(gpuSessions.dropFirst())
         )
     }
 
@@ -493,14 +499,11 @@ public final class VMPool {
             do {
                 let dedicated = try await bootVM(bridgedInterface: profileBridgedIface,
                                                  requestedConfig: config)
-                warmingMAC = nil
                 guard !shutdownRequested else {
                     _ = await Self.releaseResources(dedicated)
                     return nil
                 }
-                deflateBalloon(vm: dedicated.vm)
-                var warm = dedicated
-                warm = applyNetworkFiltering(warm: warm, config: config)
+                applyNetworkFiltering(to: dedicated, config: config)
                 if let fsDevice = dedicated.vm.directorySharingDevices.first as? VZVirtioFileSystemDevice {
                     if let profileImageDir {
                         fsDevice.share = VZSingleDirectoryShare(directory: VZSharedDirectory(url: profileImageDir, readOnly: false))
@@ -508,15 +511,20 @@ public final class VMPool {
                         fsDevice.share = nil
                     }
                 }
-                await applyConfig(config, to: warm, profileID: profileID, hasProfileDisk: profileImageDir != nil, profileDiskKey: profileDiskKey, restoreSession: restoreSession)
+                do {
+                    try await applyConfig(config, to: dedicated, profileID: profileID, hasProfileDisk: profileImageDir != nil, profileDiskKey: profileDiskKey, restoreSession: restoreSession)
+                } catch {
+                    _ = await Self.releaseResources(dedicated)
+                    throw error
+                }
                 guard !shutdownRequested else {
-                    _ = await Self.releaseResources(warm)
+                    _ = await Self.releaseResources(dedicated)
                     return nil
                 }
                 print("[VMPool] claim: dedicated VM ready")
                 // Schedule pool replacement
                 scheduleWarmUp(delay: .seconds(3))
-                return warm
+                return dedicated
             } catch {
                 print("[VMPool] claim: dedicated VM boot failed: \(error)")
                 onFailure(error)
@@ -524,7 +532,7 @@ public final class VMPool {
             }
         }
 
-        guard var warm = warmVM else {
+        guard let warm = warmVM else {
             print("[VMPool] claim: no warm VM available")
             return nil
         }
@@ -541,6 +549,7 @@ public final class VMPool {
             } catch {
                 print("[VMPool] Failed to resume pre-warmed VM: \(error)")
                 _ = await Self.releaseResources(warm)
+                onFailure(error)
                 return nil
             }
         }
@@ -549,13 +558,9 @@ public final class VMPool {
             _ = await Self.releaseResources(warm)
             return nil
         }
-        // Deflate balloon — give all memory back before running the browser
-        deflateBalloon(vm: warm.vm)
-        print("[VMPool] claim: balloon deflated")
-
         // Apply filtering to the existing NetworkFilter (same attachment type,
         // no VZ attachment swap needed — just host-side rule changes).
-        warm = applyNetworkFiltering(warm: warm, config: config)
+        applyNetworkFiltering(to: warm, config: config)
         print("[VMPool] claim: network filtering applied")
 
         // Point the virtio-fs share to the profile's image directory,
@@ -571,7 +576,14 @@ public final class VMPool {
         }
         print("[VMPool] claim: fs share configured, applying config...")
 
-        await applyConfig(config, to: warm, profileID: profileID, hasProfileDisk: profileImageDir != nil, profileDiskKey: profileDiskKey, restoreSession: restoreSession)
+        do {
+            try await applyConfig(config, to: warm, profileID: profileID, hasProfileDisk: profileImageDir != nil, profileDiskKey: profileDiskKey, restoreSession: restoreSession)
+        } catch {
+            print("[VMPool] claim: config failed: \(error)")
+            _ = await Self.releaseResources(warm)
+            onFailure(error)
+            return nil
+        }
         print("[VMPool] claim: config applied, returning VM")
         guard !shutdownRequested else {
             _ = await Self.releaseResources(warm)
@@ -590,22 +602,16 @@ public final class VMPool {
         }
     }
 
+    /// Config agent vsock port — must match config-agent.py.
+    private static let configPort: UInt32 = 5000
+
     /// Apply a profile's config to a booted-but-idle VM.
     ///
     /// Writes chrome-env, starts network services, unlocks LUKS disk if needed,
     /// and THEN touches chrome-ready to unblock xinitrc.
     /// The output pipe must remain readable (drain handler) to prevent the VM
-    /// from blocking on console writes.
-    /// Send a shell command over serial and wait for a unique marker in the output.
-    private func serialExec(_ cmd: String, marker: String, input: FileHandle, waiter: SerialWaiter, timeout: TimeInterval = 10) async {
-        input.write(Data((cmd + " && echo \(marker)\n").utf8))
-        await waiter.waitFor(marker, timeout: timeout)
-    }
-
-    /// Config agent vsock port — must match config-agent.py.
-    private static let configPort: UInt32 = 5000
-
-    private func applyConfig(_ config: VMConfig, to warm: WarmVM, profileID: UUID?, hasProfileDisk: Bool, profileDiskKey: String?, restoreSession: Bool) async {
+    /// from blocking on console writes. Throws when the VM can't take it.
+    private func applyConfig(_ config: VMConfig, to warm: WarmVM, profileID: UUID?, hasProfileDisk: Bool, profileDiskKey: String?, restoreSession: Bool) async throws {
         let t0 = CFAbsoluteTimeGetCurrent()
 
         print("[VMPool] Applying config: homePage='\(config.homePage)' forceDarkMode=\(config.forceDarkMode) adBlocking=\(config.enableAdBlocking)")
@@ -949,46 +955,30 @@ public final class VMPool {
         // Send config to guest via vsock.
         // Host listens on port 5000; guest config-agent.py connects to it.
         guard let socketDevice = warm.vm.socketDevices.first as? VZVirtioSocketDevice else {
-            print("[VMPool] ERROR: no vsock device available for config agent")
-            return
+            throw SandboxError.vmStartFailed("The VM has no vsock device.")
         }
 
+        // VZ holds listener delegates weakly, so this claim keeps its own.
+        let delegate = ConfigListenerDelegate(jsonData: try JSONSerialization.data(withJSONObject: cfg))
+        let listener = VZVirtioSocketListener()
+        listener.delegate = delegate
+        // No timeout — the config-agent retries indefinitely and will always
+        // connect eventually, unless the VM dies. A timeout here would
+        // silently leave the VM without config (black screen, no Chrome).
         do {
-            let jsonData = try JSONSerialization.data(withJSONObject: cfg)
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                // Guard against double-resume (timeout vs cancel handler race)
-                let resumed = OSAllocatedUnfairLock(initialState: false)
-                let safeResume = {
-                    let alreadyResumed = resumed.withLock { val -> Bool in
-                        if val { return true }
-                        val = true
-                        return false
-                    }
-                    if !alreadyResumed { cont.resume() }
-                }
-
-                let cleanup = {
-                    socketDevice.removeSocketListener(forPort: Self.configPort)
-                    self.configListenerDelegate = nil
-                    self.configListenerCleanup = nil
-                }
-                let delegate = ConfigListenerDelegate(jsonData: jsonData, onDone: {
-                    cleanup()
-                    safeResume()
-                })
-                let listener = VZVirtioSocketListener()
-                listener.delegate = delegate
-                socketDevice.setSocketListener(listener, forPort: Self.configPort)
-                self.configListenerDelegate = delegate
-                self.configListenerCleanup = cleanup
-
-                // No timeout — the config-agent retries indefinitely and will
-                // always connect eventually. A timeout here would silently
-                // leave the VM without config (black screen, no Chrome).
+            defer {
+                warm.monitor.endWait()
+                socketDevice.removeSocketListener(forPort: Self.configPort)
             }
-        } catch {
-            print("[VMPool] ERROR: failed to serialize config JSON: \(error)")
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                // Both callbacks come on the main queue; the first one counts.
+                var pending: CheckedContinuation<Void, Error>? = cont
+                delegate.onDone = { pending?.resume(); pending = nil }
+                warm.monitor.onStop { pending?.resume(throwing: $0); pending = nil }
+                socketDevice.setSocketListener(listener, forPort: Self.configPort)
+            }
         }
+        withExtendedLifetime(delegate) {}
 
         // Close vsock for disabled agents so they exit cleanly instead of retrying.
         // Agents started at boot will connect and get an immediate EOF → clean exit.
@@ -1010,13 +1000,13 @@ public final class VMPool {
                 listener.delegate = rejectDelegate
                 socketDevice.setSocketListener(listener, forPort: port)
             }
-            self.rejectListenerDelegate = rejectDelegate
             // Remove reject listeners after a few seconds (agents will have connected and exited)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
-                for port in rejectPorts {
-                    socketDevice.removeSocketListener(forPort: port)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                withExtendedLifetime(rejectDelegate) {
+                    for port in rejectPorts {
+                        socketDevice.removeSocketListener(forPort: port)
+                    }
                 }
-                self?.rejectListenerDelegate = nil
             }
         }
 
@@ -1025,19 +1015,15 @@ public final class VMPool {
 
     // MARK: - Network hot-swap
 
-    /// Read DNS override servers from UserDefaults.
-    private static func readDNSOverride() -> [UInt32] {
-        guard let dnsString = UserDefaults.standard.string(forKey: "vm.dnsServers"),
-              !dnsString.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
-        return dnsString.split(separator: ",")
-            .compactMap { HostNetworkInfo.parseIPv4(String($0).trimmingCharacters(in: .whitespaces)) }
+    /// The IPv4 addresses in a comma-separated list of DNS servers.
+    nonisolated static func parseDNSServers(_ list: String?) -> [UInt32] {
+        (list ?? "").split(separator: ",")
+            .compactMap { HostNetworkInfo.parseIPv4($0.trimmingCharacters(in: .whitespaces)) }
     }
 
     /// Enable filtering rules on the VM's existing NetworkFilter.
     /// The attachment type is never changed — only host-side filter rules are applied.
-    private func applyNetworkFiltering(warm: WarmVM, config: VMConfig) -> WarmVM {
-        let warm = warm
-
+    private func applyNetworkFiltering(to warm: WarmVM, config: VMConfig) {
         if config.isolateFromLAN {
             if let filter = warm.networkFilter {
                 // A VPN server the user pointed this profile at must stay
@@ -1065,8 +1051,6 @@ public final class VMPool {
                 filter.activatePortFiltering(merged)
             }
         }
-
-        return warm
     }
 
     /// Ports the restrict-outgoing-ports filter must always allow so the
@@ -1256,21 +1240,30 @@ public final class VMPool {
         shutdownRequested = true
 
         if let warm = warmVM {
-            // Release DHCP lease so vmnet reclaims the address
-            if warm.vm.state == .running {
-                warm.serialInput.fileHandleForWriting.write(Data("udhcpc -R -i eth0 2>/dev/null\n".utf8))
-                try? await Task.sleep(for: .milliseconds(500))
-            }
             if await Self.releaseResources(warm) { warmVM = nil }
         }
     }
 
     // MARK: - Private
 
-    /// Mutable state shared between the readability handler and timeout callback.
-    private final class BootState: @unchecked Sendable {
-        var resolved = false
-        var accumulated = ""
+    /// The boot wait's end: the prompt, the timeout or the VM's death, each on
+    /// a queue of its own. The first one counts.
+    private final class BootWait: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Void, Error>?
+
+        init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
+
+        /// False when the wait was already over.
+        @discardableResult
+        func end(_ result: Result<Void, Error>) -> Bool {
+            let waiting = lock.withLock { () -> CheckedContinuation<Void, Error>? in
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume(with: result)
+            return waiting != nil
+        }
     }
 
     /// Tracks pending marker waits so the drain handler can resolve them.
@@ -1386,94 +1379,87 @@ public final class VMPool {
     /// Wait for the VM to boot (shell prompt), then switch to a drain handler
     /// that keeps reading output so the pipe buffer never fills up.
     /// Returns a SerialWaiter that continues to monitor drain output for markers.
-    private func waitForBoot(outputPipe: Pipe, inputPipe: Pipe, onBootDetected: String) async -> SerialWaiter {
+    /// Throws when the VM stops first.
+    private func waitForBoot(outputPipe: Pipe, inputPipe: Pipe, monitor: PoolVMDelegate,
+                             onBootDetected: String) async throws -> SerialWaiter {
         let waiter = SerialWaiter()
         let t0 = CFAbsoluteTimeGetCurrent()
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let state = BootState()
+        defer { monitor.endWait() }
+        do {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let wait = BootWait(cont)
+                monitor.onStop { wait.end(.failure($0)) }
 
-            outputPipe.fileHandleForReading.readabilityHandler = { [waiter] handle in
-                let data = handle.availableData
-                guard !data.isEmpty else { return }
-                let text = String(data: data, encoding: .utf8)
-                if bromureDebug, let text {
-                    print(text, terminator: "")
-                }
+                // Only the handler touches these, one call at a time.
+                var booted = false
+                var accumulated = ""
+                outputPipe.fileHandleForReading.readabilityHandler = { [waiter] handle in
+                    let data = handle.availableData
+                    guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+                    if bromureDebug { print(text, terminator: "") }
 
-                // After boot, feed the waiter so applyConfig can wait on markers
-                if state.resolved {
-                    if let text { waiter.feed(text) }
-                    return
-                }
+                    // After boot, feed the waiter so callers can wait on markers
+                    if booted { waiter.feed(text); return }
 
-                if let text {
-                    state.accumulated += text
-
-                    // Shell prompt means Alpine has booted
-                    if state.accumulated.contains("localhost:~#") || state.accumulated.contains("login:") {
-                        state.resolved = true
-                        inputPipe.fileHandleForWriting.write(Data((onBootDetected + "\n").utf8))
-                        // Brief delay for the command to execute, then resume.
-                        // The readabilityHandler stays active as a drain — this is
-                        // critical to prevent the pipe buffer from filling up and
-                        // blocking the VM's shell when it writes console output.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    accumulated += text
+                    // The root console's shell prompt means the guest has booted
+                    guard accumulated.contains("localhost:~#") || accumulated.contains("login:") else { return }
+                    booted = true
+                    accumulated = ""
+                    inputPipe.fileHandleForWriting.write(Data((onBootDetected + "\n").utf8))
+                    // Brief delay for the command to execute, then resume.
+                    // The readabilityHandler stays active as a drain — this is
+                    // critical to prevent the pipe buffer from filling up and
+                    // blocking the VM's shell when it writes console output.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        if wait.end(.success(())) {
                             print("[VMPool] Boot detected in \(String(format: "%.1f", CFAbsoluteTimeGetCurrent() - t0))s")
-                            cont.resume()
                         }
                     }
                 }
-            }
 
-            // Timeout after 60s — proceed anyway
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
-                if !state.resolved {
-                    state.resolved = true
-                    print("[VMPool] Boot timed out after 60s")
-                    cont.resume()
+                // Timeout after 60s — proceed anyway
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+                    if wait.end(.success(())) { print("[VMPool] Boot timed out after 60s") }
                 }
             }
+        } catch {
+            outputPipe.fileHandleForReading.readabilityHandler = nil
+            throw error
         }
         // NOTE: Do NOT nil out readabilityHandler here.
         // It must keep draining output or the VM will block.
         return waiter
     }
-
-    // MARK: - Memory Balloon
-
-    /// Inflate the balloon to reclaim unused guest memory.
-    /// Keeps a small amount (128 MB) for the idle shell and kernel.
-    private func inflateBalloon(vm: VZVirtualMachine) {
-        guard let balloon = vm.memoryBalloonDevices.first
-                as? VZVirtioTraditionalMemoryBalloonDevice else { return }
-        let keep: UInt64 = 512 * 1024 * 1024  // 512 MB for idle guest
-        let total = config.memorySize
-        let target = total > keep ? total - keep : 0
-        balloon.targetVirtualMachineMemorySize = keep
-        if bromureDebug {
-            print("[VMPool] Balloon inflated: reclaiming \(target / 1024 / 1024) MB, guest keeps \(keep / 1024 / 1024) MB")
-        }
-    }
-
-    /// Deflate the balloon to return all memory to the guest.
-    private func deflateBalloon(vm: VZVirtualMachine) {
-        guard let balloon = vm.memoryBalloonDevices.first
-                as? VZVirtioTraditionalMemoryBalloonDevice else { return }
-        balloon.targetVirtualMachineMemorySize = config.memorySize
-        if bromureDebug {
-            print("[VMPool] Balloon deflated: guest has full \(config.memorySize / 1024 / 1024) MB")
-        }
-    }
 }
 
-/// Delegate that logs when a pre-warmed VM stops unexpectedly.
-private final class PoolVMDelegate: NSObject, VZVirtualMachineDelegate {
+/// Watches a VM from its start until a session takes over its delegate, and
+/// ends whatever the pool is waiting for when the VM dies.
+final class PoolVMDelegate: NSObject, VZVirtualMachineDelegate {
+    private(set) var stopError: Error?
+    /// The one wait under way. Runs at most once.
+    private var onStop: ((Error) -> Void)?
+
+    /// Have `action` told if the VM stops, now or later, until ``endWait()``.
+    func onStop(_ action: @escaping (Error) -> Void) {
+        if let stopError { action(stopError) } else { onStop = action }
+    }
+
+    func endWait() { onStop = nil }
+
+    private func stopped(_ error: Error) {
+        print("[VMPool] VM stopped unexpectedly: \(error)")
+        stopError = error
+        onStop?(error)
+        onStop = nil
+    }
+
     func guestDidStop(_ virtualMachine: VZVirtualMachine) {
-        print("[VMPool] WARNING: pre-warmed VM stopped unexpectedly (guestDidStop)")
+        stopped(SandboxError.vmStartFailed("The VM shut down before the browser started."))
     }
 
     func virtualMachine(_ virtualMachine: VZVirtualMachine, didStopWithError error: Error) {
-        print("[VMPool] WARNING: pre-warmed VM crashed: \(error)")
+        stopped(error)
     }
 }
 
@@ -1483,12 +1469,11 @@ private final class PoolVMDelegate: NSObject, VZVirtualMachineDelegate {
 /// sends length-prefixed JSON config, waits for "OK", then calls onDone.
 private final class ConfigListenerDelegate: NSObject, VZVirtioSocketListenerDelegate {
     private let jsonData: Data
-    private let onDone: () -> Void
+    var onDone: () -> Void = {}
     private var handled = false
 
-    init(jsonData: Data, onDone: @escaping () -> Void) {
+    init(jsonData: Data) {
         self.jsonData = jsonData
-        self.onDone = onDone
     }
 
     func listener(

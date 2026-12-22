@@ -34,7 +34,6 @@ final class AppState: @unchecked Sendable {
     var poolReady = false
     var sessionCount = 0
     var profileVersion = 0
-    var isLaunching = false
     var initSteps: [InitStep] = []
     var consoleLog: String = ""
 

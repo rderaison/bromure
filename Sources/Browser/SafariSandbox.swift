@@ -167,6 +167,9 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     /// update checks stop firing. Initialised in applicationDidFinishLaunching.
     private var updaterController: SPUStandardUpdaterController?
     private var isTerminating = false
+    private var launches = ProfileLaunches()
+    /// Launches waiting for a VM; quitting waits for them to let go of it.
+    private var claimsUnderWay = 0
     private var pendingURL: URL?
     private var automationServer: AutomationServer?
     private var icloudPasswordsBridge: ICloudPasswordsBridge?
@@ -196,6 +199,10 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Before the first session: what a crash, or a quit cut short, left behind.
+        _ = SessionScratch.current
+        SessionScratch.sweepLegacyLeftovers()
+
         // Disable macOS "press and hold" so a held letter key repeats in the
         // native-tabs URL field instead of popping the accent/diacritic
         // picker (à á â ã …). With the key-repeat filter now letting repeats
@@ -257,12 +264,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
         state.onCloseAllSessions = { [weak self] in
             guard let self else { return }
-            for session in self.sessions {
-                await session.teardown()
-                session.window.orderOut(nil)
-            }
-            self.sessions.removeAll()
-            self.state.sessionCount = 0
+            await self.closeAllSessions()
         }
 
         state.onPoolReady = { [weak self] in
@@ -566,7 +568,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         let defaultID = UserDefaults.standard.string(forKey: "links.defaultProfileID") ?? ""
         if !defaultID.isEmpty, state.phase == .ready,
            let chosen = profiles.first(where: { $0.id.uuidString == defaultID }) {
-            let existingSession = sessions.first(where: { !$0.closing && $0.profile?.id == chosen.id })
+            let existingSession = openSession(for: chosen)
             if let session = existingSession {
                 print("[URL] default profile '\(chosen.name)' → existing session")
                 session.navigateTo(url: url)
@@ -598,7 +600,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             }
             switch choice {
             case .profile(let chosen):
-                let existingSession = sessions.first(where: { !$0.closing && $0.profile?.id == chosen.id })
+                let existingSession = openSession(for: chosen)
                 if let session = existingSession {
                     print("[URL] sending to existing session for profile '\(chosen.name)'")
                     session.navigateTo(url: url)
@@ -823,7 +825,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         // With exactly one destination available, skip the picker.
         if profiles.count + externals.count <= 1 {
             if let profile = profiles.first {
-                let existingSession = sessions.first(where: { !$0.closing && $0.profile?.id == profile.id })
+                let existingSession = openSession(for: profile)
                 if let session = existingSession {
                     session.navigateTo(url: url)
                 } else {
@@ -838,7 +840,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         guard let choice = promptTargetForURL(url, profiles: profiles, externals: externals) else { return }
         switch choice {
         case .profile(let chosen):
-            let existingSession = sessions.first(where: { !$0.closing && $0.profile?.id == chosen.id })
+            let existingSession = openSession(for: chosen)
             if let session = existingSession {
                 session.navigateTo(url: url)
             } else {
@@ -1355,7 +1357,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     }
 
     @MainActor func hasProfileResourcesInUse(_ id: UUID) -> Bool {
-        if state.isLaunching { return true } // A launch may already hold a profile disk before its session exists.
+        if launches.contains(id) { return true } // A launch may already hold a profile disk before its session exists.
         return (sessions + retiredSessions).contains { $0.profile?.id == id && !$0.hasReleasedVMResources }
     }
 
@@ -1719,13 +1721,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         if alert.runModal() == .alertFirstButtonReturn {
             // Kill all running VMs first
             Task { @MainActor in
-                for session in sessions {
-                    await session.teardown()
-                    session.window.orderOut(nil)
-                }
-                retiredSessions.append(contentsOf: sessions)
-                sessions.removeAll()
-                state.sessionCount = 0
+                await closeAllSessions()
 
                 state.regenerateImage()
                 pendingLaunch = .launchPicker
@@ -1781,17 +1777,12 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             config.homePage = initialURL.absoluteString
         }
         Task { @MainActor [self] in
-            var startingWindow: NSWindow?
-            defer { startingWindow?.orderOut(nil) }
-            let claim = await state.pool?.claimResult(config: config, onColdBoot: {
-                startingWindow = self.showBrowserStartingWindow()
-            })
-            guard let warm = claim?.vm else {
-                let error = claim?.error
+            var error: Error?
+            guard let warm = await claimVM(config: config, error: &error) else {
+                guard !isTerminating else { return }
                 // A network failure retries with the link; otherwise the
                 // link waits for the next window.
                 if let url = initialURL, !SandboxError.isNetworkFailure(error) { self.pendingURL = url }
-                startingWindow?.orderOut(nil)
                 self.showSessionError(error, launch: launch) { [weak self] in
                     self?.openNewBrowser(initialURL: initialURL, launch: launch)
                 }
@@ -1805,33 +1796,117 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             }
             guard proceed else { return }
             let session = BrowserSession(warmVM: warm, config: config)
-            session.onClosed = { [weak self] session in
-                guard let self else { return }
-                self.sessions.removeAll { $0 === session }
-                self.state.sessionCount = self.sessions.count
-                self.retiredSessions.append(session)
-                self.refreshProfileMenus()
+            self.present(session, warm: warm)
+        }
+    }
+
+    /// Boot (or take the parked) VM for a launch, behind the "starting" window.
+    /// A window of the same profile that is still closing first lets go of its VM.
+    @MainActor private func claimVM(
+        config: VMConfig, profile: Profile? = nil, disk: ProfileDiskAccess = ProfileDiskAccess(),
+        restoreSession: Bool = false, error: inout Error?
+    ) async -> VMPool.WarmVM? {
+        claimsUnderWay += 1
+        defer { claimsUnderWay -= 1 }
+        if let profile, profile.isPersistent {
+            do {
+                for session in sessions + retiredSessions where session.profile?.id == profile.id {
+                    try await session.waitForClosingVMResources()
+                }
+            } catch let waitError {
+                error = waitError
+                return nil
             }
-            session.onOpenInProfile = { [weak self] url in
-                self?.handleOpenInProfile(url: url)
-            }
-            session.enableWindowSizeMemory()
-            self.sessions.append(session)
+        }
+        var startingWindow: NSWindow?
+        defer { startingWindow?.orderOut(nil) }
+        let claim = await state.pool?.claimResult(
+            config: config,
+            profileID: profile?.id,
+            profileImageDir: disk.imageDir,
+            profileDiskKey: disk.key,
+            restoreSession: restoreSession,
+            onColdBoot: { startingWindow = self.showBrowserStartingWindow() }
+        )
+        error = claim?.error
+        if isTerminating, let warm = claim?.vm {
+            _ = await VMPool.releaseResources(warm)
+            return nil
+        }
+        return claim?.vm
+    }
+
+    /// Show a new session's window and keep track of it until it ends.
+    @MainActor private func present(_ session: BrowserSession, warm: VMPool.WarmVM, restoringSession: Bool = false) {
+        session.onClosed = { [weak self] session in
+            guard let self else { return }
+            self.sessions.removeAll { $0 === session }
             self.state.sessionCount = self.sessions.count
-            if (warm.graphicsSession?.outputCapacity ?? 1) > 1 {
-                do {
-                    try session.startSharedWindows { [weak self] child in
-                        guard let self else { return }
-                        child.enableWindowSizeMemory()
-                        self.sessions.append(child)
-                        self.state.sessionCount = self.sessions.count
-                        self.refreshProfileMenus()
-                    }
-                } catch { print("[shared-window] Failed to initialize owner: \(error)") }
-            }
-            session.show()
+            self.retiredSessions.append(session)
             self.refreshProfileMenus()
         }
+        session.onOpenInProfile = { [weak self] url in
+            self?.handleOpenInProfile(url: url)
+        }
+        session.enableWindowSizeMemory()
+        sessions.append(session)
+        state.sessionCount = sessions.count
+        if (warm.graphicsSession?.outputCapacity ?? 1) > 1 {
+            do {
+                try session.startSharedWindows(restoringSession: restoringSession) { [weak self] child in
+                    guard let self else { return }
+                    child.enableWindowSizeMemory()
+                    self.sessions.append(child)
+                    self.state.sessionCount = self.sessions.count
+                    self.refreshProfileMenus()
+                }
+            } catch { print("[shared-window] Failed to initialize owner: \(error)") }
+        }
+        session.show()
+        refreshProfileMenus()
+    }
+
+    /// A persistent profile's disk, as the VM pool takes it.
+    private struct ProfileDiskAccess {
+        var imageDir: URL?
+        var key: String?
+        var isNew = false
+    }
+
+    /// Find or create the disk a persistent profile keeps its data on.
+    @MainActor private func diskAccess(for profile: Profile) -> ProfileDiskAccess {
+        var access = ProfileDiskAccess()
+        guard profile.isPersistent else { return access }
+        let diskURL = state.profileManager.profileDiskURL(for: profile.id)
+        if !ProfileDisk.diskExists(at: diskURL) {
+            access.isNew = true
+            do {
+                try ProfileDisk.createDisk(profileID: profile.id, at: diskURL)
+                print("[Profile] Created persistent disk for '\(profile.name)' at \(diskURL.path)")
+            } catch {
+                print("[Profile] Failed to create persistent disk: \(error)")
+            }
+        }
+        if ProfileDisk.diskExists(at: diskURL) {
+            access.imageDir = state.profileManager.profileImageDir(for: profile.id)
+            if profile.isEncrypted { access.key = try? ProfileDisk.keyForProfile(id: profile.id) }
+        }
+        return access
+    }
+
+    @MainActor private func openSession(for profile: Profile) -> BrowserSession? {
+        sessions.first { $0.profile?.id == profile.id && !$0.closing && !$0.isCleaningUpVMResources }
+    }
+
+    /// The profile's open window when it can have only one VM: persistent
+    /// profiles (one owner for the disk) and shared-window ones.
+    @MainActor private func soleSession(for profile: Profile) -> BrowserSession? {
+        openSession(for: profile).flatMap { profile.isPersistent || $0.hasSharedWindowOwner ? $0 : nil }
+    }
+
+    /// Whether all of the profile's windows run in one VM.
+    private func takesOneVM(_ profile: Profile, _ config: VMConfig) -> Bool {
+        profile.isPersistent || config.sharedWindowScanoutCount > 1
     }
 
     /// - Parameter networkOverride: "nat" or a bridged interface id for
@@ -1855,8 +1930,7 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
 
         // A shared-window profile owns one VM, including private profiles.
         // Persistent legacy profiles also retain their exclusive disk owner.
-        if let existing = sessions.first(where: { $0.profile?.id == profile.id && !$0.closing }),
-           profile.isPersistent || existing.hasSharedWindowOwner {
+        if let existing = soleSession(for: profile) {
             existing.window.makeKeyAndOrderFront(nil)
             if existing.window.isMiniaturized { existing.window.deminiaturize(nil) }
             if let url = initialURL {
@@ -1865,42 +1939,22 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             return
         }
 
-        state.isLaunching = true
         state.profileManager.markUsed(id: profile.id)
         var config = state.buildConfig(for: profile)
         if let networkOverride { config.networkInterface = networkOverride }
         // Override homepage so xinitrc launches Chromium with the URL using
         // all proper flags, instead of a bare navigateTo after the fact.
         if let initialURL { config.homePage = initialURL.absoluteString }
+        // Its window is already on its way: the link, if any, goes there.
+        guard launches.begin(profile.id, exclusive: takesOneVM(profile, config), link: initialURL) else { return }
         let vtKey = profile.settings.virusTotalEnabled ? profile.settings.virusTotalAPIKey : nil
 
-        // For persistent profiles, ensure the disk image exists
-        var profileImageDir: URL?
-        var profileDiskKey: String?
-        var isFirstBoot = false
-        if profile.isPersistent {
-            let diskURL = state.profileManager.profileDiskURL(for: profile.id)
-            if !ProfileDisk.diskExists(at: diskURL) {
-                isFirstBoot = true
-                do {
-                    try ProfileDisk.createDisk(profileID: profile.id, at: diskURL)
-                    print("[Profile] Created persistent disk for '\(profile.name)' at \(diskURL.path)")
-                } catch {
-                    print("[Profile] Failed to create persistent disk: \(error)")
-                }
-            }
-            if ProfileDisk.diskExists(at: diskURL) {
-                profileImageDir = state.profileManager.profileImageDir(for: profile.id)
-                if profile.isEncrypted {
-                    profileDiskKey = try? ProfileDisk.keyForProfile(id: profile.id)
-                }
-            }
-        }
+        let disk = diskAccess(for: profile)
 
         // Ask whether to restore previous tabs for persistent profiles with existing data.
         // Prior remembered decision (via "Remember my decision" checkbox) skips the prompt.
         var restoreSession = false
-        if profile.isPersistent, !isFirstBoot, profileImageDir != nil {
+        if profile.isPersistent, !disk.isNew, disk.imageDir != nil {
             if let remembered = ProfilePrefs.restoreTabsDecision(for: profile.id) {
                 restoreSession = (remembered == .restore)
             } else {
@@ -1930,28 +1984,28 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         }
 
         Task { @MainActor [self] in
-            var startingWindow: NSWindow?
-            defer { startingWindow?.orderOut(nil) }
-            let claim = await state.pool?.claimResult(
-                config: config,
-                profileID: profile.id,
-                profileImageDir: profileImageDir,
-                profileDiskKey: profileDiskKey,
-                restoreSession: restoreSession,
-                onColdBoot: { startingWindow = self.showBrowserStartingWindow() }
-            )
-            guard let warm = claim?.vm else {
-                self.state.isLaunching = false
-                startingWindow?.orderOut(nil)
-                self.showSessionError(claim?.error, launch: launch) { [weak self] in
+            var error: Error?
+            guard let warm = await claimVM(config: config, profile: profile, disk: disk,
+                                           restoreSession: restoreSession, error: &error) else {
+                _ = self.launches.end(profile.id)
+                guard !isTerminating else { return }
+                self.showSessionError(error, launch: launch) { [weak self] in
                     self?.openNewBrowser(with: profile, initialURL: initialURL,
                                          networkOverride: networkOverride, launch: launch)
                 }
                 return
             }
-            self.state.isLaunching = false
             self.state.networkRetries.cancel(launch)
+            // The launch lasts until its window is up, or its VM is given back.
+            var ended = false
+            func endLaunch() -> [URL] {
+                guard !ended else { return [] }
+                ended = true
+                return self.launches.end(profile.id)
+            }
+            defer { _ = endLaunch() }
             let proceed = await self.presentNetworkRepairIfNeeded(warm: warm) { [weak self] in
+                _ = endLaunch()
                 self?.openNewBrowser(with: profile, initialURL: initialURL,
                                      networkOverride: networkOverride, launch: launch)
             }
@@ -1963,32 +2017,8 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
                 blockThreats: profile.settings.blockThreats,
                 blockUnscannable: profile.settings.blockUnscannable
             )
-            session.onClosed = { [weak self] session in
-                guard let self else { return }
-                self.sessions.removeAll { $0 === session }
-                self.state.sessionCount = self.sessions.count
-                self.retiredSessions.append(session)
-                self.refreshProfileMenus()
-            }
-            session.onOpenInProfile = { [weak self] url in
-                self?.handleOpenInProfile(url: url)
-            }
-            session.enableWindowSizeMemory()
-            self.sessions.append(session)
-            self.state.sessionCount = self.sessions.count
-            if (warm.graphicsSession?.outputCapacity ?? 1) > 1 {
-                do {
-                    try session.startSharedWindows(restoringSession: restoreSession) { [weak self] child in
-                        guard let self else { return }
-                        child.enableWindowSizeMemory()
-                        self.sessions.append(child)
-                        self.state.sessionCount = self.sessions.count
-                        self.refreshProfileMenus()
-                    }
-                } catch { print("[shared-window] Failed to initialize owner: \(error)") }
-            }
-            session.show()
-            self.refreshProfileMenus()
+            self.present(session, warm: warm, restoringSession: restoreSession)
+            for url in endLaunch() { session.navigateTo(url: url) }
         }
     }
 
@@ -2364,9 +2394,15 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             return nil
         }
 
-        // Persistent profiles can only have one session
-        if profile.isPersistent,
-           let existing = sessions.first(where: { $0.profile?.id == profile.id && !$0.closing }) {
+        // One VM per persistent (or shared-window) profile: wait for one that
+        // is starting, and use it.
+        state.profileManager.markUsed(id: profile.id)
+        var config = state.buildConfig(for: profile)
+        let oneVM = takesOneVM(profile, config)
+        while oneVM, launches.contains(profile.id) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        if let existing = soleSession(for: profile) {
             if let url, let parsed = URL(string: url) {
                 existing.navigateTo(url: parsed)
             }
@@ -2381,63 +2417,26 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             return nil
         }
 
-        state.profileManager.markUsed(id: profile.id)
-        var config = state.buildConfig(for: profile)
         // Force automation on regardless of profile setting
         config.enableAutomation = true
         if let url { config.homePage = url }
 
-        // For persistent profiles, ensure disk exists
-        var profileImageDir: URL?
-        var profileDiskKey: String?
-        if profile.isPersistent {
-            let diskURL = state.profileManager.profileDiskURL(for: profile.id)
-            if !ProfileDisk.diskExists(at: diskURL) {
-                do {
-                    try ProfileDisk.createDisk(profileID: profile.id, at: diskURL)
-                } catch {
-                    print("[Automation] Failed to create persistent disk: \(error)")
-                }
-            }
-            if ProfileDisk.diskExists(at: diskURL) {
-                profileImageDir = state.profileManager.profileImageDir(for: profile.id)
-                if profile.isEncrypted {
-                    profileDiskKey = try? ProfileDisk.keyForProfile(id: profile.id)
-                }
-            }
-        }
-
-        var startingWindow: NSWindow?
-        defer { startingWindow?.orderOut(nil) }
-        let claim = await state.pool?.claimResult(
-            config: config,
-            profileID: profile.id,
-            profileImageDir: profileImageDir,
-            profileDiskKey: profileDiskKey,
-            restoreSession: restore,
-            onColdBoot: { startingWindow = self.showBrowserStartingWindow() }
-        )
-        guard let warm = claim?.vm else {
-            print("[Automation] Failed to claim VM: \(claim?.error.map { "\($0)" } ?? "no VM")")
+        guard launches.begin(profile.id, exclusive: oneVM, link: nil) else { return nil }
+        var error: Error?
+        guard let warm = await claimVM(config: config, profile: profile, disk: diskAccess(for: profile),
+                                       restoreSession: restore, error: &error) else {
+            _ = launches.end(profile.id)
+            print("[Automation] Failed to claim VM: \(error.map { "\($0)" } ?? "no VM")")
             return nil
         }
-
-        let session = BrowserSession(warmVM: warm, config: config, profile: profile)
-        session.onClosed = { [weak self] session in
-            guard let self else { return }
-            self.sessions.removeAll { $0 === session }
-            self.state.sessionCount = self.sessions.count
-            self.retiredSessions.append(session)
-            self.refreshProfileMenus()
-        }
-        session.onOpenInProfile = { [weak self] url in
-            self?.handleOpenInProfile(url: url)
-        }
-        session.enableWindowSizeMemory()
-            self.sessions.append(session)
-        self.state.sessionCount = self.sessions.count
-        session.show()
-        self.refreshProfileMenus()
+        let session = BrowserSession(
+            warmVM: warm, config: config, profile: profile,
+            virusTotalAPIKey: profile.settings.virusTotalEnabled ? profile.settings.virusTotalAPIKey : nil,
+            blockThreats: profile.settings.blockThreats,
+            blockUnscannable: profile.settings.blockUnscannable
+        )
+        present(session, warm: warm, restoringSession: restore)
+        for url in launches.end(profile.id) { session.navigateTo(url: url) }
 
         guard let server = automationServer else {
             print("[Automation] Session created but no automation server")
@@ -2522,20 +2521,21 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             return false
         }
         await session.teardown()
-        session.window.orderOut(nil)
-        sessions.removeAll { $0 === session }
-        state.sessionCount = sessions.count
-        retiredSessions.append(session)
         return true
+    }
+
+    /// End every session, including those already on their way out, and return
+    /// once their VMs and files are gone.
+    @MainActor private func closeAllSessions() async {
+        let ending = (sessions + retiredSessions).filter { !$0.hasReleasedVMResources }
+            .map { session in Task { @MainActor in await session.teardown() } }
+        for task in ending { await task.value }
     }
 
     /// Restart a session with updated profile settings.
     @MainActor func restartSession(_ session: BrowserSession, profile: Profile) async {
         // Close the old session
         await session.teardown()
-        session.window.orderOut(nil)
-        sessions.removeAll { $0 === session }
-        retiredSessions.append(session)
 
         // Open a new one via the normal user path. NOT automationCreateSession:
         // that returns early unless the profile opts into automation
@@ -2604,11 +2604,14 @@ final class GUIAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         }
 
         Task { @MainActor in
-            for session in sessions {
-                await session.teardown()
-            }
-            sessions.removeAll()
+            // First the pool, so a VM still booting is given back, not shown.
             await state.pool?.shutdown()
+            await closeAllSessions()
+            // Bounded: what a stuck boot leaves, the next launch sweeps.
+            let deadline = ProcessInfo.processInfo.systemUptime + 15
+            while claimsUnderWay > 0, ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
             sender.reply(toApplicationShouldTerminate: true)
         }
 
@@ -3076,13 +3079,7 @@ final class SharedBrowserVMOwner {
         enqueue { [self] in
             guard let index = windows.first(where: { $0.value === session })?.key else { return }
             if windows.keys.allSatisfy({ closingWindows.contains($0) }) {
-                root.markVMResourcesClosing()
-                terminated = true; resizeTask?.cancel(); reconciliationTask?.cancel()
-                await stopBrowser()
-                windows.removeAll(); closingWindows.removeAll(); sizes.removeAll(); focusedID = nil
-                session.closeSharedView(); session.sharedOwner = nil
-                root.sharedOwner = nil; root.closing = false
-                await root.teardown()
+                await end()
                 return
             }
             do {
@@ -3109,12 +3106,6 @@ final class SharedBrowserVMOwner {
                 windows[index] = nil; closingWindows.remove(index); focusedID = nil
                 session.closeSharedView()
                 session.sharedOwner = nil
-                if windows.isEmpty {
-                    terminated = true; resizeTask?.cancel(); reconciliationTask?.cancel()
-                    root.closing = false
-                    root.sharedOwner = nil
-                    await root.teardown()
-                }
             } catch { report(error, presentAlert: false) }
         }
     }
@@ -3123,17 +3114,23 @@ final class SharedBrowserVMOwner {
         root.markVMResourcesClosing()
         await withCheckedContinuation { continuation in
             enqueue { [self] in
-                guard !terminated else { continuation.resume(); return }
-                root.markVMResourcesClosing()
-                terminated = true; resizeTask?.cancel(); reconciliationTask?.cancel()
-                await stopBrowser()
-                for session in windows.values { session.closeSharedView(); session.sharedOwner = nil }
-                windows.removeAll()
-                root.sharedOwner = nil; root.closing = false
-                await root.teardown()
+                if !terminated { await end() }
                 continuation.resume()
             }
         }
+    }
+
+    /// The last window is gone, or the app is done with them all: stop the
+    /// browser and let the root session take the VM down. Includes windows
+    /// whose own close failed in the guest.
+    private func end() async {
+        root.markVMResourcesClosing()
+        terminated = true; resizeTask?.cancel(); reconciliationTask?.cancel()
+        await stopBrowser()
+        for session in windows.values { session.closeSharedView(); session.sharedOwner = nil }
+        windows.removeAll(); closingWindows.removeAll(); sizes.removeAll(); focusedID = nil
+        root.sharedOwner = nil
+        await root.teardown()
     }
 
     private func stopBrowser() async {
@@ -3199,6 +3196,7 @@ final class BrowserSession {
     var onOpenInProfile: ((URL) -> Void)?
     fileprivate var closing = false
     private var vmCleanupStarted = false
+    private var teardownTask: Task<Void, Never>?
     /// `closing` for other files (the profile editor refuses to delete a
     /// profile whose window is still up).
     var isClosing: Bool { closing }
@@ -5215,11 +5213,7 @@ final class BrowserSession {
     /// instance via its singleton lock and opens the URL there in a new tab.
     /// The binary and --user-data-dir must match the running instance,
     /// otherwise the launch finds no lock and starts a separate browser.
-    func navigateTo(url: URL) {
-        guard let warmVM else {
-            print("[URL] navigateTo: no warmVM")
-            return
-        }
+    @MainActor func navigateTo(url: URL) {
         let urlString = url.absoluteString
         print("[URL] navigateTo: opening \(urlString)")
 
@@ -5233,7 +5227,9 @@ final class BrowserSession {
             + "case $F in --user-data-dir=*) D=$F;; esac; done; "
             + "DISPLAY=:0 ${BROWSER_BIN:-chromium-browser} $D " + shellEscape(urlString)
         let cmd = "su chrome -c \(shellEscape(innerCmd)) &"
-        warmVM.serialInput.fileHandleForWriting.write(Data((cmd + "\n").utf8))
+        // The shell reads nothing while the VM is idle-suspended.
+        (serviceRoot ?? self).autoSuspend?.resumeForAPIRequest()
+        serialWrite(cmd)
     }
 
     /// Detach the VM view and disconnect window delegate.
@@ -5253,11 +5249,10 @@ final class BrowserSession {
         }
     }
 
-    /// Stop the VM, close pipes, destroy disk — in that order.
-    /// VZVirtualMachine.stop() requires the real main dispatch queue (not @MainActor).
     /// Write a command to the VM's serial pipe. Returns false if the VM is
     /// already dead (pipe broken). Guards against the ObjC NSFileHandle exception
     /// that crashes when writing to a closed pipe.
+    @discardableResult
     private func serialWrite(_ cmd: String) -> Bool {
         guard let vm = warmVM?.vm, vm.state == .running || vm.state == .paused,
               let input = warmVM?.serialInput.fileHandleForWriting else {
@@ -5286,34 +5281,19 @@ final class BrowserSession {
         serialWrite(cmd)
     }
 
-    fileprivate func fullCleanup() async {
-        vmCleanupStarted = true
-        // 0. Sync and unmount persistent profile disk before killing the VM
-        if let profile, profile.isPersistent {
-            let mountPoint = "/home/chrome/.\(profile.id.uuidString)"
-            let syncCmd = "sync && umount \(mountPoint) 2>/dev/null"
-            if profile.isEncrypted {
-                let cmd = syncCmd + " && cryptsetup close profile_data 2>/dev/null"
-                if serialWrite(cmd) {
-                    try? await Task.sleep(for: .seconds(1))
-                }
-            } else {
-                if serialWrite(syncCmd) {
-                    try? await Task.sleep(for: .seconds(1))
-                }
-            }
+    /// Flush a persistent profile's disk, then stop the VM, close its pipes and
+    /// destroy its disk clone.
+    @MainActor private func releaseVM() async {
+        if let warm = warmVM, let profile, profile.isPersistent, warm.vm.state == .running,
+           serialWrite(ProfileDisk.unmountCommand(profileID: profile.id, encrypted: profile.isEncrypted)) {
+            _ = await warm.serialWaiter.probe(for: ProfileDisk.unmountedMarker, timeout: 5)
         }
-        // 0.5. Release DHCP lease so vmnet reclaims the address promptly
-        if serialWrite("doas udhcpc -R -i eth0 2>/dev/null") {
-            try? await Task.sleep(for: .milliseconds(500))
-        }
-        // 1. Disconnect delegates so VZ doesn't call back into us
+        // Disconnect the delegate so VZ doesn't call back into us
         warmVM?.vm.delegate = nil
         if let warm = warmVM, !(await VMPool.releaseResources(warm)) {
             print("[shared-window] VM cleanup remains owned until terminal state")
             return
         }
-        // 4. Release VZ resources
         warmVM = nil
     }
 
@@ -5419,11 +5399,16 @@ final class BrowserSession {
         scrollBridge?.stop(); scrollBridge = nil
         gestureBridge = nil
         if serviceRoot != nil { tabBridge?.stop(); tabBridge = nil; graphicsOverride?.stop(); graphicsOverride = nil }
-        for monitor in [nativeChromeKeyMonitor, nativeChromeFlagsMonitor, nativeChromeKeyUpMonitor, keyRepeatFilterMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
-        nativeChromeKeyMonitor = nil; nativeChromeFlagsMonitor = nil; nativeChromeKeyUpMonitor = nil; keyRepeatFilterMonitor = nil
+        removeKeyMonitors()
         detachView()
         if serviceRoot != nil { warmVM = nil }
+        reportClosed()
+    }
+
+    /// Tell the app once: a shared VM's first window closes before the VM does.
+    @MainActor private func reportClosed() {
         onClosed?(self)
+        onClosed = nil
     }
 
     @MainActor func checkNativeHistoryCompletion(_ prefix: String) async throws -> String {
@@ -5473,7 +5458,7 @@ final class BrowserSession {
         if warmVM?.resourcesReleased == true { warmVM = nil }
         return warmVM == nil
     }
-    var isCleaningUpVMResources: Bool { vmCleanupStarted }
+    var isCleaningUpVMResources: Bool { (serviceRoot ?? self).vmCleanupStarted }
     fileprivate func markVMResourcesClosing() { vmCleanupStarted = true }
     var hasSharedWindowOwner: Bool { sharedOwner != nil }
     func shutdownSharedWindows() async { await sharedOwner?.shutdown() }
@@ -5488,92 +5473,118 @@ final class BrowserSession {
         }
     }
 
-    func teardown() async {
+    /// End the session and return once nothing of it is left. The same work
+    /// runs once however many callers there are, whatever ended the session:
+    /// the window's close button, the guest shutting down, quit, automation.
+    @MainActor func teardown() async {
         if let owner = sharedOwner {
             await owner.shutdown()
             return
         }
-        guard !closing else { return }
+        await beginTeardown().value
+    }
+
+    /// Take the window down now and the VM right after.
+    @discardableResult
+    @MainActor fileprivate func beginTeardown() -> Task<Void, Never> {
+        if let teardownTask { return teardownTask }
         closing = true
-        await MainActor.run {
-            fileDrawerModel?.detach()
-            fileTransferBridge?.stop()
-            credentialBridge?.stop()
-            phishingAnalysisBridge?.stop()
-            fileTransferBridge = nil
-            credentialBridge = nil
-            phishingAnalysisBridge = nil
-            fileDrawerModel = nil
-            linkSenderBridge?.stop()
-            linkSenderBridge = nil
-            filePickerBridge?.stop()
-            filePickerBridge = nil
-            warpBridge?.stop()
-            warpBridge = nil
-            wireGuardBridge?.stop()
-            wireGuardBridge = nil
-            ikev2Bridge?.stop()
-            ikev2Bridge = nil
-            openVPNBridge?.stop()
-            openVPNBridge = nil
-            if let nrb = networkRefreshBridge {
-                HostNetworkWatcher.shared.unregister(nrb)
-                nrb.stop()
-            }
-            networkRefreshBridge = nil
-            webcamBridge?.stop()
-            webcamBridge = nil
-            // Before the CDP bridge: closes the direct wheel socket and
-            // stops its reconnect loop, which would otherwise poll the
-            // (stopped) pool forever from the retired session.
-            pointerBridge?.stop()
-            pointerBridge = nil
-            scrollBridge?.stop()
-            scrollBridge = nil
-            cdpBridge?.stop()
-            cdpBridge = nil
-            tabBridge?.stop()
-            tabBridge = nil
-            nativeTabBar = nil
-            if let monitor = nativeChromeKeyMonitor {
-                NSEvent.removeMonitor(monitor)
-                nativeChromeKeyMonitor = nil
-            }
-            if let monitor = nativeChromeFlagsMonitor {
-                NSEvent.removeMonitor(monitor)
-                nativeChromeFlagsMonitor = nil
-            }
-            if let monitor = nativeChromeKeyUpMonitor {
-                NSEvent.removeMonitor(monitor)
-                nativeChromeKeyUpMonitor = nil
-            }
-            if let monitor = keyRepeatFilterMonitor {
-                NSEvent.removeMonitor(monitor)
-                keyRepeatFilterMonitor = nil
-            }
-            shellBridge?.stop()
-            shellBridge = nil
-            traceBridge?.stop()
-            traceBridge = nil
-            // Flush the cloud uploader on the way out. Blocks up to 5s so
-            // the last batch of events still makes it to analytics even if
-            // the user slams the window shut right after a sensitive action.
-            cloudTraceUploader?.close()
-            cloudTraceUploader = nil
-            keyboardBridge?.stop()
-            keyboardBridge = nil
-            cjkInputBridge?.stop()
-            cjkInputBridge = nil
-            autoSuspend?.stop()
-            autoSuspend = nil
-            traceWindow?.orderOut(nil)
-            traceWindow = nil
-            effectsPanel?.orderOut(nil)
-            effectsPanel = nil
-        }
+        vmCleanupStarted = true
+        // Hidden first, so the user doesn't see a blank window during cleanup.
+        window.orderOut(nil)
+        let autoSuspend = autoSuspend
+        let uploader = cloudTraceUploader
+        releaseBridges()
         detachView()
-        delegateHelper = nil
-        await fullCleanup()
+        let task = Task { @MainActor in
+            // The last events still make it to analytics.
+            async let uploaded: Void? = uploader?.close()
+            // A paused guest can't flush its disk.
+            await autoSuspend?.stopAndResume()
+            await releaseVM()
+            _ = await uploaded
+            delegateHelper = nil
+            reportClosed()
+        }
+        teardownTask = task
+        return task
+    }
+
+    /// Stop every channel, observer and timer of the session, and delete the
+    /// files it received.
+    @MainActor private func releaseBridges() {
+        fileDrawerModel?.detach()
+        fileDrawerModel = nil
+        fileTransferBridge?.stop()
+        fileTransferBridge = nil
+        credentialBridge?.stop()
+        credentialBridge = nil
+        phishingAnalysisBridge?.stop()
+        phishingAnalysisBridge = nil
+        linkSenderBridge?.stop()
+        linkSenderBridge = nil
+        mtlsReloadBridge?.stop()
+        mtlsReloadBridge = nil
+        filePickerBridge?.stop()
+        filePickerBridge = nil
+        warpBridge?.stop()
+        warpBridge = nil
+        wireGuardBridge?.stop()
+        wireGuardBridge = nil
+        ikev2Bridge?.stop()
+        ikev2Bridge = nil
+        openVPNBridge?.stop()
+        openVPNBridge = nil
+        if let nrb = networkRefreshBridge {
+            HostNetworkWatcher.shared.unregister(nrb)
+            nrb.stop()
+        }
+        networkRefreshBridge = nil
+        webcamBridge?.stop()
+        webcamBridge = nil
+        // Before the CDP bridge: closes the direct wheel socket and
+        // stops its reconnect loop, which would otherwise poll the
+        // (stopped) pool forever from the retired session.
+        pointerBridge?.stop()
+        pointerBridge = nil
+        scrollBridge?.stop()
+        scrollBridge = nil
+        gestureBridge = nil
+        cdpBridge?.stop()
+        cdpBridge = nil
+        tabBridge?.stop()
+        tabBridge = nil
+        nativeTabBar = nil
+        removeKeyMonitors()
+        shellBridge?.stop()
+        shellBridge = nil
+        traceBridge?.stop()
+        traceBridge = nil
+        cloudTraceUploader = nil
+        keyboardBridge?.stop()
+        keyboardBridge = nil
+        cjkInputBridge?.stop()
+        cjkInputBridge = nil
+        autoSuspend = nil
+        rendererStatusTimer?.invalidate()
+        rendererStatusTimer = nil
+        warpPulseTimer?.invalidate()
+        warpPulseTimer = nil
+        traceWindow?.orderOut(nil)
+        traceWindow = nil
+        effectsPanel?.orderOut(nil)
+        effectsPanel = nil
+    }
+
+    @MainActor private func removeKeyMonitors() {
+        for monitor in [nativeChromeKeyMonitor, nativeChromeFlagsMonitor, nativeChromeKeyUpMonitor,
+                        keyRepeatFilterMonitor].compactMap({ $0 }) {
+            NSEvent.removeMonitor(monitor)
+        }
+        nativeChromeKeyMonitor = nil
+        nativeChromeFlagsMonitor = nil
+        nativeChromeKeyUpMonitor = nil
+        keyRepeatFilterMonitor = nil
     }
 
     // MARK: - Vsock Diagnostics
@@ -5731,13 +5742,7 @@ private final class SessionDelegateHelper: NSObject, VZVirtualMachineDelegate, N
         Task { @MainActor [weak session] in
             guard let session else { return }
             if let owner = session.sharedOwner { await owner.shutdown(); return }
-            guard !session.closing else { return }
-            session.closing = true
-            session.window.orderOut(nil)
-            session.detachView()
-            session.window.delegate = nil
-            await session.fullCleanup()
-            session.onClosed?(session)
+            session.beginTeardown()
         }
     }
 
@@ -5804,18 +5809,8 @@ private final class SessionDelegateHelper: NSObject, VZVirtualMachineDelegate, N
 
     func windowWillClose(_ notification: Notification) {
         guard let session, !session.closing else { return }
-        if let owner = session.sharedOwner {
-            MainActor.assumeIsolated { owner.close(session) }
-            return
-        }
-        session.closing = true
-        // Hide immediately so the user doesn't see a blank window during cleanup.
-        session.window.orderOut(nil)
-        session.detachView()
-        session.window.delegate = nil
-        Task { @MainActor in
-            await session.fullCleanup()
-            session.onClosed?(session)
+        MainActor.assumeIsolated {
+            if let owner = session.sharedOwner { owner.close(session) } else { session.beginTeardown() }
         }
     }
 }
