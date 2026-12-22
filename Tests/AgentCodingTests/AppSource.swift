@@ -5,7 +5,7 @@ import Foundation
 /// that were once part of it.
 enum AppSource {
     static func text() throws -> String {
-        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let dir = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/AgentCoding")
         let parts = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             .filter { $0.hasPrefix("App+") && $0.hasSuffix(".swift") }.sorted()
