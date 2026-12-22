@@ -50,6 +50,14 @@ public struct MachineConfig: Sendable {
         /// a VZ share does. The default is the image's `ubuntu` (1000:1000),
         /// which runs bromure-agentd. nil: no translation (namespace root only).
         public var guestOwner: (uid: UInt32, gid: UInt32)?
+        /// The folder as the workspace wrote it, when `hostPath` is where
+        /// it was judged to lead (ShareRules): what a snapshot compares.
+        public var written: String?
+        /// Set: virtiofsd isn't given `hostPath` to look up again, but a
+        /// descriptor of it opened with no link followed
+        /// (acl_open_dir_nofollow), after this check of that descriptor
+        /// passes; it serves what was checked (/proc/self/fd/3).
+        public var pin: (@Sendable (_ fd: Int32) throws -> Void)?
         // @port-skip linux-only: virtiofs share
         public init(tag: String, hostPath: String, readOnly: Bool = false,
                     guestOwner: (uid: UInt32, gid: UInt32)? = (1000, 1000)) {
@@ -215,9 +223,9 @@ public struct MachineConfig: Sendable {
 
     /// virtiofsd's argv for share `index`.
     // @port-skip linux-only: virtiofsd command line
-    func virtiofsdArguments(_ index: Int) -> [String] {
+    func virtiofsdArguments(_ index: Int, sharedDir: String? = nil) -> [String] {
         let s = shares[index]
-        var a = ["--shared-dir", s.hostPath, "--socket-path", shareSocketPath(index),
+        var a = ["--shared-dir", sharedDir ?? s.hostPath, "--socket-path", shareSocketPath(index),
                  "--sandbox", "namespace", "--migration-mode", "find-paths",
                  // A snapshot of a share whose files the host removes under the
                  // guest (the outbox's one-shot reports) can't name every inode

@@ -257,3 +257,53 @@ extension Daemon {
         }
     }
 }
+
+extension Daemon {
+    /// The check a share's virtiofsd runs on the folder as it opens it
+    /// (MachineConfig.Share.pin): the directory that descriptor holds is
+    /// still at `judged` (no rename or link since), and by what it is (its
+    /// path now, device and inode, and its parents') passes the same rules
+    /// as at the start. A managed machine's: still inside the state dir.
+    // @port-skip linux-only: ShareRules at virtiofsd's open
+    func sharePin(_ rec: VMRecord) -> @Sendable (_ judged: String, _ fd: Int32) throws -> Void {
+        let managed = rec.folders != nil
+        let state = ShareRules.resolved(config.stateDir) ?? config.stateDir
+        let excluded = Daemon.hostFoldersExcluded(config), home = Daemon.shareHome()
+        return { judged, fd in
+            try ShareRules.checkOpened(fd, judged: judged, managedIn: managed ? state : nil, home: home, excluded: excluded)
+        }
+    }
+}
+
+extension ShareRules {
+    /// What `fd` (an O_PATH directory) is: its path now, through
+    /// /proc/self/fd, and its identity.
+    // @port-skip linux-only: ShareRules at virtiofsd's open
+    static func opened(_ fd: Int32) -> (path: String, id: FileID)? {
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFDIR,
+              let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/\(fd)"),
+              path.hasPrefix("/"), !path.hasSuffix(" (deleted)") else { return nil }
+        return (path, FileID(dev: UInt64(st.st_dev), ino: UInt64(st.st_ino)))
+    }
+
+    /// The folder opened for virtiofsd is the one judged: at the same path,
+    /// the same directory there, and allowed by what it is.
+    // @port-skip linux-only: ShareRules at virtiofsd's open
+    static func checkOpened(_ fd: Int32, judged: String, managedIn state: String?, home: String?, excluded: [String],
+                            mounts: [Mount]? = mounts()) throws {
+        func no(_ why: String) -> Refusal { Refusal(folder: judged, reason: "“\(judged)” can't be shared: \(why)") }
+        guard let (path, id) = opened(fd) else { throw no("it couldn't be opened as a folder.") }
+        guard path == judged, fileID(judged) == id else {
+            throw no("it changed while the workspace was starting (it is now \(path)); start it again.")
+        }
+        if let state {
+            guard within(state, path) else { throw no("a managed machine shares only Bromure's own folders.") }
+            return
+        }
+        // The rules again, with this directory's own identity for its path.
+        let verdict = judge(path, home: home, excluded: excluded, alreadyShared: [path], mounts: mounts,
+                            id: { $0 == path ? id : fileID($0) })
+        if case .failure(let r) = verdict { throw r }
+    }
+}

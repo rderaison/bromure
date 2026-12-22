@@ -1541,7 +1541,8 @@ public actor Daemon {
         } catch {
             return SnapshotRefusal(reason: "\(error)", keep: false)
         }
-        return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: Self.shareSlots(shareFolders(rec), readOnly: readOnlyShares(rec)))
+        return Self.snapshotSharesDrift(saved: Self.readSnapshotShares(dir: dir), now: Self.shareSlots(shareFolders(rec), readOnly: readOnlyShares(rec)),
+                                        judgedNow: { [self] in try? judgedShareFolders(rec) })
     }
 
     /// The shared folders a snapshot was taken with (part of macOS's
@@ -1551,7 +1552,11 @@ public actor Daemon {
     // @port-skip linux-only: the folders half of the snapshot fingerprint (see snapshotUsable's claims)
     static func writeSnapshotShares(_ slots: [ShareSlot], dir: String) throws {
         let doc: [String: Any] = ["v": SavedShares.version,
-                                  "shares": slots.map { ["path": $0.path, "readOnly": $0.readOnly] as [String: Any] }]
+                                  "shares": slots.map { s -> [String: Any] in
+                                      var d: [String: Any] = ["path": s.path, "readOnly": s.readOnly]
+                                      if let j = s.judged { d["judged"] = j }
+                                      return d
+                                  }]
         try JSONSerialization.data(withJSONObject: doc).write(to: URL(fileURLWithPath: dir + "/shares.json"), options: .atomic)
     }
 
@@ -1560,6 +1565,14 @@ public actor Daemon {
     struct ShareSlot: Equatable {
         var path: String
         var readOnly = false
+        /// Where `path` was judged to lead (ShareRules) when it was
+        /// launched; nil in a record from before, or for a VM taken back
+        /// running (not judged by this process).
+        var judged: String? = nil
+
+        /// As written: what has to match as before.
+        // @port-skip linux-only: see writeSnapshotShares
+        var asWritten: ShareSlot { ShareSlot(path: path, readOnly: readOnly) }
     }
 
     /// A snapshot's recorded shares. `legacy`: an older build's bare list of
@@ -1587,7 +1600,9 @@ public actor Daemon {
     /// a folder edit since applies at the next boot, not to this one.
     // @port-skip linux-only: see writeSnapshotShares
     static func launchedShares(_ config: MachineConfig) -> [ShareSlot] {
-        config.shares.filter { $0.tag.hasPrefix("share-") }.map { ShareSlot(path: $0.hostPath, readOnly: $0.readOnly) }
+        config.shares.filter { $0.tag.hasPrefix("share-") }.map {
+            ShareSlot(path: $0.written ?? $0.hostPath, readOnly: $0.readOnly, judged: $0.written == nil ? nil : $0.hostPath)
+        }
     }
 
     /// nil only when there's no record (a snapshot from before folders were
@@ -1623,7 +1638,11 @@ public actor Daemon {
         var slots: [ShareSlot] = []
         for d in list {
             guard let path = d["path"] as? String, let ro = d["readOnly"] as? Bool else { return unreadable }
-            slots.append(ShareSlot(path: path, readOnly: ro))
+            // "judged" (where it led), since ShareRules; optional, so an
+            // older build still reads the record.
+            let judged = d["judged"]
+            guard judged == nil || judged is String else { return unreadable }
+            slots.append(ShareSlot(path: path, readOnly: ro, judged: judged as? String))
         }
         return SavedShares(shares: slots, legacy: false)
     }
@@ -1641,16 +1660,31 @@ public actor Daemon {
     /// a legacy snapshot against a different folder when the old path
     /// disappears").
     // @port-skip linux-only: see writeSnapshotShares
-    static func snapshotSharesDrift(saved: SavedShares?, now: [ShareSlot]) -> SnapshotRefusal? {
+    static func snapshotSharesDrift(saved: SavedShares?, now: [ShareSlot], judgedNow: () -> [String]? = { nil }) -> SnapshotRefusal? {
         guard let saved else { return nil }
         if saved.unreadable {
             return SnapshotRefusal(reason: "its record of the shared folders it was suspended with can't be read (damaged, or written by a newer build)", keep: true)
         }
-        guard saved.shares != now else { return nil }
+        let written = saved.shares.map(\.asWritten)
+        if written == now.map(\.asWritten) {
+            // As written, the same. Where each led when it was suspended,
+            // if that was recorded, must be where it leads now: a link
+            // pointed elsewhere since is a different folder.
+            guard saved.shares.contains(where: { $0.judged != nil }) else { return nil }
+            guard let today = judgedNow(), today.count == saved.shares.count else {
+                return SnapshotRefusal(reason: "its shared folders can't be shared now (see why when it starts)", keep: true)
+            }
+            for (slot, at) in zip(saved.shares, today) {
+                if let was = slot.judged, was != at {
+                    return SnapshotRefusal(reason: "its shared folder '\(slot.path)' leads to '\(at)' now, not to '\(was)' as when it was suspended", keep: false)
+                }
+            }
+            return nil
+        }
         let changed = SnapshotRefusal(reason: "its shared folders changed since it was suspended", keep: false)
         guard saved.legacy else { return changed }
-        let oldForm = now.map { $0.readOnly ? ShareSlot(path: $0.path + " (read-only)") : $0 }
-        guard saved.shares == oldForm, let first = zip(now, oldForm).first(where: { $0.0.readOnly }) else { return changed }
+        let oldForm = now.map { $0.readOnly ? ShareSlot(path: $0.path + " (read-only)") : $0.asWritten }
+        guard written == oldForm, let first = zip(now, oldForm).first(where: { $0.0.readOnly }) else { return changed }
         return SnapshotRefusal(reason: "an older build recorded its shared folder '\(first.1.path)', which is either the read-only '\(first.0.path)' it has now or a writable folder of that name, and nothing saved tells which",
                                keep: true)
     }
@@ -2536,10 +2570,16 @@ public actor Daemon {
         // the fstab's share-<N> slots.
         // A boot's: judged now (ShareRules), virtiofsd given the path as
         // judged, not as written (a link swapped in since isn't followed).
+        // Each virtiofsd then gets that folder opened with no link followed,
+        // checked again by what it is (sharePin), so a folder swapped for a
+        // link between the two isn't served.
         let readOnly = readOnlyShares(rec), folders = shareFolders(rec)
         let paths = checked ? try judgedShareFolders(rec) : folders
+        let pin = checked ? sharePin(rec) : nil
         for (i, folder) in folders.enumerated() {
-            qc.shares.append(.init(tag: "share-\(i + 1)", hostPath: paths[i], readOnly: readOnly.contains(folder)))
+            var share = MachineConfig.Share(tag: "share-\(i + 1)", hostPath: paths[i], readOnly: readOnly.contains(folder))
+            if checked { share.written = folder; share.pin = pin.map { p in { fd in try p(paths[i], fd) } } }
+            qc.shares.append(share)
         }
         qc.macAddress = rec.mac
         qc.extraDisks = [.init(path: dir + "/home.img")]

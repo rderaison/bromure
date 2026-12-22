@@ -441,8 +441,20 @@ public actor FirecrackerMachine {
             let sock = config.shareSocketPath(i)
             try? FileManager.default.removeItem(atPath: sock)
             let log = (config.runDirectory as NSString).appendingPathComponent("virtiofsd-\(share.tag).log")
+            // A pinned share: the folder opened now, never through a link,
+            // checked, and that very directory handed over (fd 3).
+            var pinned: Int32 = -1
+            defer { if pinned >= 0 { close(pinned) } }
+            if let pin = share.pin {
+                pinned = acl_open_dir_nofollow(share.hostPath)
+                guard pinned >= 0 else {
+                    throw MachineError.io("open shared folder \(share.hostPath) without following a link", -pinned)
+                }
+                try pin(pinned)
+            }
             let d = try ChildProcess(name: "virtiofsd[\(share.tag)]", executable: config.virtiofsd,
-                                     arguments: config.virtiofsdArguments(i), logPath: log)
+                                     arguments: config.virtiofsdArguments(i, sharedDir: pinned >= 0 ? "/proc/self/fd/3" : nil),
+                                     logPath: log, inheritedFDs: pinned >= 0 ? [pinned] : [])
             try d.start()
             daemons.append((share.tag, d))
             let deadline = ContinuousClock.now + .seconds(5)

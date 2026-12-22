@@ -82,6 +82,12 @@ int acl_get_dumpable(void);
 /// pidfd_open(2): a descriptor that becomes readable when `pid` exits (-errno on failure).
 int acl_pidfd_open(int pid);
 
+/// openat2(2) of the directory `path` (absolute) with RESOLVE_NO_SYMLINKS
+/// and RESOLVE_NO_MAGICLINKS: an O_PATH | O_DIRECTORY | O_CLOEXEC descriptor
+/// of what that very spelling names now, never through a link (-errno on
+/// failure; -ENOSYS before Linux 5.6).
+int acl_open_dir_nofollow(const char *path);
+
 /// pidfd_send_signal(2): signals the process the pidfd refers to, never a recycled pid.
 int acl_pidfd_send_signal(int pidfd, int sig);
 

@@ -607,3 +607,12 @@ int acl_preinit_go(int memfd, uint64_t offset, uint32_t flags, uint64_t realtime
 }
 int64_t acl_preinit_state(int memfd, uint64_t offset) { (void)memfd; (void)offset; return -ENOSYS; }
 #endif
+
+#include <linux/openat2.h>
+int acl_open_dir_nofollow(const char *path) {
+    struct open_how how = {0};
+    how.flags = O_PATH | O_DIRECTORY | O_CLOEXEC;
+    how.resolve = RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS;
+    long r = syscall(SYS_openat2, AT_FDCWD, path, &how, sizeof(how));
+    return r < 0 ? -errno : (int)r;
+}
