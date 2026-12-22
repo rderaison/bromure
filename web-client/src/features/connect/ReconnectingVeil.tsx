@@ -55,6 +55,7 @@ export function ReconnectingVeil() {
         <Spinner size={28} />
         <div className="veil-status-title">Connecting to {label}…</div>
       </>}
+      {host.status === 'failed' && <Button onClick={() => host.retry()}>Try Again</Button>}
     </div>
   );
 }
