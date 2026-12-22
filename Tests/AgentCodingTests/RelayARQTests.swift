@@ -119,6 +119,75 @@ struct RelayARQTests {
         #expect(r?.bRecv == aToB)
     }
 
+    /// Two connected engines, driven together `step` ms at a time.
+    private final class Pair {
+        var now: Int64 = 0, linked = true, sent = [0, 0]
+        let a: ARQConnection, b: ARQConnection
+        private var due: [(at: Int64, toA: Bool, bytes: [UInt8])] = []
+        init() {
+            a = ARQConnection(conv: 7, isInitiator: true, now: 0)
+            b = ARQConnection(conv: 7, isInitiator: false, now: 0)
+            a.output = { [unowned self] in sent[0] += 1; due.append((now + 30, false, $0)) }
+            b.output = { [unowned self] in sent[1] += 1; due.append((now + 30, true, $0)) }
+        }
+        func run(_ ms: Int64, step: Int64 = 20) {
+            let end = now + ms
+            while now < end {
+                now += step
+                a.update(now: now); b.update(now: now)   // the tickers first, as when they win the race
+                let ready = due.filter { $0.at <= now }
+                due.removeAll { $0.at <= now }
+                for d in ready where linked { (d.toA ? a : b).input(d.bytes, now: now) }
+            }
+        }
+    }
+
+    @Test("an idle session outlives the dead-link time, and its next keystroke")
+    func idleThenKeystroke() {
+        let p = Pair()
+        var got: [UInt8] = []
+        p.b.deliver = { got += $0 }
+        p.run(1000)
+        p.a.write([1], now: p.now)
+        p.run(1000)
+        let before = p.sent
+        p.run(120_000)
+        #expect(p.sent[0] - before[0] < 30 && p.sent[1] - before[1] < 30, "keepalives, not a flood: \(p.sent)")
+        p.a.write([2], now: p.now)
+        p.run(1000)
+        #expect(!p.a.isClosed && !p.b.isClosed && got == [1, 2])
+    }
+
+    @Test("an idle session whose peer vanished ends")
+    func idlePeerGone() {
+        let p = Pair()
+        p.run(1000)
+        p.linked = false
+        p.run(40_000)
+        #expect(!p.a.isClosed)
+        p.run(10_000)
+        #expect(p.a.isClosed && p.b.isClosed)
+    }
+
+    @Test("two threads' batches are delivered in stream order")
+    func deliveryOrder() {
+        final class Sink: @unchecked Sendable {
+            let lock = NSLock(); var got: [UInt8] = []
+            func add(_ b: [UInt8]) { lock.withLock { got += b } }
+        }
+        let c = ARQConnection(conv: 7, isInitiator: false, now: 0), sink = Sink()
+        c.deliver = { if $0 == [0] { usleep(200_000) }; sink.add($0) }
+        func data(_ seq: UInt32) -> [UInt8] {
+            ARQSegment(conv: 7, cmd: .data, wnd: 64, seq: seq, una: 0, data: [UInt8(seq)]).encoded()
+        }
+        let first = data(0), second = data(1), done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread { c.input(first, now: 1); done.signal() }
+        usleep(50_000)
+        c.input(second, now: 2)
+        done.wait()
+        #expect(sink.got == [0, 1])
+    }
+
     @Test("half-close propagates a FIN and both ends close")
     func closePropagation() {
         var now: Int64 = 0
