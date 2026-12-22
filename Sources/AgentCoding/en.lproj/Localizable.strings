@@ -4667,6 +4667,9 @@
 "Waiting" = "Waiting";
 "Updating…" = "Updating…";
 "Restarts when idle: %d" = "Restarts when idle: %d";
+"Restart yourself: %d" = "Restart yourself: %d";
+"These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them.";
+"Update Bromure Sidecar on this machine first." = "Update Bromure Sidecar on this machine first.";
 "Restarted: %d" = "Restarted: %d";
 "Open in another copy of Bromure." = "Open in another copy of Bromure.";
 "The workspace stopped answering." = "The workspace stopped answering.";

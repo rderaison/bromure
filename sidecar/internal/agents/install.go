@@ -1,6 +1,7 @@
 package agents
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,9 @@ import (
 )
 
 var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
+
+// ErrBusy: one install at a time.
+var ErrBusy = errors.New("an install is already under way")
 
 // Install runs the chosen agents' installers one after another, in the
 // background. Each is the maker's own command; nothing is fetched by us.
@@ -37,7 +41,7 @@ func Install(ids []string) error {
 	mu.Lock()
 	if busy {
 		mu.Unlock()
-		return fmt.Errorf("an install is already under way")
+		return ErrBusy
 	}
 	busy = true
 	for _, s := range specs {
@@ -60,24 +64,31 @@ func Install(ids []string) error {
 			// Installers add their folder to the user PATH: sessions started
 			// from now on get it.
 			hostexec.RefreshPath()
-			p := detect(s.ID)
-			if p.State != "installed" {
-				tail := lastLine(Log(s.ID))
-				msg := "The installer failed."
-				if ok {
-					msg = "Installed, but `" + s.ID + "` isn't found on your PATH yet."
-				} else if tail != "" {
-					msg = tail
-				}
-				p = Phase{State: "failed", Line: msg}
-			}
-			setPhase(s.ID, p)
+			setPhase(s.ID, afterInstall(s.ID, detect(s.ID), ok, lastLine(Log(s.ID))))
 		}
 		mu.Lock()
 		busy = false
 		mu.Unlock()
 	}()
 	return nil
+}
+
+// afterInstall is an agent's phase once its installer ended: what's there
+// now, and why the installer failed (said also when an older copy is left).
+func afterInstall(id string, p Phase, ok bool, tail string) Phase {
+	why := "The installer failed."
+	if tail != "" {
+		why = tail
+	}
+	switch {
+	case p.State == "installed" && !ok:
+		p.Error = why
+	case p.State != "installed" && ok:
+		return Phase{State: "failed", Line: "Installed, but `" + id + "` isn't found on your PATH yet."}
+	case p.State != "installed":
+		return Phase{State: "failed", Line: why}
+	}
+	return p
 }
 
 func setPhase(id string, p Phase) {

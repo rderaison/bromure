@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"github.com/rderaison/bromure/sidecar/internal/updater"
 	"os"
 	"strings"
@@ -227,6 +228,23 @@ func (s *sidecarAPI) Handle(verb string, b map[string]any) (int, map[string]any)
 			control.SetMachineName(n)
 		}
 		return 200, map[string]any{"name": control.MachineName()}
+	case "agents":
+		return 200, agents.Listing(control.MachineName(), func(t string) (string, []string) {
+			return sessions.Approvals(t), sessions.ApprovalLevels(t)
+		})
+	case "agents/scan":
+		go agents.Scan()
+		return 200, map[string]any{"ok": true}
+	case "agents/approvals":
+		tool, _ := b["tool"].(string)
+		level, _ := b["level"].(string)
+		if _, ok := agents.Get(tool); !ok {
+			return 400, errBody("tool and level (ask, auto, full) required")
+		}
+		if err := sessions.SetApprovals(tool, level); err != nil {
+			return 400, errBody(err.Error())
+		}
+		return 200, map[string]any{"ok": true}
 	case "agents/install":
 		ids := []string{}
 		for _, x := range anyList(b["ids"]) {
@@ -237,7 +255,9 @@ func (s *sidecarAPI) Handle(verb string, b map[string]any) (int, map[string]any)
 		if id, ok := b["id"].(string); ok {
 			ids = append(ids, id)
 		}
-		if err := agents.Install(ids); err != nil {
+		if err := agents.Install(ids); errors.Is(err, agents.ErrBusy) {
+			return 409, errBody(err.Error())
+		} else if err != nil {
 			return 400, errBody(err.Error())
 		}
 		return 200, map[string]any{"ok": true}

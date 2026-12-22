@@ -34,13 +34,16 @@ type tui struct {
 	opened   []panes.NewWindowRequest
 	inside   bool // a paste is waiting for its Enter
 	overlap  bool
+	status   string // what the hooks last said
+	killed   int
 }
 
 const claudeArgs = "/home/u/.local/share/claude/versions/2.0.0/claude"
 
 func (p *tui) window() panes.Window {
-	return panes.Window{Index: 1, ID: "@1", Alive: true, Options: map[string]string{OptSession: p.session}}
+	return panes.Window{Index: 1, ID: "@1", Alive: true, Options: map[string]string{OptSession: p.session, OptStatus: p.status}}
 }
+func (p *tui) KillWindow(int) error { p.with(func() { p.killed++ }); return nil }
 func (p *tui) List(bool) ([]panes.Window, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -507,5 +510,42 @@ func TestNumberedMessageIsNotAMenu(t *testing.T) {
 	}
 	if out, _ := e.TypeRoute(at(1), "1. Fix the login\n2. Add a test"); out != markOK {
 		t.Fatalf("/type says %q", out)
+	}
+}
+
+// {ifIdle} never cuts off an agent at work, nor one whose conversation
+// nobody knows: a restart would send its first message again.
+func TestRestartIfIdle(t *testing.T) {
+	e, p, id := rig(t)
+	restart := func() int {
+		_, err := e.Command(id, "restart", map[string]any{"ifIdle": true})
+		var se *Error
+		if errors.As(err, &se) {
+			return se.Status
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return 200
+	}
+	p.with(func() { p.status = "done" })
+	if s := restart(); s != 409 {
+		t.Fatalf("no conversation: %d", s)
+	}
+	e.update(id, func(s *Session) { s.AgentTranscriptID = ptr("abc") })
+	for _, st := range []string{"", "working", "needsInput"} {
+		p.with(func() { p.status = st })
+		if s := restart(); s != 409 {
+			t.Fatalf("%q: %d", st, s)
+		}
+	}
+	if p.killed != 0 {
+		t.Fatal("cut off")
+	}
+	// At rest: past the check (whether claude can start here isn't asked).
+	p.with(func() { p.status = "done" })
+	_, _ = e.Command(id, "restart", map[string]any{"ifIdle": true})
+	if p.killed != 1 {
+		t.Fatal("an idle agent wasn't restarted")
 	}
 }

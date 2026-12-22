@@ -227,3 +227,97 @@ struct AgentUpdateTests {
         #expect(client.apply(try #require(JSONSerialization.jsonObject(with: r.1) as? [String: Any])) && client.rows == snapshot.rows)
     }
 }
+
+/// A Sidecar as its /agents routes answer: installs move on at each look.
+@MainActor private final class FakeSidecar {
+    var agents: [[String: Any]]
+    var busyFor = 0
+    var silent = false
+    var fails: Set<String> = []
+    private(set) var installed: [String] = []
+    private var installing: String?
+
+    init(_ agents: [[String: Any]]) { self.agents = agents }
+
+    func call(_ method: String, _ path: String, _ body: [String: Any]?) -> (status: Int, json: [String: Any])? {
+        if silent { return nil }
+        if path == "/agents" {
+            if let id = installing, let i = agents.firstIndex(where: { $0["id"] as? String == id }) {
+                agents[i]["phase"] = "installed"
+                if fails.contains(id) { agents[i]["error"] = "no network" } else { agents[i]["version"] = "2.0" }
+                installing = nil
+                var now = agents; now[i]["phase"] = "installing"
+                return (200, ["agents": now, "busy": true, "scanning": false])
+            }
+            return (200, ["agents": agents, "busy": false, "scanning": false])
+        }
+        if busyFor > 0 { busyFor -= 1; return (409, ["error": "busy"]) }
+        guard path == "/agents/install", let id = (body?["ids"] as? [String])?.first else { return (404, [:]) }
+        installed.append(id); installing = id
+        return (200, ["ok": true])
+    }
+}
+
+@Suite("Updating a native machine's agents") @MainActor
+struct MachineAgentUpdateTests {
+    private func run(_ s: FakeSidecar, cancelled: @escaping () -> Bool = { false })
+        async -> (result: Result<Set<Profile.Tool>, MachineAgentUpdate.Failure>, shown: [Profile.Tool: AgentUpdateModel.AgentRow.Phase]) {
+        var shown: [Profile.Tool: AgentUpdateModel.AgentRow.Phase] = [:]
+        let r = await MachineAgentUpdate.run(call: { s.call($0, $1, $2) }, begin: { _ in }, show: { shown[$0] = $1 },
+                                             cancelled: cancelled, every: 0.001, patience: 3)
+        return (r, shown)
+    }
+
+    @Test("Only what's installed is updated, after an install already running there")
+    func installs() async {
+        let s = FakeSidecar([["id": "claude", "phase": "installed", "version": "1.0"], ["id": "codex", "phase": "missing"],
+                             ["id": "somethingnew", "phase": "installed", "version": "1"]])
+        s.busyFor = 2
+        let r = await run(s)
+        #expect(r.result == .success([.claude]))
+        #expect(s.installed == ["claude"])
+        #expect(r.shown[.claude] == .done(before: "1.0", after: "2.0"))
+    }
+
+    @Test("A failed installer is a failure though the old copy is still there, and restarts nothing")
+    func failure() async {
+        let s = FakeSidecar([["id": "claude", "phase": "installed", "version": "1.0"], ["id": "codex", "phase": "installed", "version": "1.0"]])
+        s.fails = ["claude"]
+        let r = await run(s)
+        #expect(r.result == .success([.codex]))
+        #expect(r.shown[.claude] == .failed("no network"))
+    }
+
+    @Test("A machine that's silent, or whose Sidecar is too old, says so")
+    func unreachable() async {
+        let s = FakeSidecar([]); s.silent = true
+        guard case .failure = await run(s).result else { Issue.record("a silent machine passed"); return }
+        let old = await MachineAgentUpdate.run(call: { _, _, _ in (404, ["error": "Not available"]) }, begin: { _ in }, show: { _, _ in },
+                                               cancelled: { false }, every: 0.001, patience: 3)
+        #expect(old == .failure(.init(message: NSLocalizedString("Update Bromure Sidecar on this machine first.", comment: ""))))
+    }
+
+    @Test("Stop installs nothing more")
+    func stop() async {
+        let s = FakeSidecar([["id": "claude", "phase": "installed", "version": "1.0"]])
+        #expect(await run(s, cancelled: { true }).result == .success([]))
+        #expect(s.installed.isEmpty)
+    }
+
+    /// Restarting one without its conversation sends its first message again.
+    @Test("Only an agent whose hooks report is restarted")
+    func canRestart() {
+        var s = AgentSession(profileID: UUID(), tool: .codex, title: "t", cwd: "/")
+        #expect(!MachineAgentUpdate.canRestart(s))
+        s.agentTranscriptID = "abc"; s.replies = 0
+        #expect(!MachineAgentUpdate.canRestart(s))
+        s.replies = 1
+        #expect(MachineAgentUpdate.canRestart(s))
+    }
+
+    @Test("A row's agents to restart by hand cross the wire")
+    func manual() {
+        let row = AgentUpdateModel.Row(id: UUID(), name: "pc", accentHex: "#fff", phase: .finished, manual: 2)
+        #expect(AgentUpdateModel.Row(wire: row.wire)?.manual == 2)
+    }
+}

@@ -126,120 +126,6 @@ enum AgentUpdate {
     }
 }
 
-/// One update of every workspace: what the window shows.
-@MainActor @Observable
-final class AgentUpdateModel {
-    struct AgentRow: Identifiable, Equatable {
-        enum Phase: Equatable {
-            case waiting, updating
-            case done(before: String?, after: String)
-            case failed(String)
-        }
-        let tool: Profile.Tool
-        var phase = Phase.waiting
-        var id: String { tool.rawValue }
-    }
-    struct Row: Identifiable, Equatable {
-        enum Phase: Equatable { case queued, starting, updating, restarting, finished, failed(String), skipped }
-        let id: UUID
-        let name: String
-        let accentHex: String
-        var phase = Phase.queued
-        var agents: [AgentRow] = []
-        var restarted = 0
-        /// Agents to restart once they're idle.
-        var pending = 0
-        var failed: Bool {
-            if case .failed = phase { return true }
-            return agents.contains { if case .failed = $0.phase { return true } else { return false } }
-        }
-    }
-    var rows: [Row] = []
-    var running = false
-    var cancelled = false
-    /// Why what's shown may be out of date, or never began (a server's update).
-    var note: String?
-
-    func edit(_ id: UUID, _ change: (inout Row) -> Void) {
-        guard let i = rows.firstIndex(where: { $0.id == id }) else { return }
-        change(&rows[i])
-    }
-
-    // MARK: Over the wire (POST /agent-update): a client's window shows its server's update.
-
-    var snapshot: [String: Any] {
-        ["running": running, "cancelled": cancelled, "rows": rows.map(\.wire)]
-    }
-
-    /// Show a server's answer; false when it isn't one.
-    func apply(_ o: [String: Any]) -> Bool {
-        guard let running = o["running"] as? Bool, let rows = o["rows"] as? [[String: Any]] else { return false }
-        self.running = running
-        cancelled = o["cancelled"] as? Bool ?? false
-        self.rows = rows.compactMap(Row.init(wire:))
-        return true
-    }
-}
-
-extension AgentUpdateModel.AgentRow {
-    var wire: [String: Any] {
-        var o: [String: Any] = ["tool": tool.rawValue]
-        switch phase {
-        case .waiting: o["phase"] = "waiting"
-        case .updating: o["phase"] = "updating"
-        case .done(let before, let after): o["phase"] = "done"; o["before"] = before; o["after"] = after
-        case .failed(let why): o["phase"] = "failed"; o["why"] = why
-        }
-        return o
-    }
-
-    /// nil for an agent this build doesn't know.
-    init?(wire o: [String: Any]) {
-        guard let tool = (o["tool"] as? String).flatMap(Profile.Tool.init(rawValue:)) else { return nil }
-        self.init(tool: tool)
-        switch o["phase"] as? String {
-        case "updating": phase = .updating
-        case "done": phase = .done(before: o["before"] as? String, after: o["after"] as? String ?? "")
-        case "failed": phase = .failed(o["why"] as? String ?? "")
-        default: phase = .waiting
-        }
-    }
-}
-
-extension AgentUpdateModel.Row {
-    var wire: [String: Any] {
-        var o: [String: Any] = ["id": id.uuidString, "name": name, "color": accentHex, "agents": agents.map(\.wire),
-                                "restarted": restarted, "pending": pending]
-        switch phase {
-        case .queued: o["phase"] = "queued"
-        case .starting: o["phase"] = "starting"
-        case .updating: o["phase"] = "updating"
-        case .restarting: o["phase"] = "restarting"
-        case .finished: o["phase"] = "finished"
-        case .skipped: o["phase"] = "skipped"
-        case .failed(let why): o["phase"] = "failed"; o["why"] = why
-        }
-        return o
-    }
-
-    init?(wire o: [String: Any]) {
-        guard let id = (o["id"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
-        self.init(id: id, name: o["name"] as? String ?? "", accentHex: o["color"] as? String ?? "")
-        agents = (o["agents"] as? [[String: Any]] ?? []).compactMap(AgentUpdateModel.AgentRow.init(wire:))
-        restarted = o["restarted"] as? Int ?? 0
-        pending = o["pending"] as? Int ?? 0
-        switch o["phase"] as? String {
-        case "starting": phase = .starting
-        case "updating": phase = .updating
-        case "restarting": phase = .restarting
-        case "finished": phase = .finished
-        case "skipped": phase = .skipped
-        case "failed": phase = .failed(o["why"] as? String ?? "")
-        default: phase = .queued
-        }
-    }
-}
-
 /// The machine whose workspaces are updated: this app, or a Linux server.
 @MainActor
 protocol AgentUpdateHost: AgentSessionHost {
@@ -254,6 +140,8 @@ protocol AgentUpdateHost: AgentSessionHost {
     func agentUpdateReadyTools(_ p: Profile) -> [Profile.Tool]
     func workspaceOpenElsewhere(_ id: Profile.ID) -> Bool
     func hasSuspendedState(_ profile: Profile) -> Bool
+    /// The native machines attached here (Bromure Sidecar), connected or not.
+    func agentUpdateMachines() -> [AttachedMachine]
     /// Put a workspace started for the update back as it was.
     func agentUpdateStop(_ id: Profile.ID, suspend: Bool) async
 }
@@ -264,12 +152,17 @@ final class AgentUpdater {
     /// one by one: each takes its full memory while it's up.
     static let parallel = 3
     private static let pendingKey = "agentUpdate.pendingRestarts"
+    private static let pendingMachinesKey = "agentUpdate.pendingMachineRestarts"
 
     let model = AgentUpdateModel()
     private unowned let app: any AgentUpdateHost
     private var watcher: Task<Void, Never>?
     /// Sessions being stopped and started again right now.
     private var restarting: Set<UUID> = []
+    /// Machine sessions not in their machine's list at the last look.
+    private var missing: Set<UUID> = []
+    /// Restarts a machine didn't answer: when each had last been resumed.
+    private var unanswered: [UUID: Date?] = [:]
     /// Sessions whose terminal holds a message the user hasn't sent.
     private var drafting: Set<UUID> = []
     /// Workspaces being updated: Memory saver leaves them up.
@@ -277,7 +170,7 @@ final class AgentUpdater {
 
     init(app: any AgentUpdateHost) {
         self.app = app
-        if !pending.isEmpty { watchPending() }   // from before the app quit
+        if !pending.isEmpty || !pendingMachines.isEmpty { watchPending() }   // from before the app quit
     }
 
     private var pending: Set<UUID> {
@@ -285,24 +178,44 @@ final class AgentUpdater {
         set { UserDefaults.standard.set(newValue.isEmpty ? nil : newValue.map(\.uuidString).sorted(), forKey: Self.pendingKey) }
     }
 
-    /// Update every workspace, or only `ids` (a retry).
+    /// The same for sessions on native machines: session -> machine.
+    private var pendingMachines: [UUID: UUID] {
+        get {
+            Dictionary(uniqueKeysWithValues: (UserDefaults.standard.dictionary(forKey: Self.pendingMachinesKey) as? [String: String] ?? [:])
+                .compactMap { k, v in UUID(uuidString: k).flatMap { key in UUID(uuidString: v).map { (key, $0) } } })
+        }
+        set {
+            UserDefaults.standard.set(newValue.isEmpty ? nil : Dictionary(uniqueKeysWithValues: newValue.map { ($0.uuidString, $1.uuidString) }),
+                                      forKey: Self.pendingMachinesKey)
+        }
+    }
+
+    /// Update every workspace and attached machine, or only `ids` (a retry).
     func start(_ ids: [UUID]? = nil) {
         guard !model.running else { return }
         let targets = app.agentUpdateTargets().filter { ids?.contains($0.id) ?? true }
+        let attached = app.agentUpdateMachines()
+        let machines = attached.filter { ids?.contains($0.id) ?? true }
+        // What a machine that has left was owed goes with it.
+        pendingMachines = pendingMachines.filter { p in attached.contains { $0.id == p.value } }
         let isUp = { (p: Profile) in self.app.agentUpdateIsUp(p.id) }
         let ordered = targets.filter(isUp) + targets.filter { !isUp($0) }
         let fresh = ordered.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.color.hexInUI) }
+            + machines.map { AgentUpdateModel.Row(id: $0.id, name: $0.name, accentHex: $0.accentHex) }
         if ids == nil { model.rows = fresh } else { for r in fresh { model.edit(r.id) { $0 = r } } }
         model.running = true
         model.cancelled = false
         let up = targets.filter(isUp).map(\.id), off = targets.filter { !isUp($0) }.map(\.id)
         Task {
+            // Each on hardware of its own: all at once, beside the VMs.
+            let native = Task { await withTaskGroup(of: Void.self) { g in for m in machines { g.addTask { await self.updateMachine(m) } } } }
             await withTaskGroup(of: Void.self) { group in
                 var next = up.makeIterator()
                 for _ in 0..<Self.parallel { if let id = next.next() { group.addTask { await self.update(id) } } }
                 while await group.next() != nil { if let id = next.next() { group.addTask { await self.update(id) } } }
             }
             for id in off { await update(id) }
+            await native.value
             model.running = false
         }
     }
@@ -402,6 +315,36 @@ final class AgentUpdater {
         model.edit(id) { $0.phase = .finished }
     }
 
+    /// A native machine: its makers' installers, run by its Sidecar.
+    private func updateMachine(_ m: AttachedMachine) async {
+        let id = m.id
+        guard !model.cancelled else { model.edit(id) { $0.phase = .skipped }; return }
+        guard m.connected else {
+            model.edit(id) { $0.phase = .failed(NSLocalizedString("Not connected", comment: "")) }
+            return
+        }
+        model.edit(id) { $0.phase = .updating }
+        let result = await MachineAgentUpdate.run(
+            call: { [weak m] method, path, body in await m?.control(method, path, body, timeout: 30) },
+            begin: { tools in self.model.edit(id) { $0.agents = tools.map { .init(tool: $0) } } },
+            show: { tool, phase in
+                self.set(id, tool, phase)
+                BACDebug.log("agent-update", "\(m.name): \(tool.rawValue) \(phase)")
+            },
+            cancelled: { self.model.cancelled })
+        switch result {
+        case .failure(let e): model.edit(id) { $0.phase = .failed(e.message) }
+        case .success(let updated):
+            let live = m.sessionStore.sessions.filter {
+                updated.contains($0.tool) && AgentUpdate.readiness($0, workspaceUp: true, status: .done) != .gone
+            }
+            let known = live.filter(MachineAgentUpdate.canRestart)
+            for s in known { pendingMachines[s.id] = id }
+            model.edit(id) { $0.phase = .finished; $0.pending = known.count; $0.manual = live.count - known.count; $0.restarted = 0 }
+            watchPending()
+        }
+    }
+
     /// Wait (a minute at most) for the restarted agents to be up again, so a
     /// suspended workspace is saved with them running.
     private func settle(_ ids: Set<UUID>) async {
@@ -431,6 +374,11 @@ final class AgentUpdater {
     }
 
     func readiness(_ id: UUID) -> AgentUpdate.Readiness {
+        if let machine = pendingMachines[id] {
+            guard let m = app.agentUpdateMachines().first(where: { $0.id == machine }), m.connected else { return .unreachable }
+            let s = m.sessionStore.session(id)
+            return AgentUpdate.readiness(s, workspaceUp: true, status: s?.windowIndex.flatMap { m.hostTabStatus(window: $0) })
+        }
         let s = app.agentSessionStore.session(id)
         var status: AgentStatus?
         if let s, let w = s.windowIndex, let tabs = app.tabsModel(for: s.profileID), tabs.rosterLive {
@@ -446,10 +394,16 @@ final class AgentUpdater {
     private func watchPending() {
         guard watcher == nil else { return }
         watcher = Task { [weak self] in
-            while let self, !self.pending.isEmpty {
-                for id in self.pending where !self.restarting.contains(id) {
-                    switch self.readiness(id) {
+            while let self, !self.pending.isEmpty || !self.pendingMachines.isEmpty {
+                for id in self.pending.union(self.pendingMachines.keys) where !self.restarting.contains(id) {
+                    let now = self.readiness(id)
+                    let onMachine = self.pendingMachines[id] != nil
+                    if now != .gone { self.missing.remove(id) }
+                    switch now {
+                    // A machine just back lists its sessions a moment later.
+                    case .gone where onMachine && self.missing.insert(id).inserted: break
                     case .gone: self.finish(id, restarted: false)
+                    case .ready where onMachine: self.restartOnMachine(id)
                     case .ready: self.restart(id)
                     case .working, .asking, .unreachable: break
                     }
@@ -475,9 +429,118 @@ final class AgentUpdater {
         }
     }
 
+    /// The Sidecar closes the agent and starts it again on its conversation;
+    /// it looks once more that the agent is idle.
+    private func restartOnMachine(_ id: UUID) {
+        guard let machine = pendingMachines[id], let m = app.agentUpdateMachines().first(where: { $0.id == machine }),
+              let s = m.sessionStore.session(id) else { return }
+        if let before = unanswered[id], before != s.resumedAt { finish(id, restarted: true); return }
+        restarting.insert(id)
+        Task {
+            defer { restarting.remove(id) }
+            if let target = AgentSessionEngine.paneTarget(s, onMachine: true),
+               await CodingTaskEngine.userDraft(in: target, besides: "", exec: { try? await m.hostExec($0, timeout: 20) }) { return }
+            guard readiness(id) == .ready else { return }
+            let r = await m.control("POST", "/agent-sessions/\(id.uuidString)/restart", ["ifIdle": true], timeout: 60)
+            switch r?.status {
+            case nil: unanswered[id] = .some(s.resumedAt)
+            case 200: finish(id, restarted: true)
+            case 409: break   // at work after all
+            default:
+                BACDebug.log("agent-update", "\(m.name): “\(s.title)” didn't restart: \(r?.json["error"] ?? "")")
+                finish(id, restarted: false)
+                model.edit(machine) { $0.manual += 1 }
+            }
+        }
+    }
+
     private func finish(_ id: UUID, restarted: Bool) {
         pending.remove(id)
-        guard let pid = app.agentSessionStore.session(id)?.profileID else { return }
+        let machine = pendingMachines.removeValue(forKey: id)
+        missing.remove(id); unanswered[id] = nil
+        guard let pid = machine ?? app.agentSessionStore.session(id)?.profileID else { return }
         model.edit(pid) { $0.pending = max(0, $0.pending - 1); if restarted { $0.restarted += 1 } }
+    }
+}
+
+/// The agents of a native machine, updated through its Sidecar's own API
+/// (GET /agents, POST /agents/install). It takes no decision about sessions.
+@MainActor
+enum MachineAgentUpdate {
+    typealias Call = @MainActor (_ method: String, _ path: String, _ body: [String: Any]?) async -> (status: Int, json: [String: Any])?
+    struct Failure: Error, Equatable { let message: String }
+
+    /// Whether the machine knows when this session is idle, and which
+    /// conversation to bring back. Both come from the agent's hooks, which
+    /// not every agent has there: without them one hard at work reads as
+    /// idle, and a restart would send its first message again.
+    static func canRestart(_ s: AgentSession) -> Bool {
+        s.agentTranscriptID?.isEmpty == false && s.replies != 0
+    }
+
+    private struct Agent { let tool: Profile.Tool; let phase: String; let version: String?; let error: String? }
+
+    /// Install the newest version of every agent the machine has, one after
+    /// another. Answers the ones that made it.
+    static func run(call: Call, begin: ([Profile.Tool]) -> Void, show: (Profile.Tool, AgentUpdateModel.AgentRow.Phase) -> Void,
+                    cancelled: () -> Bool, every: Double = 1, patience: Int = 90) async -> Result<Set<Profile.Tool>, Failure> {
+        let silent = Failure(message: NSLocalizedString("The workspace stopped answering.", comment: "agent update"))
+        func pause() async { try? await Task.sleep(nanoseconds: UInt64(every * 1_000_000_000)) }
+        /// The list once `done` says so; nil after `patience` silent tries.
+        func list(until done: ([Agent], _ busy: Bool, _ scanning: Bool) -> Bool, tries: Int) async -> Result<[Agent], Failure> {
+            var misses = 0
+            for _ in 0..<tries {
+                if let r = await call("GET", "/agents", nil) {
+                    guard r.status == 200, let raw = r.json["agents"] as? [[String: Any]] else {
+                        return .failure(Failure(message: NSLocalizedString("Update Bromure Sidecar on this machine first.", comment: "agent update")))
+                    }
+                    misses = 0
+                    let agents = raw.compactMap { d -> Agent? in
+                        guard let tool = (d["id"] as? String).flatMap(Profile.Tool.init(rawValue:)) else { return nil }
+                        return Agent(tool: tool, phase: d["phase"] as? String ?? "", version: d["version"] as? String, error: d["error"] as? String)
+                    }
+                    if done(agents, r.json["busy"] as? Bool ?? false, r.json["scanning"] as? Bool ?? false) { return .success(agents) }
+                } else {
+                    misses += 1
+                    if misses >= patience { return .failure(silent) }
+                }
+                await pause()
+            }
+            return .failure(silent)
+        }
+
+        let found: [Agent]
+        // Someone may be installing there already: that one first.
+        switch await list(until: { a, busy, scanning in !busy && !scanning && !a.contains { $0.phase == "unknown" } }, tries: 1200) {
+        case .failure(let e): return .failure(e)
+        case .success(let a): found = a.filter { $0.phase == "installed" }
+        }
+        begin(found.map(\.tool))
+        var updated: Set<Profile.Tool> = []
+        for agent in found where !cancelled() {
+            let tool = agent.tool
+            show(tool, .updating)
+            var started = false
+            for _ in 0..<1200 where !started {
+                guard let r = await call("POST", "/agents/install", ["ids": [tool.rawValue]]) else { break }
+                if r.status == 409 { await pause(); continue }   // another install runs
+                started = r.status == 200
+                break
+            }
+            guard started else { show(tool, .failed(silent.message)); continue }
+            // An installer has 15 minutes there.
+            switch await list(until: { a, _, _ in !a.contains { $0.tool == tool && ["queued", "installing"].contains($0.phase) } }, tries: 1200) {
+            case .failure(let e): show(tool, .failed(e.message))
+            case .success(let a):
+                let now = a.first { $0.tool == tool }
+                if let now, now.phase == "installed", now.error == nil, let v = now.version {
+                    show(tool, .done(before: agent.version, after: v))
+                    updated.insert(tool)
+                } else {
+                    show(tool, .failed(now?.error ?? silent.message))
+                }
+            }
+        }
+        return .success(updated)
     }
 }

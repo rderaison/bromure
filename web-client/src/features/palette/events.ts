@@ -20,6 +20,7 @@
 //   new-branch         New Branch… for a session; { sessionID }
 //   review-branch      Review Changes for a session; { sessionID }
 //   merge-branch       Merge into parent; { sessionID }
+//   update-agents      the server's agent update (starts it)
 //   toggle-files       Files pane
 
 import { useEffect, useRef } from 'react';

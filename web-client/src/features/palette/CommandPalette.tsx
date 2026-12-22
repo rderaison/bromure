@@ -110,6 +110,7 @@ export function buildPaletteItems(st: RemoteState, selection: StageSelection, se
   const menu: [string, string, string, string, () => void, string?][] = [
     ['m.connect', 'Connect to Remote Bromure…', 'network', 'server remote mirror ssh', () => openSurface('connect'), '⇧' + sc('K')],
     ['m.machines', 'Machines', 'desktopcomputer', 'workspaces vms overview', () => openSurface('machines')],
+    ['m.update-agents', 'Update Agents in All Workspaces', 'arrow.triangle.2.circlepath', 'upgrade install latest restart claude codex sidecar', () => openSurface('update-agents')],
     ['m.trace', 'Trace Inspector…', 'waveform.path.ecg', 'trace requests http log', () => openSurface('trace'), '⇧' + sc('I')],
     ['m.sidebar', 'Toggle Sidebar', 'sidebar.left', 'hide show sidebar', extra.toggleSidebar, '⌃' + sc('S')],
     ['m.files', 'Toggle Files Pane', 'folder', 'files browser pane', () => openSurface('toggle-files'), '⌃' + sc('E')],

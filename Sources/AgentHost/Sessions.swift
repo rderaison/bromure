@@ -403,9 +403,15 @@ final class SessionEngine: @unchecked Sendable {
         case "restart":
             // After a sign-in: the agent again, on the new credential — its
             // own conversation when it had one, else its opening message.
+            // {ifIdle}: only an agent whose hooks say it's at rest, on the
+            // conversation they name (an agent update).
             launchLock.lock(); defer { launchLock.unlock() }
-            if let live { Tmux.killWindow(live) }
             let transcript = s.agentTranscriptID.flatMap { $0.isEmpty ? nil : $0 }
+            if body["ifIdle"] as? Bool == true {
+                let w = Tmux.listWindows()?.first { $0.index == live && $0.sessionID == s.id.uuidString }
+                guard transcript != nil, w?.status == "done" else { return .failure(.busy("The agent isn't idle.")) }
+            }
+            if let live { Tmux.killWindow(live) }
             if case .failure(let e) = openTab(s, message: transcript == nil ? s.openingMessage : nil, resume: transcript) {
                 return .failure(e)
             }

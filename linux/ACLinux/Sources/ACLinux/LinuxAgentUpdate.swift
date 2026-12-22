@@ -30,6 +30,12 @@ extension LinuxSessionHost: AgentUpdateHost {
         return profiles.filter { workspaces.contains($0.id) && !isEphemeral($0) && !attached.contains($0.id) }
     }
 
+    /// The native machines attached to this server.
+    // @port-skip linux-only: LinuxMachines holds them
+    func agentUpdateMachines() -> [AttachedMachine] {
+        (LinuxMachines.shared?.attached.values.map { $0 } ?? []).sorted { $0.name < $1.name }
+    }
+
     // @port ACAppDelegate.agentUpdateIsUp(_: Profile.ID) h=bc81b85ede7cac65 @3afbbc982
     func agentUpdateIsUp(_ id: Profile.ID) -> Bool { LinuxSessionHost.running.withLockedValue { $0.contains(id) } }
 

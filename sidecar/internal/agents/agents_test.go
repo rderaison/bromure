@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestEveryAgentInstallsHere(t *testing.T) {
@@ -58,5 +59,47 @@ func TestInstallerOutputByLine(t *testing.T) {
 	w.Write([]byte("late\n"))
 	if strings.Join(got, "|") != "one|two|50%|100%|failed: no network" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// A failed installer that left the older copy used to read as a success.
+func TestFailedInstallIsSaid(t *testing.T) {
+	old := Phase{State: "installed", Version: "1.0.0"}
+	if p := afterInstall("claude", old, false, "no network"); p.State != "installed" || p.Error != "no network" {
+		t.Fatalf("%+v", p)
+	}
+	if p := afterInstall("claude", old, true, "bye"); p != old {
+		t.Fatalf("%+v", p)
+	}
+	if p := afterInstall("claude", Phase{State: "missing"}, false, ""); p.State != "failed" || p.Line != "The installer failed." {
+		t.Fatalf("%+v", p)
+	}
+	if p := afterInstall("claude", Phase{State: "missing"}, true, "x"); p.State != "failed" || p.Line == "x" {
+		t.Fatalf("%+v", p)
+	}
+}
+
+// What a server reads: the Mac Sidecar's keys, the failure beside the version.
+func TestListing(t *testing.T) {
+	mu.Lock()
+	oldPhases, oldLogs, oldScanned := phases, logs, scanned
+	phases = map[string]Phase{"claude": {State: "installed", Version: "2.1.0", Error: "no network"}, "codex": {State: "missing"}}
+	logs, scanned = map[string]string{"claude": strings.Repeat("é", 5000)}, true
+	mu.Unlock()
+	defer func() { mu.Lock(); phases, logs, scanned = oldPhases, oldLogs, oldScanned; mu.Unlock() }()
+	l := Listing("pc", func(string) (string, []string) { return "ask", []string{"ask"} })
+	list := l["agents"].([]map[string]any)
+	if l["busy"] != false || l["scanning"] != false || l["machine"] != "pc" || len(list) != len(Tools) {
+		t.Fatalf("%v", l)
+	}
+	c := list[0]
+	if c["id"] != "claude" || c["phase"] != "installed" || c["version"] != "2.1.0" || c["error"] != "no network" {
+		t.Fatalf("%v", c)
+	}
+	if s := c["log"].(string); len(s) > 8000 || !utf8.ValidString(s) {
+		t.Fatal("log")
+	}
+	if list[1]["phase"] != "missing" {
+		t.Fatalf("%v", list[1])
 	}
 }

@@ -4633,6 +4633,9 @@
 "Waiting" = "等待中";
 "Updating…" = "正在更新…";
 "Restarts when idle: %d" = "空闲后重启：%d";
+"Restart yourself: %d" = "需自行重启：%d";
+"These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "这些智能体在此机器上不会报告何时空闲，因此在您重启它们之前会继续使用旧版本。";
+"Update Bromure Sidecar on this machine first." = "请先更新此机器上的 Bromure Sidecar。";
 "Restarted: %d" = "已重启：%d";
 "Open in another copy of Bromure." = "已在另一个 Bromure 中打开。";
 "The workspace stopped answering." = "工作区已停止响应。";

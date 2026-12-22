@@ -19,6 +19,7 @@
     "Sources/AgentCoding/AgentToolLog.swift",
     "Sources/AgentCoding/AgentTranscripts.swift",
     "Sources/AgentCoding/AgentUpdate.swift",
+    "Sources/AgentCoding/AgentUpdateModel.swift",
     "Sources/AgentCoding/AgentWatchdog.swift",
     "Sources/AgentCoding/AutomationBoard.swift",
     "Sources/AgentCoding/AutomationHost.swift",

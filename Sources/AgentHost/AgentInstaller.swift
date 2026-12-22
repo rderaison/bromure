@@ -85,6 +85,8 @@ final class AgentInstaller: ObservableObject {
     @Published private(set) var busy = false
     /// Each agent's installer output, for "Show log".
     @Published private(set) var logs: [String: String] = [:]
+    /// Why an agent's last installer failed, though an older copy is there.
+    private(set) var installErrors: [String: String] = [:]
 
     /// Where installers put their binaries, beyond the login PATH (a fresh
     /// install isn't on it until the user's shell reloads its profile).
@@ -198,7 +200,7 @@ final class AgentInstaller: ObservableObject {
         let specs = ids.compactMap(AgentSpec.spec)
         guard !specs.isEmpty, !busy else { return }
         busy = true
-        for s in specs { phases[s.id] = .queued; logs[s.id] = "" }
+        for s in specs { phases[s.id] = .queued; logs[s.id] = ""; installErrors[s.id] = nil }
         Task.detached {
             for s in specs {
                 await MainActor.run { self.phases[s.id] = .installing(line: "Starting…") }
@@ -211,10 +213,11 @@ final class AgentInstaller: ObservableObject {
                 AgentHostLog.log("agents: \(s.id) installer \(ok ? "finished" : "failed")")
                 let found = Self.detect([s.id]).found[s.id]
                 await MainActor.run {
+                    let tail = (self.logs[s.id] ?? "").split(separator: "\n").last.map(String.init) ?? ""
                     if let (path, version) = found {
                         self.phases[s.id] = .installed(version: version, path: path)
+                        if !ok { self.installErrors[s.id] = tail.isEmpty ? "The installer failed." : tail }
                     } else {
-                        let tail = (self.logs[s.id] ?? "").split(separator: "\n").last.map(String.init) ?? ""
                         self.phases[s.id] = .failed(ok ? "Installed, but `\(s.id)` isn't found on your PATH yet." : tail.isEmpty ? "The installer failed." : tail)
                     }
                 }

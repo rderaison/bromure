@@ -209,6 +209,14 @@ func (e *Engine) Command(id, action string, body map[string]any) (map[string]any
 	case "restart":
 		e.launchMu.Lock()
 		defer e.launchMu.Unlock()
+		// {ifIdle}: only an agent whose hooks say it's at rest, on the
+		// conversation they name (an agent update).
+		if idle, _ := body["ifIdle"].(bool); idle {
+			w, why := e.sessionWindow(id)
+			if why != "" || w.Options[OptStatus] != "done" || str(s.AgentTranscriptID) == "" {
+				return nil, conflict("The agent isn't idle.")
+			}
+		}
 		e.closeTab(id)
 		var msg, resume *string
 		if t := str(s.AgentTranscriptID); t != "" {

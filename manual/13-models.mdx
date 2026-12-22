@@ -216,7 +216,15 @@ With a [remote](14-remote-access.mdx) server's window in front, the same command
 - **Which agents**: those the machine is set up for or has used. A version you installed that is newer stays, and a new version that doesn't start is replaced by the one before it.
 - npm releases, and Claude Code's, are taken once they are at least 12 hours old, or older when the [supply-chain](09-supply-chain.mdx) age gate asks for more.
 
-Machines on another Mac or a Bromure server aren't included: run it there. A new machine starts with the base image's agents, so rebuild the image, or update again, to bring it up to date.
+[Sidecar](14-remote-access.mdx) machines attached to the Mac or server you update are included, This Mac too:
+
+- Their agents are updated with their makers' own installers, so the 12-hour wait doesn't apply there.
+- Claude Code restarts once idle, with its conversation. Agents that don't tell the Sidecar when they're idle keep running on their old version: the window counts them under **Restart yourself**.
+- A machine that isn't connected is skipped; **Try Again** once it's back.
+
+The iPhone and iPad app (**⋯** by the machines) and the Windows and Linux client (**Workspaces** menu, or the palette) have the same command, for the server they're connected to.
+
+Workspaces on another Mac or Bromure server aren't included: connect to it and run it there. A new machine starts with the base image's agents, so rebuild the image, or update again, to bring it up to date.
 
 ## Where settings are stored
 

@@ -135,6 +135,7 @@ struct PadHostMirror: View {
                 }
                 .accessibilityLabel("Back to servers")
             }
+            ToolbarItem(placement: .primaryAction) { AgentUpdateMenu(host: host) }
             ToolbarItem(placement: .primaryAction) {
                 Button { workspaceEdit = .new } label: {
                     Image(systemName: "plus")

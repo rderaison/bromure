@@ -12,6 +12,7 @@
 //   new-cluster / new-registry       Infrastructure creation sheets
 //   rewind / rewind-home { profileID } Rewind home sheet
 //   kube-action  { kind, id, action } start / stop / restart / access / delete
+//   update-agents                    the server's agent update (starts it)
 //   toggle-files { open? }           the Files pane (⌃⌘E)
 //
 // `bare: true` on a sheet event renders it alone at the window's top-left
@@ -26,6 +27,7 @@ import { Sheet } from '../../ui/kit';
 import { actions } from './actions';
 import { NewKubeClusterSheet, NewRegistrySheet } from './KubeSheets';
 import { RewindSheet } from './RewindSheet';
+import { AgentUpdateSheet } from './AgentUpdateSheet';
 import { Confirm } from './parts';
 import { openBranchesWindow } from './Branches';
 import { openSessionReviewWindow } from './Review';
@@ -36,7 +38,7 @@ import './machines.css';
 
 type Modal =
   | { kind: 'new-cluster'; bare?: boolean } | { kind: 'new-registry'; bare?: boolean }
-  | { kind: 'rewind'; id: string; bare?: boolean }
+  | { kind: 'rewind'; id: string; bare?: boolean } | { kind: 'update-agents' }
   | { kind: 'kube-delete'; what: 'cluster' | 'registry'; id: string; name: string };
 
 const idOf = (d: any): string | undefined => d.profileID ?? d.workspaceID ?? d.id;
@@ -67,6 +69,7 @@ export function MachinesEventBridge() {
         break;
       case 'new-machine': openMachinesSurface('new-workspace'); break;
       case 'new-cluster': setModal({ kind: 'new-cluster', bare: !!d.bare }); break;
+      case 'update-agents': setModal({ kind: 'update-agents' }); break;
       case 'new-registry': setModal({ kind: 'new-registry', bare: !!d.bare }); break;
       case 'rewind': case 'rewind-home': {
         const id = idOf(d);
@@ -116,6 +119,8 @@ export function MachinesEventBridge() {
     const ws = workspaceFor(host.state, modal.id);
     modalNode = wrap(<RewindSheet host={host} workspaceID={modal.id} name={ws?.name ?? ''} onClose={close}
                                   isRunning={() => { const w = workspaceFor(host.state, modal.id); return isUp(runState(w, vmFor(host.state, modal.id))); }} />, modal.bare, 460);
+  } else if (modal?.kind === 'update-agents') {
+    modalNode = wrap(<AgentUpdateSheet host={host} onClose={close} />, false, 520);
   } else if (modal?.kind === 'kube-delete') {
     const m = modal;
     modalNode = <Confirm title={m.what === 'cluster' ? `Delete cluster “${m.name}”?` : `Delete registry “${m.name}”?`} confirm="Delete" destructive

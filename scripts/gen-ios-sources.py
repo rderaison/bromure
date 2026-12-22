@@ -69,6 +69,8 @@ SHARED = [
     "FatClientConnect.swift",
     "AgentSessions.swift",      # session model/store (sessions home)
     "AgentLabels.swift",        # which agent a tab label names (BromureIcons forwards)
+    "AgentUpdateModel.swift",   # a server's agent update, followed from here
+    "AgentUpdateView.swift",    # its rows (the Mac's window is #if'd)
     "EncodedRowMemo.swift",     # unchanged list rows, encoded once (KubeCluster keeps one)
     "StoreFile.swift",          # reading/setting aside the JSON stores (sessions, automations)
     "PlatformCompat.swift",     # threadAutoreleasepool, tcpSocket, cloneFile (Profile uses cloneFile)

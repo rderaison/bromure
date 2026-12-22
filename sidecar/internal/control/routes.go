@@ -364,6 +364,12 @@ func (a *API) Route(req *Request) Response {
 		e.Hook(r)
 		return JSON(200, map[string]any{"ok": true})
 
+	// The agents installed here, as the Mac Sidecar's own routes.
+	case a.Sidecar != nil && (req.Method == "GET" && p == "/agents" ||
+		req.Method == "POST" && (p == "/agents/scan" || p == "/agents/install" || p == "/agents/approvals")):
+		status, out := a.Sidecar.Handle(p[1:], b)
+		return JSON(status, out)
+
 	case strings.HasPrefix(p, "/sidecar/"):
 		if a.Sidecar == nil {
 			return Errorf(404, "Not available")

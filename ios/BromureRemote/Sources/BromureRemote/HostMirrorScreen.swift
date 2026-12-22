@@ -503,6 +503,7 @@ struct HostMirrorScreen: View {
                     Text("\(runningCount(vmRows)) running")
                         .font(.caption.weight(.medium)).foregroundStyle(.secondary)
                 }
+                AgentUpdateMenu(host: host)
                 Button { workspaceEdit = .new } label: {
                     Image(systemName: "plus").font(.body)
                 }

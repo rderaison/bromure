@@ -1,5 +1,3 @@
-#if os(macOS)
-import AppKit
 import SwiftUI
 
 /// Workspaces > Update Agents: each workspace's agents, reinstalled and restarted.
@@ -63,13 +61,16 @@ struct AgentUpdateView: View {
             .controlSize(.large)
             .padding(.horizontal, 24).padding(.vertical, 14)
         }
+        #if os(macOS)
         .frame(minWidth: 480, minHeight: 380)
+        #endif
         .background(Color.platformWindowBackground)
     }
 }
 
 private struct AgentUpdateRow: View {
     let row: AgentUpdateModel.Row
+    static let manualWhy = NSLocalizedString("These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them.", comment: "agent update")
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -78,9 +79,16 @@ private struct AgentUpdateRow: View {
                 Text(row.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Spacer(minLength: 8)
                 Text(status).font(.system(size: 11.5)).foregroundStyle(statusTint)
+                    .help(row.manual > 0 ? Self.manualWhy : "")
                     .multilineTextAlignment(.trailing)
                 if busy { ProgressView().controlSize(.mini) }
             }
+            #if !os(macOS)   // no pointer to show the tooltip
+            if row.manual > 0 {
+                Text(Self.manualWhy).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            #endif
             ForEach(row.agents) { a in
                 HStack(spacing: 8) {
                     AgentAvatar(tool: a.tool, size: 18)
@@ -127,6 +135,9 @@ private struct AgentUpdateRow: View {
             if row.pending > 0 {
                 return String(format: NSLocalizedString("Restarts when idle: %d", comment: "agent update; %d = agents"), row.pending)
             }
+            if row.manual > 0 {
+                return String(format: NSLocalizedString("Restart yourself: %d", comment: "agent update; %d = agents"), row.manual)
+            }
             return row.restarted > 0
                 ? String(format: NSLocalizedString("Restarted: %d", comment: "agent update; %d = agents"), row.restarted)
                 : NSLocalizedString("Updated", comment: "agent update")
@@ -134,7 +145,11 @@ private struct AgentUpdateRow: View {
     }
 }
 
+#if os(macOS)
 extension ACAppDelegate: AgentUpdateHost {
+    func agentUpdateMachines() -> [AttachedMachine] {
+        attachedMachines.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
     func agentUpdateTargets() -> [Profile] {
         profiles.filter { !store.isEphemeral($0) && attachedMachines[$0.id] == nil && runningSessions[$0.id]?.kubeClusterID == nil }
     }
@@ -142,92 +157,6 @@ extension ACAppDelegate: AgentUpdateHost {
     func agentUpdateReadyTools(_ p: Profile) -> [Profile.Tool] { readyToolSpecs(for: p).map(\.tool) }
     func agentUpdateStop(_ id: Profile.ID, suspend: Bool) async {
         _ = await stopSession(id, action: suspend ? .suspend : .shutdown)
-    }
-}
-
-/// A server's update, run there and followed from here.
-@MainActor
-final class RemoteAgentUpdate {
-    typealias Send = @Sendable ([String: Any]) async -> (status: Int, json: [String: Any])?
-
-    let model = AgentUpdateModel()
-    private let name: String
-    private let send: Send
-    private let every: UInt64
-    private var poll: Task<Void, Never>?
-    /// Commands sent: a status asked for before the last one says nothing of it.
-    private var generation = 0
-
-    init(name: String, every seconds: Double = 2, send: @escaping Send) {
-        self.name = name
-        self.every = UInt64(seconds * 1_000_000_000)
-        self.send = send
-    }
-
-    convenience init(host: RemoteHost) {
-        self.init(name: host.name) { body in
-            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
-            return await Task.detached { () -> (status: Int, json: [String: Any])? in
-                let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                return (try? RemoteTransport.client(for: host).request("POST", "/agent-update", body: body)).map { ($0.status, $0.json) }
-            }.value
-        }
-    }
-
-    deinit { poll?.cancel() }
-
-    func start(_ ids: [UUID]? = nil) {
-        var body: [String: Any] = ["action": "start"]
-        if let ids { body["workspaces"] = ids.map(\.uuidString) }
-        command(body)
-    }
-    func cancel() { command(["action": "stop"]) }
-    /// The window closed: the update carries on there, unwatched.
-    func stopWatching() { poll?.cancel(); poll = nil; generation += 1 }
-
-    private func command(_ body: [String: Any]) {
-        generation += 1
-        let mine = generation
-        Task {
-            let answer = await send(body)
-            guard mine == generation else { return }
-            show(answer)
-            watch()
-        }
-    }
-
-    private func show(_ answer: (status: Int, json: [String: Any])?) {
-        guard let answer else {
-            // Unanswered, a start may still have been taken: Try Again asks
-            // for the same one.
-            model.note = String(format: model.running
-                ? NSLocalizedString("%@ isn’t answering. Its update carries on.", comment: "agent update; %@ = a server's name")
-                : NSLocalizedString("%@ didn’t answer. Try again in a moment.", comment: ""), name)
-            return
-        }
-        if answer.status == 200, model.apply(answer.json) { model.note = nil; return }
-        model.running = false
-        model.note = answer.status == 404
-            ? String(format: NSLocalizedString("Update Bromure on %@ first: it can’t update agents from here yet.", comment: "agent update; %@ = a server's name"), name)
-            : answer.json["error"] as? String
-                ?? String(format: NSLocalizedString("%@ didn’t answer. Try again in a moment.", comment: ""), name)
-    }
-
-    private var unsettled: Bool { model.running || model.rows.contains { $0.pending > 0 } }
-
-    private func watch() {
-        guard poll == nil, unsettled else { return }
-        poll = Task { [weak self, every] in
-            while let self, self.unsettled {
-                let asked = self.generation, send = self.send
-                let answer = await send(["action": "status"])
-                if Task.isCancelled { return }
-                if asked == self.generation { self.show(answer) }
-                try? await Task.sleep(nanoseconds: every)
-                if Task.isCancelled { return }
-            }
-            self?.poll = nil
-        }
     }
 }
 
@@ -315,6 +244,8 @@ enum AgentUpdatePreview {
             .init(id: UUID(), name: "Research", accentHex: "#F59E0B", phase: .updating,
                   agents: [.init(tool: .claude, phase: .updating), .init(tool: .kimi)]),
             .init(id: UUID(), name: "Website", accentHex: "#EC4899"),
+            .init(id: UUID(), name: "studio-native", accentHex: "#5E8BDE", phase: .finished,
+                  agents: [.init(tool: .claude, phase: .done(before: "2.1.340", after: "2.1.353"))], restarted: 1, manual: 1),
         ]
         return AnyView(AgentUpdateView(model: m, machine: LocalMachineHost.displayName, retry: { _ in }, cancel: {}, close: {}))
     }

@@ -150,6 +150,7 @@ enum AgentsControl {
             case .missing: d["phase"] = "missing"
             case .installed(let version, let path):
                 d["phase"] = "installed"; d["version"] = version; d["path"] = path
+                d["error"] = installer.installErrors[spec.id]   // the last install failed; the older copy stays
             case .queued: d["phase"] = "queued"
             case .installing(let line):
                 d["phase"] = "installing"; d["line"] = line

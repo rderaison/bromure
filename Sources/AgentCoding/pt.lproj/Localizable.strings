@@ -4633,6 +4633,9 @@
 "Waiting" = "Aguardando";
 "Updating…" = "Atualizando…";
 "Restarts when idle: %d" = "Reiniciam quando inativos: %d";
+"Restart yourself: %d" = "Reinicie você mesmo: %d";
+"These agents don’t say when they’re idle on this machine, so they keep their old version until you restart them." = "Estes agentes não informam quando estão inativos nesta máquina, por isso mantêm a versão antiga até você reiniciá-los.";
+"Update Bromure Sidecar on this machine first." = "Atualize primeiro o Bromure Sidecar nesta máquina.";
 "Restarted: %d" = "Reiniciados: %d";
 "Open in another copy of Bromure." = "Aberto em outra cópia do Bromure.";
 "The workspace stopped answering." = "O espaço de trabalho parou de responder.";

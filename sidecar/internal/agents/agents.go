@@ -195,6 +195,8 @@ type Phase struct {
 	Version string `json:"version,omitempty"`
 	Path    string `json:"path,omitempty"`
 	Line    string `json:"line,omitempty"` // installing: the last output line; failed: why
+	// Error is why the last installer failed though an older copy is there.
+	Error string `json:"error,omitempty"`
 }
 
 var (
@@ -203,6 +205,7 @@ var (
 	logs    = map[string]string{}
 	busy    bool
 	scanned bool
+	scans   int // running now
 )
 
 var versionRe = regexp.MustCompile(`\d+\.\d+(\.\d+)?([-.+][0-9A-Za-z.]+)?`)
@@ -243,6 +246,10 @@ func detect(tool string) Phase {
 
 // Scan looks for every agent (in the background when async).
 func Scan() map[string]Phase {
+	mu.Lock()
+	scans++
+	mu.Unlock()
+	defer func() { mu.Lock(); scans--; mu.Unlock() }()
 	hostexec.RefreshPath()
 	out := map[string]Phase{}
 	var wg sync.WaitGroup
@@ -266,6 +273,9 @@ func Scan() map[string]Phase {
 		}
 		if cur.State == "failed" && p.State == "missing" {
 			continue // keep the error visible
+		}
+		if p.State == "installed" {
+			p.Error = cur.Error
 		}
 		phases[t] = p
 	}
@@ -329,4 +339,40 @@ func InstallState() map[string]any {
 		list = append(list, map[string]any{"spec": s, "phase": ph[s.ID]})
 	}
 	return map[string]any{"agents": list, "busy": busy}
+}
+
+// Listing is GET /agents, as the Mac Sidecar answers it: what a server's
+// Manage Agents window and its agent update read. approvals is each tool's
+// level and the levels it has.
+func Listing(machine string, approvals func(tool string) (string, []string)) map[string]any {
+	ph := Phases()
+	mu.Lock()
+	defer mu.Unlock()
+	list := []map[string]any{}
+	for _, s := range All() {
+		p := ph[s.ID]
+		level, levels := approvals(s.ID)
+		d := map[string]any{"id": s.ID, "name": s.Name, "maker": s.Maker, "blurb": s.Blurb,
+			"installCommand": s.Install, "fullyIntegrated": s.FullyIntegrated,
+			"approvals": level, "approvalLevels": levels, "phase": p.State}
+		switch p.State {
+		case "installed":
+			d["version"], d["path"] = p.Version, p.Path
+			if p.Error != "" {
+				d["error"] = p.Error
+			}
+		case "installing":
+			d["line"] = p.Line
+		case "failed", "unavailable":
+			d["error"] = p.Line
+		}
+		if l := logs[s.ID]; l != "" {
+			if len(l) > 8000 {
+				l = strings.ToValidUTF8(l[len(l)-8000:], "")
+			}
+			d["log"] = l
+		}
+		list = append(list, d)
+	}
+	return map[string]any{"agents": list, "busy": busy, "scanning": scans > 0, "machine": machine}
 }

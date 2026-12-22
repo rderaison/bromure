@@ -191,6 +191,9 @@ func (e *Error) Error() string { return e.Message }
 func bad(format string, a ...any) *Error {
 	return &Error{400, fmt.Sprintf(format, a...)}
 }
+func conflict(format string, a ...any) *Error {
+	return &Error{409, fmt.Sprintf(format, a...)}
+}
 func notFound(format string, a ...any) *Error {
 	return &Error{404, fmt.Sprintf(format, a...)}
 }

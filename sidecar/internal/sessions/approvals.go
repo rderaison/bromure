@@ -15,6 +15,14 @@ func approvalsLevel(tool string) string {
 	return "ask"
 }
 
+// ApprovalLevels are the levels a tool has (Oh My Pi has no middle mode).
+func ApprovalLevels(tool string) []string {
+	if tool == "omp" {
+		return []string{"ask", "full"}
+	}
+	return []string{"ask", "auto", "full"}
+}
+
 // SetApprovals saves a level for a tool.
 func SetApprovals(tool, level string) error {
 	switch level {
