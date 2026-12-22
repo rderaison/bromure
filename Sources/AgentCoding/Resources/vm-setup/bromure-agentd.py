@@ -3892,13 +3892,18 @@ def _sys_env():
     return env
 
 
-def _sys_capture_docker(args, timeout=None):
+# A dockerd that hangs must not take the status loop with it.
+DOCKER_STATUS_TIMEOUT = 20.0
+
+
+def _sys_capture_docker(args, timeout=DOCKER_STATUS_TIMEOUT, failed=""):
     """The docker status loops. See `_sys_env` for why DOCKER_CONFIG is pinned."""
-    return _sys_capture(args, "docker status", timeout=timeout)
+    return _sys_capture(args, "docker status", timeout=timeout, failed=failed)
 
 
-def _sys_capture(args, reason, timeout=None):
-    """Run one housekeeping command as agentd and return its stdout.
+def _sys_capture(args, reason, timeout=None, failed=""):
+    """Run one housekeeping command as agentd and return its stdout, or
+    `failed` when it couldn't run or didn't end in time.
 
     `reason` is mandatory and logged ONCE per reason, not per call: these run in
     two-second loops, and a line each would be its own kind of noise.
@@ -3912,7 +3917,7 @@ def _sys_capture(args, reason, timeout=None):
                            timeout=timeout, env=_sys_env())
         return p.stdout
     except Exception:
-        return ""
+        return failed
 
 
 def _capture(args, timeout=None):
@@ -7350,8 +7355,11 @@ def docker_loop_service():
             time.sleep(2)
             continue
         out = _sys_capture_docker(["docker", "ps", "-a", "--no-trunc",
-                        "--format", "{{json .}}"])
-        _atomic_publish(".docker.tmp", "docker.txt", out)
+                        "--format", "{{json .}}"], failed=None)
+        # No answer in time says nothing about the containers: the last list
+        # stands (an empty one would let Memory saver shut them down).
+        if out is not None:
+            _atomic_publish(".docker.tmp", "docker.txt", out)
         if watched:
             s = _sys_capture_docker(["docker", "stats", "--no-stream",
                           "--format", "{{json .}}"])
@@ -7376,11 +7384,12 @@ def docker_loop_service():
             a = ""
             for cid in _sys_capture_docker(["docker", "ps", "-q"]).split():
                 img = _capture(
-                    ["docker", "inspect", "--format", "{{.Image}}", cid]).strip()
+                    ["docker", "inspect", "--format", "{{.Image}}", cid],
+                    timeout=DOCKER_STATUS_TIMEOUT).strip()
                 ar = _capture(
                     ["docker", "image", "inspect", "--format",
                      "{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}",
-                     img]).strip()
+                     img], timeout=DOCKER_STATUS_TIMEOUT).strip()
                 a += "%s\t%s\n" % (cid, ar)
             _atomic_publish(".docker-arch.tmp", "docker-arch.txt", a)
             # Volumes: one inspect call covers every volume (cheap). Sizes need
@@ -7390,7 +7399,7 @@ def docker_loop_service():
                 try:
                     df = json.loads(_capture(
                         ["docker", "system", "df", "-v",
-                         "--format", "{{json .}}"]) or "{}")
+                         "--format", "{{json .}}"], timeout=120) or "{}")
                     vol_sizes = {d.get("Name", ""): d.get("Size", "")
                                  for d in df.get("Volumes") or []}
                 except ValueError:

@@ -171,5 +171,31 @@ class Configs(Case):
         self.assertTrue(self.m._user_scope_mcp_has("grok", shim))
 
 
+class Docker(Case):
+    def test_a_hung_dockerd_keeps_the_last_list_and_the_loop(self):
+        m = self.m
+        m.OUTBOX = self.dir
+        m._docker_running = lambda: True
+        with open(os.path.join(self.dir, "docker.txt"), "w") as f:
+            f.write("before")
+        passed = []
+
+        def run(args, **k):
+            passed.append(k.get("timeout"))
+            raise subprocess.TimeoutExpired(args, k.get("timeout"))
+        m.subprocess = type("S", (), dict(vars(subprocess), run=staticmethod(run)))
+        ticks = []
+
+        def sleep(s):
+            ticks.append(s)
+            if len(ticks) == 2:
+                m._RUNNING.clear()
+        m.time = type("T", (), {"sleep": staticmethod(sleep)})
+        m._RUNNING.set()
+        m.docker_loop_service()
+        self.assertEqual(open(os.path.join(self.dir, "docker.txt")).read(), "before")
+        self.assertEqual(passed, [m.DOCKER_STATUS_TIMEOUT] * 2)
+
+
 if __name__ == "__main__":
     unittest.main()
