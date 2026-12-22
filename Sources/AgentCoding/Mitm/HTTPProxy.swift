@@ -2858,8 +2858,6 @@ final class HTTPMitmConnection: @unchecked Sendable {
     /// SupplyChainProxy's (shared with the Linux proxy).
     static func forceFullNpmPackument(_ rawRequest: Data) -> Data { SupplyChainProxy.forceFullNpmPackument(rawRequest) }
 
-    static func formActionValue(_ body: String) -> String? { ProxyPolicy.formActionValue(body) }
-
 
 
     /// Best-effort output-token count from an LLM response (Anthropic

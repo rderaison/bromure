@@ -448,14 +448,70 @@ public struct GuardrailsConfig: Sendable {
     /// clearly resource/data-destroying verbs (not merely disruptive ones
     /// like Stop/Disable, which are only blocked in read-only mode).
     public static func classifyAWS(action: String) -> AWSKind {
-        let destructive = ["Delete", "Terminate", "Remove", "Purge",
-                           "Destroy", "Deregister", "Revoke"]
-        let read = ["Get", "List", "Describe", "Head", "Select", "Query",
-                    "Scan", "BatchGet", "Lookup", "Search", "Retrieve",
-                    "View", "Estimate", "Detect", "Test"]
-        for p in destructive where action.hasPrefix(p) { return .destructive }
-        for p in read where action.hasPrefix(p) { return .read }
+        let destructive = ["delete", "batchdelete", "terminate", "remove", "purge",
+                           "destroy", "deregister", "revoke"]
+        let read = ["get", "list", "describe", "head", "select", "query",
+                    "scan", "batchget", "lookup", "search", "retrieve",
+                    "view", "estimate", "detect", "test"]
+        let a = action.lowercased()
+        for p in destructive where a.hasPrefix(p) { return .destructive }
+        for p in read where a.hasPrefix(p) { return .read }
         return .otherWrite
+    }
+
+    /// Classify a whole AWS request: the most dangerous of the actions it
+    /// names, bounded by its method. A named action makes a POST a read only
+    /// where AWS dispatches on it (`isAWSActionCall`): S3 and the REST
+    /// services ignore the names, and the caller writes them.
+    static func classifyAWS(host: String, method: String, path: String,
+                            actions: [String]) -> (kind: AWSKind, what: String) {
+        let m = method.uppercased()
+        let parts = path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let isS3 = isS3Host(host)
+        if isS3, m == "POST", parts.count > 1,
+           parts[1].split(separator: "&").contains(where: { $0.split(separator: "=").first?.removingPercentEncoding == "delete" }) {
+            return (.destructive, "DeleteObjects")
+        }
+        var worst = (kind: classifyAWSByMethod(m), what: m)
+        guard !isS3, !actions.isEmpty else { return worst }
+        if m == "POST", isAWSActionCall(host: host, path: parts.first.map(String.init) ?? "/") {
+            worst = (.read, actions[0])
+        }
+        for action in actions {
+            let kind = classifyAWS(action: action)
+            if rank(kind) > rank(worst.kind) || (kind == worst.kind && worst.what == m) { worst = (kind, action) }
+        }
+        return worst
+    }
+
+    private static func rank(_ k: AWSKind) -> Int {
+        switch k {
+        case .read: return 0
+        case .otherWrite: return 1
+        case .destructive: return 2
+        }
+    }
+
+    static func isS3Host(_ host: String) -> Bool {
+        host.lowercased().split(separator: ".").contains { $0 == "s3" || $0.hasPrefix("s3-") }
+    }
+
+    /// Whether AWS takes this request's operation from a name in it: the
+    /// JSON and query protocols post to `/` (SQS also to a queue's path), and
+    /// Smithy RPC to `/service/<name>/operation/<Operation>`. An API
+    /// Gateway endpoint is someone's own API.
+    private static func isAWSActionCall(host: String, path: String) -> Bool {
+        let labels = host.lowercased().split(separator: ".")
+        if labels.contains("execute-api") { return false }
+        return path.isEmpty || path == "/" || labels.contains { $0 == "sqs" || $0 == "sqs-fips" || $0 == "queue" }
+            || smithyOperation(path: path) != nil
+    }
+
+    /// The operation of a Smithy RPC path.
+    static func smithyOperation(path: String) -> String? {
+        let segs = path.split(separator: "?", maxSplits: 1).first?.split(separator: "/") ?? []
+        guard segs.count == 4, segs[0] == "service", segs[2] == "operation" else { return nil }
+        return String(segs[3])
     }
 
     /// Classify an S3 / REST-style request (no action name) by HTTP method.
@@ -470,23 +526,19 @@ public struct GuardrailsConfig: Sendable {
     /// Whether an AWS request should be blocked. `amzTarget` is the
     /// `X-Amz-Target` header (JSON-protocol services like DynamoDB/Lambda),
     /// `formAction` is the `Action=` parameter (query-protocol services like
-    /// EC2/IAM/SQS); when both are nil we fall back to the HTTP method (S3 /
-    /// REST). Returns the block reason, or nil to allow.
-    public func awsBlockReason(host: String, method: String,
+    /// EC2/IAM/SQS); either may list several, comma-separated, when the
+    /// request does. When both are nil the HTTP method decides (S3 / REST).
+    /// Returns the block reason, or nil to allow.
+    public func awsBlockReason(host: String, method: String, path: String = "/",
                                amzTarget: String?, formAction: String?) -> String? {
         guard aws != .off, Self.isAWSHost(host) else { return nil }
 
-        var actionName: String?
-        if let t = amzTarget, !t.isEmpty {
-            // "DynamoDB_20120810.DeleteTable" → "DeleteTable"
-            actionName = t.split(separator: ".").last.map(String.init) ?? t
-        } else if let a = formAction, !a.isEmpty {
-            actionName = a
-        }
-
-        let kind = actionName.map(Self.classifyAWS(action:))
-            ?? Self.classifyAWSByMethod(method)
-        let what = actionName ?? method
+        // "DynamoDB_20120810.DeleteTable" → "DeleteTable"
+        let actions = [amzTarget, formAction, Self.smithyOperation(path: path)].compactMap { $0 }
+            .flatMap { $0.split(separator: ",") }
+            .compactMap { $0.split(separator: ".").last?.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        let (kind, what) = Self.classifyAWS(host: host, method: method, path: path, actions: actions)
 
         switch aws {
         case .off:
@@ -649,8 +701,7 @@ public struct GuardrailsConfig: Sendable {
 
     /// ClickHouse HTTP interface: the verb lives in the SQL text (URL `query=`
     /// param or request body). Classify by the leading keyword. Returns nil
-    /// when no SQL was visible — the caller decides (read-only still blocks the
-    /// request as a non-read; destructive errs open since it can't confirm).
+    /// when it has no keyword to go by — the caller decides.
     static func classifyClickHouseSQL(_ sql: String) -> (AWSKind, String)? {
         // Strip leading line (`-- …`) and block (`/* … */`) comments + space.
         var s = Substring(sql)
@@ -672,7 +723,6 @@ public struct GuardrailsConfig: Sendable {
         }
         if kw.isEmpty { return nil }
         let k = kw.uppercased()
-        let upper = sql.uppercased()
         switch k {
         case "SELECT", "SHOW", "DESCRIBE", "DESC", "EXISTS", "EXPLAIN",
              "WITH", "CHECK", "USE", "VALUES":
@@ -680,10 +730,10 @@ public struct GuardrailsConfig: Sendable {
         case "DROP", "TRUNCATE", "DELETE":
             return (.destructive, k.lowercased())
         case "ALTER":
-            // ClickHouse mutations: `ALTER TABLE … DELETE/DROP/CLEAR …`.
-            if upper.contains(" DELETE") || upper.contains("DROP COLUMN")
-                || upper.contains("DROP PARTITION") || upper.contains("CLEAR COLUMN")
-                || upper.contains("CLEAR INDEX") {
+            // ClickHouse mutations: `ALTER TABLE … DELETE/DROP/CLEAR …`,
+            // whatever separates the words (a tab, a comment).
+            if s.uppercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                .contains(where: { $0 == "DELETE" || $0 == "DROP" || $0 == "CLEAR" }) {
                 return (.destructive, "alter…delete")
             }
             return (.otherWrite, "alter")
@@ -737,9 +787,10 @@ public struct GuardrailsConfig: Sendable {
                 let what: String
                 if let c = classified { kind = c.0; what = c.1 }
                 else {
-                    // No SQL visible: read-only blocks (can't prove it's a read),
-                    // destructive errs open.
-                    kind = .otherWrite; what = "query"
+                    // No SQL at all (a ping) is no delete; one that can't be
+                    // read (compressed, or too large to look at) might be.
+                    kind = sql.allSatisfy(\.isWhitespace) ? .otherWrite : .destructive
+                    what = "query"
                 }
                 if let reason = Self.kindBlockReason(mode: db.mode, kind: kind,
                                                      label: "ClickHouse", what: what) {
@@ -797,12 +848,12 @@ public struct GuardrailsConfig: Sendable {
     /// already been extracted by the caller for `dbQuery`.
     /// Not on iOS: the remote app doesn't carry the consent broker.
 #if !os(iOS)
-    public func denyAsync(host: String, method: String, path: String,
+    public func denyAsync(host: String, port: Int = 443, method: String, path: String,
                           amzTarget: String?, formAction: String?,
                           dbQuery: String? = nil,
                           broker: GuardrailsConsentBroker,
                           profileID: UUID) async -> Denial? {
-        guard let denial = deny(host: host, method: method, path: path,
+        guard let denial = deny(host: host, port: port, method: method, path: path,
                                 amzTarget: amzTarget, formAction: formAction,
                                 dbQuery: dbQuery) else {
             return nil
@@ -813,7 +864,8 @@ public struct GuardrailsConfig: Sendable {
         // forward the same Denial sync would have produced.
         // `web` egress method blocks are hard 403s (no prompt mode); only the
         // protocol guardrails escalate to the broker on `.promptOnWrite`.
-        guard let route = protocolMode(host: host, method: method, path: path),
+        guard !denial.isFirewall,
+              let route = protocolMode(host: host, method: method, path: path),
               route.mode == .promptOnWrite else {
             return denial
         }
@@ -840,9 +892,10 @@ public struct GuardrailsConfig: Sendable {
     /// AWS action, which lives in a header or the form body).
     static func operationDescription(method: String, path: String, amzTarget: String?,
                                      formAction: String?, dbQuery: String?) -> String {
-        if let q = dbQuery, !q.isEmpty { return q }
+        if let q = dbQuery, !q.isEmpty { return q.utf8.count > 8192 ? String(q.prefix(8192)) + "…" : q }
         var op = "\(method.uppercased()) \(path)"
-        if let a = amzTarget ?? formAction, !a.isEmpty { op += " (\(a))" }
+        let actions = [amzTarget, formAction].compactMap { $0 }.filter { !$0.isEmpty }
+        if !actions.isEmpty { op += " (\(actions.joined(separator: ", ")))" }
         return op
     }
 
@@ -857,7 +910,8 @@ public struct GuardrailsConfig: Sendable {
             return "\(base)|sql:\(digest)"
         }
         var key = "\(base)|\(method.uppercased()) \(path)"
-        if let a = amzTarget ?? formAction, !a.isEmpty { key += "|\(a)" }
+        let actions = [amzTarget, formAction].compactMap { $0 }.filter { !$0.isEmpty }
+        if !actions.isEmpty { key += "|\(actions.joined(separator: ","))" }
         return key
     }
 
@@ -868,10 +922,17 @@ public struct GuardrailsConfig: Sendable {
     /// `.promptOnWrite` mode collapses to "block any non-read" in this
     /// sync call — the async `denyAsync()` wrapper is what actually
     /// asks the user.
-    public func deny(host: String, method: String, path: String,
+    public func deny(host: String, port: Int = 443, method: String, path: String,
                      amzTarget: String?, formAction: String?,
                      dbQuery: String? = nil) -> Denial? {
         let h = host.lowercased()
+        // The firewall's `web` method rule comes first, whatever guardrail
+        // also covers the host: approving a guardrail prompt doesn't lift it.
+        if let reason = egressMethodBlockReason(host: h, port: UInt16(clamping: port), method: method) {
+            return Denial(reason: reason, body: jsonMessageBody(reason),
+                          contentType: "application/json", amzErrorType: nil,
+                          isFirewall: true)
+        }
         if let denial = dbDenial(host: h, method: method, path: path, query: dbQuery) {
             return denial
         }
@@ -879,7 +940,7 @@ public struct GuardrailsConfig: Sendable {
             return Denial(reason: reason, body: Self.kubeForbiddenBody(reason: reason),
                           contentType: "application/json", amzErrorType: nil)
         }
-        if let reason = awsBlockReason(host: h, method: method,
+        if let reason = awsBlockReason(host: h, method: method, path: path,
                                        amzTarget: amzTarget, formAction: formAction) {
             return Denial(reason: reason, body: Self.awsForbiddenBody(reason: reason),
                           contentType: "application/x-amz-json-1.0",
@@ -900,15 +961,6 @@ public struct GuardrailsConfig: Sendable {
         if let reason = gitForgeBlockReason(host: h, method: method, path: path) {
             return Denial(reason: reason, body: jsonMessageBody(reason),
                           contentType: "application/json", amzErrorType: nil)
-        }
-        // Generic `web` egress rule method restriction — only for hosts NOT
-        // governed by a specific protocol guardrail above (which has its own verb
-        // semantics). Port isn't known here (host-form), so match on 443.
-        if protocolMode(host: h, method: method, path: path) == nil,
-           let reason = egressMethodBlockReason(host: h, port: 443, method: method) {
-            return Denial(reason: reason, body: jsonMessageBody(reason),
-                          contentType: "application/json", amzErrorType: nil,
-                          isFirewall: true)
         }
         return nil
     }

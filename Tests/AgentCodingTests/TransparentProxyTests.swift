@@ -105,6 +105,20 @@ struct EgressWebMethodTests {
         #expect(c.deny(host: "api.acme.com", method: "DELETE", path: "/x", amzTarget: nil, formAction: nil) != nil)
     }
 
+    @Test("The rule holds on its own port, and on a host a guardrail also covers")
+    func portAndGuardrail() throws {
+        let c = try cfg("allow web api.acme.com:8443 read-only\ndefault allow")
+        #expect(c.deny(host: "api.acme.com", port: 8443, method: "POST", path: "/x", amzTarget: nil, formAction: nil) != nil)
+        #expect(c.deny(host: "api.acme.com", port: 8443, method: "GET", path: "/x", amzTarget: nil, formAction: nil) == nil)
+        #expect(c.deny(host: "api.acme.com", port: 443, method: "POST", path: "/x", amzTarget: nil, formAction: nil) == nil)
+        let both = GuardrailsConfig(
+            kubernetes: .off, kubeHosts: [], digitalOcean: .promptOnWrite,
+            egressPolicy: try EgressPolicy.parse("allow web api.digitalocean.com read-only\ndefault allow"))
+        let d = both.deny(host: "api.digitalocean.com", method: "POST", path: "/v2/droplets", amzTarget: nil, formAction: nil)
+        #expect(d?.isFirewall == true)   // a hard 403: never the guardrail's prompt
+        #expect(both.deny(host: "api.digitalocean.com", method: "GET", path: "/v2/droplets", amzTarget: nil, formAction: nil) == nil)
+    }
+
     @Test("Host with no web rule allows every verb")
     func noRule() throws {
         let c = try cfg("allow tcp api.acme.com:443\ndefault allow")

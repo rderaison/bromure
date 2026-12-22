@@ -164,7 +164,9 @@ public enum CredentialMint {
             return label.hasSuffix("-fips") ? String(label.dropLast(5)) : label
         }().lowercased()
         var out: [String] = []
-        if let target = header("x-amz-target"), let dot = target.lastIndex(of: ".") {
+        // Every one of them: with two, the relay may pass on the last.
+        for (name, target) in headers where name.lowercased() == "x-amz-target" {
+            guard let dot = target.lastIndex(of: ".") else { continue }
             let action = String(target[target.index(after: dot)...])
             let prefix = target[..<dot].lowercased()
             let svc: String
@@ -185,7 +187,7 @@ public enum CredentialMint {
         return out
     }
 
-    private static func formValues(_ name: String, in form: String) -> [String] {
+    static func formValues(_ name: String, in form: String) -> [String] {
         form.split(separator: "&").compactMap { pair in
             let kv = pair.split(separator: "=", maxSplits: 1).map(String.init)
             guard kv.count == 2,

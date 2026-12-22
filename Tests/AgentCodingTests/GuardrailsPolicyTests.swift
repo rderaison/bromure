@@ -123,6 +123,59 @@ struct GuardrailsAWSTests {
         #expect(ro.awsBlockReason(host: s3, method: "GET", amzTarget: nil, formAction: nil) == nil)
     }
 
+    /// A harmless name in the header, the real action in the body; a name on
+    /// a service that ignores it; a method no read uses.
+    @Test("Every action a request names counts, within its method")
+    func disguisedActions() {
+        let ro = cfg(.readOnly), dest = cfg(.destructive)
+        #expect(dest.awsBlockReason(host: ec2, method: "POST", amzTarget: "X.DescribeInstances",
+                                    formAction: "TerminateInstances") != nil)
+        #expect(dest.awsBlockReason(host: ec2, method: "POST", amzTarget: nil,
+                                    formAction: "DescribeInstances,TerminateInstances") != nil)
+        #expect(dest.awsBlockReason(host: ec2, method: "POST", amzTarget: nil, formAction: "terminateInstances") != nil)
+        #expect(dest.awsBlockReason(host: "ecr.us-east-1.amazonaws.com", method: "POST",
+                                    amzTarget: "X.BatchDeleteImage", formAction: nil) != nil)
+        let lambda = "lambda.us-east-1.amazonaws.com"
+        #expect(dest.awsBlockReason(host: lambda, method: "DELETE", path: "/2015-03-31/functions/f",
+                                    amzTarget: "X.GetFunction", formAction: nil) != nil)
+        #expect(ro.awsBlockReason(host: lambda, method: "POST", path: "/2015-03-31/functions/f/invocations",
+                                  amzTarget: "X.GetFunction", formAction: nil) != nil)
+        #expect(ro.awsBlockReason(host: s3, method: "PUT", path: "/k", amzTarget: "X.GetObject", formAction: nil) != nil)
+        #expect(dest.awsBlockReason(host: s3, method: "POST", path: "/?delete", amzTarget: nil, formAction: nil) != nil)
+        #expect(dest.awsBlockReason(host: "monitoring.us-east-1.amazonaws.com", method: "POST",
+                                    path: "/service/GraniteServiceVersion20100801/operation/DeleteAlarms",
+                                    amzTarget: nil, formAction: nil) != nil)
+        // Ordinary ones.
+        #expect(ro.awsBlockReason(host: "sqs.us-east-1.amazonaws.com", method: "POST", path: "/123/queue",
+                                  amzTarget: nil, formAction: "GetQueueAttributes") == nil)
+        #expect(ro.awsBlockReason(host: ec2, method: "GET", path: "/?Action=DescribeInstances", amzTarget: nil,
+                                  formAction: "DescribeInstances") == nil)
+        #expect(dest.awsBlockReason(host: s3, method: "POST", path: "/k?uploads", amzTarget: nil, formAction: nil) == nil)
+        #expect(ro.awsBlockReason(host: s3, method: "GET", path: "/?list-type=2&prefix=delete", amzTarget: nil,
+                                  formAction: nil) == nil)
+        #expect(ro.awsBlockReason(host: lambda, method: "GET", path: "/2015-03-31/functions", amzTarget: nil,
+                                  formAction: nil) == nil)
+    }
+
+    @Test("The proxy finds the action wherever it is in the request")
+    func actionInRequest() async {
+        func blocked(_ head: String, _ body: String, host: String) async -> Bool {
+            let request = Data((head + "\r\nHost: \(host)\r\nContent-Length: \(body.utf8.count)\r\n\r\n" + body).utf8)
+            let target = head.split(separator: " ")
+            return await ProxyPolicy.guardrailsAnswer(
+                request, guardrails: cfg(.destructive), host: host, port: 443, method: String(target[0]),
+                path: String(target[1]), broker: GuardrailsConsentBroker(), profileID: UUID()) != nil
+        }
+        let padding = "Pad=" + String(repeating: "a", count: 6000)
+        #expect(await blocked("POST / HTTP/1.1", padding + "&Action=TerminateInstances", host: ec2))
+        #expect(await blocked("POST / HTTP/1.1", "%41ction=TerminateInstances", host: ec2))
+        #expect(await blocked("GET /?Action=TerminateInstances HTTP/1.1", "", host: ec2))
+        #expect(await blocked("POST / HTTP/1.1\r\nX-Amz-Target: A.GetItem\r\nX-Amz-Target: A.DeleteTable", "{}", host: dynamo))
+        #expect(await blocked("POST / HTTP/1.1\r\nX-Note: caf\u{e9}", "Action=TerminateInstances", host: ec2))
+        #expect(await !blocked("POST / HTTP/1.1", padding + "&Action=DescribeInstances", host: ec2))
+        #expect(await !blocked("PUT /notes.txt HTTP/1.1", "a&Action=DeleteEverything", host: s3))
+    }
+
     @Test("Only AWS hosts are filtered; off never blocks")
     func scopeAndOff() {
         #expect(cfg(.readOnly).awsBlockReason(host: "api.openai.com", method: "POST",
@@ -243,6 +296,24 @@ struct GuardrailsDatabaseTests {
         #expect(k("INSERT INTO t VALUES (1)") == .otherWrite)
         #expect(k("CREATE TABLE t (x Int32)") == .otherWrite)
         #expect(k("") == nil)
+    }
+
+    @Test("ClickHouse deletes hidden by spacing, comments or size are blocked")
+    func chHidden() async {
+        #expect(GuardrailsConfig.classifyClickHouseSQL("ALTER TABLE t\tDELETE WHERE 1")?.0 == .destructive)
+        #expect(GuardrailsConfig.classifyClickHouseSQL("ALTER TABLE t DROP/**/PARTITION 1")?.0 == .destructive)
+        let h = "ch.example.com"
+        let dest = cfg(.clickHouse, h, .destructive)
+        func blocked(_ path: String, _ body: String, length: Int? = nil) async -> Bool {
+            let request = Data("POST \(path) HTTP/1.1\r\nHost: \(h)\r\nContent-Length: \(length ?? body.utf8.count)\r\n\r\n\(body)".utf8)
+            return await ProxyPolicy.guardrailsAnswer(request, guardrails: dest, host: h, port: 8443, method: "POST",
+                                                      path: path, broker: GuardrailsConsentBroker(), profileID: UUID()) != nil
+        }
+        #expect(await blocked("/", "/*" + String(repeating: "x", count: 9000) + "*/ DROP TABLE t"))
+        #expect(await blocked("/", "", length: 20_000_000))   // spooled: nobody read it
+        #expect(await !blocked("/", ""))
+        #expect(await !blocked("/", "SELECT 1"))
+        #expect(await !blocked("/?query=INSERT%20INTO%20t%20FORMAT%20CSV", "", length: 20_000_000))
     }
 
     @Test("ClickHouse URL query-param extraction (proxy-side)")
