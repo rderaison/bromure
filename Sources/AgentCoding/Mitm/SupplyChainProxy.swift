@@ -192,12 +192,11 @@ enum SupplyChainProxy {
                                 publishTimeCache: cache)
                         }
                     case .cargo:
-                        result = await EcosystemTransforms.filterCargoAPI(
-                            rawResponse: raw,
-                            packageName: pkg,
-                            allowedAfter: allowed,
-                            allowlistedPackage: allowlisted || !ageOn,
-                            publishTimeCache: cache)
+                        // The sparse index is JSON Lines; the API, one object.
+                        let filter = reqPath.hasPrefix("/api/")
+                            ? EcosystemTransforms.filterCargoAPI : EcosystemTransforms.filterCargoIndex
+                        result = await filter(
+                            raw, pkg, allowed, allowlisted || !ageOn, cache)
                     case .rubygems:
                         result = await EcosystemTransforms.filterRubyGems(
                             rawResponse: raw,

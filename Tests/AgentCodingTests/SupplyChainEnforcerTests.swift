@@ -144,6 +144,53 @@ struct SupplyChainEnforcerTests {
                        .cargo, "serde", "1.0.0", "download")
     }
 
+    @Test("Where cargo really downloads from, and short names in the index")
+    func cargoCurrentURLs() {
+        for path in ["/crates/serde/1.0.0/download", "/crates/serde/serde-1.0.0.crate", "/crates/serde/1.0.0/%64ownload"] {
+            expectArtifact(SupplyChainRegistry.classify(host: "static.crates.io", path: path), .cargo, "serde", "1.0.0", "\(path)")
+        }
+        expectMetadata(SupplyChainRegistry.classify(host: "index.crates.io", path: "/1/a"), .cargo, "a", "1")
+        expectMetadata(SupplyChainRegistry.classify(host: "index.crates.io", path: "/2/ab"), .cargo, "ab", "2")
+        expectMetadata(SupplyChainRegistry.classify(host: "index.crates.io", path: "/3/a/abc"), .cargo, "abc", "3")
+    }
+
+    @Test("Cargo's sparse index loses its too-fresh versions")
+    func cargoIndexAge() async {
+        let old = #"{"name":"x","vers":"1.0.0","cksum":"a","pubtime":"2020-01-01T00:00:00Z"}"#
+        let fresh = #"{"name":"x","vers":"1.0.1","cksum":"b","pubtime":"2030-01-01T00:00:00Z"}"#
+        let unknown = #"{"name":"x","vers":"0.9.0","cksum":"c"}"#
+        let raw = Data("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n\(unknown)\n\(old)\n\(fresh)\n".utf8)
+        func filter(allowlisted: Bool) async -> String {
+            String(decoding: await EcosystemTransforms.filterCargoIndex(
+                rawResponse: raw, packageName: "x", allowedAfter: Date(timeIntervalSince1970: 1_700_000_000),
+                allowlistedPackage: allowlisted, publishTimeCache: nil), as: UTF8.self)
+        }
+        #expect(await filter(allowlisted: false).hasSuffix("\r\n\r\n\(unknown)\n\(old)\n"))
+        #expect(await filter(allowlisted: true).contains("1.0.1"))
+    }
+
+    @Test("A gem's platform isn't its version", arguments: [
+        ("nokogiri-1.16.0-aarch64-linux-gnu", "nokogiri", "1.16.0"), ("ffi-1.17.0-arm64-darwin-22", "ffi", "1.17.0"),
+        ("net-http-persistent-4.0.2", "net-http-persistent", "4.0.2"), ("foo-2", "foo", "2"),
+        ("ruby-2captcha-1.0.0", "ruby-2captcha", "1.0.0"), ("rails-8.0.0.rc1", "rails", "8.0.0.rc1"),
+    ])
+    func gemPlatforms(_ file: String, _ name: String, _ version: String) {
+        expectArtifact(SupplyChainRegistry.classify(host: "rubygems.org", path: "/gems/\(file).gem"),
+                       .rubygems, name, version, "\(file)")
+    }
+
+    @Test("A download nobody can name is refused; what isn't one passes")
+    func unrecognisedArtifacts() {
+        #expect(SupplyChainRegistry.isUnrecognisedArtifact(host: "rubygems.org", path: "//gems/evil-1.0.0.gem"))
+        #expect(SupplyChainRegistry.isUnrecognisedArtifact(host: "static.crates.io", path: "//crates/evil/1.0.0/download"))
+        #expect(!SupplyChainRegistry.isUnrecognisedArtifact(host: "rubygems.org", path: "/gems/rails-7.1.0.gem"))
+        #expect(!SupplyChainRegistry.isUnrecognisedArtifact(host: "static.crates.io", path: "/db-dump.tar.gz"))
+        #expect(!SupplyChainRegistry.isUnrecognisedArtifact(host: "index.crates.io", path: "/config.json"))
+        #expect(!SupplyChainRegistry.isUnrecognisedArtifact(host: "files.pythonhosted.org",
+                                                            path: "/packages/aa/bb/x-1.0-py3-none-any.whl.metadata"))
+        #expect(!SupplyChainRegistry.isUnrecognisedArtifact(host: "example.com", path: "/a.zip"))
+    }
+
     // MARK: - RubyGems
 
     @Test("RubyGems metadata")

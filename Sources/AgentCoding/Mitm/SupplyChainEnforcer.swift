@@ -261,9 +261,21 @@ public enum SupplyChainRegistry {
         return nil
     }
 
+    /// A download from a registry `classify` couldn't put a package name and
+    /// version on: no check can judge it, so it's refused while one is on.
+    public static func isUnrecognisedArtifact(host: String, path: String) -> Bool {
+        guard case .passthrough? = classify(host: host, path: path) else { return false }
+        let p = stripQuery(path).lowercased()
+        let suffixes = EgressPolicy.normalizedHost(host).hasSuffix("crates.io")
+            ? [".crate", "/download"]
+            : [".tgz", ".gem", ".nupkg", ".whl", ".egg", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip"]
+        return suffixes.contains(where: p.hasSuffix)
+    }
+
+    /// The path as the registry reads it: no query, percent-escapes decoded.
     private static func stripQuery(_ path: String) -> String {
-        if let q = path.firstIndex(of: "?") { return String(path[..<q]) }
-        return path
+        let p = path.prefix { $0 != "?" }
+        return p.removingPercentEncoding ?? String(p)
     }
 
     // MARK: - npm path parsers
@@ -276,13 +288,8 @@ public enum SupplyChainRegistry {
     private static func npmMetadataPackage(path: String) -> String? {
         guard path.hasPrefix("/") else { return nil }
         // npm addresses scoped-package metadata with the slash
-        // percent-encoded (`GET /@scope%2fpkg`). Decode just that sequence so
-        // the scope split below sees a normal two-segment path; otherwise
-        // `@scope%2fpkg` parses as a single `@`-prefixed blob, returns nil →
-        // `.passthrough`, and the package skips the age gate entirely.
-        let decoded = path.replacingOccurrences(of: "%2F", with: "/")
-                          .replacingOccurrences(of: "%2f", with: "/")
-        let trimmed = String(decoded.dropFirst())
+        // percent-encoded (`GET /@scope%2fpkg`): `stripQuery` decoded it.
+        let trimmed = String(path.dropFirst())
         if trimmed.isEmpty { return nil }
         let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
             .map(String.init)
@@ -390,12 +397,14 @@ public enum SupplyChainRegistry {
     // MARK: - Cargo
 
     private static func cargoSparseIndex(path: String) -> String? {
-        // /<aa>/<bb>/<crate>   (lowercased lookup directories)
+        // /<aa>/<bb>/<crate>   (lowercased lookup directories); names of one
+        // to three letters are at /1/a, /2/ab and /3/a/abc.
         guard path.hasPrefix("/") else { return nil }
         let parts = path.dropFirst().split(separator: "/").map(String.init)
         if parts.count == 3, parts[0].count <= 2, parts[1].count <= 2 {
             return parts[2]
         }
+        if parts.count == 2, parts[0] == "1" || parts[0] == "2" { return parts[1] }
         return nil
     }
     private static func cargoAPIMetadata(path: String) -> String? {
@@ -405,14 +414,16 @@ public enum SupplyChainRegistry {
         return rest.contains("/") ? nil : rest.isEmpty ? nil : rest
     }
     private static func cargoArtifact(path: String) -> (pkg: String, version: String)? {
-        // /api/v1/crates/<crate>/<version>/download
-        guard path.hasPrefix("/api/v1/crates/"), path.hasSuffix("/download") else {
-            return nil
+        // /api/v1/crates/<crate>/<version>/download, and what it redirects to
+        // (cargo goes there directly): /crates/<crate>/<version>/download or
+        // /crates/<crate>/<crate>-<version>.crate on static.crates.io.
+        guard let root = ["/api/v1/crates/", "/crates/"].first(where: path.hasPrefix) else { return nil }
+        let segs = path.dropFirst(root.count).split(separator: "/").map(String.init)
+        if segs.count == 3, segs[2] == "download" { return (segs[0], segs[1]) }
+        if segs.count == 2, segs[1].hasPrefix(segs[0] + "-"), segs[1].hasSuffix(".crate") {
+            let version = String(segs[1].dropFirst(segs[0].count + 1).dropLast(".crate".count))
+            return version.isEmpty ? nil : (segs[0], version)
         }
-        let stripped = path.dropFirst("/api/v1/crates/".count)
-                            .dropLast("/download".count)
-        let segs = stripped.split(separator: "/").map(String.init)
-        if segs.count == 2 { return (segs[0], segs[1]) }
         return nil
     }
 
@@ -427,11 +438,16 @@ public enum SupplyChainRegistry {
     private static func rubygemsArtifact(path: String) -> (pkg: String, version: String)? {
         guard path.hasPrefix("/gems/"), path.hasSuffix(".gem") else { return nil }
         let stem = String(path.dropFirst("/gems/".count).dropLast(".gem".count))
-        guard let dash = stem.lastIndex(of: "-") else { return nil }
-        let pkg = String(stem[..<dash])
-        let version = String(stem[stem.index(after: dash)...])
-        if pkg.isEmpty || version.isEmpty { return nil }
-        return (pkg, version)
+        // <name>-<version>[-<platform>]: both name and platform may hold
+        // dashes and numbers (`arm64-darwin-22`), a version is dotted.
+        let parts = stem.split(separator: "-", omittingEmptySubsequences: false)
+        func isVersion(_ s: Substring) -> Bool {
+            s.split(separator: ".", omittingEmptySubsequences: false).first.map { !$0.isEmpty && $0.allSatisfy(\.isNumber) } ?? false
+        }
+        let candidates = parts.indices.dropFirst().filter { isVersion(parts[$0]) }
+        guard let at = candidates.first(where: { parts[$0].contains(".") }) ?? candidates.first else { return nil }
+        let pkg = parts[..<at].joined(separator: "-")
+        return pkg.isEmpty ? nil : (pkg, String(parts[at]))
     }
 
     // MARK: - Maven

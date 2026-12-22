@@ -1387,7 +1387,14 @@ final class HTTPMitmConnection: @unchecked Sendable {
         //     untouched. Skips the LLM/supply-chain response transforms below —
         //     they apply to API responses, not blob uploads.
         if let bodyFile {
-            defer { try? FileManager.default.removeItem(at: bodyFile) }
+            // A package fetch has no body: with one it would go by the checks
+            // below unseen.
+            if reqMethod == "GET" || reqMethod == "HEAD", SupplyChainRegistry.isRegistryRequest(host: host, path: reqPath) {
+                rejectBeforePolicy(tls: tls, status: 400, error: "invalid_http_request",
+                                   detail: "Bromure: a \(reqMethod) to a package registry with a body is refused.",
+                                   host: host, port: port, method: reqMethod, path: reqPath)
+                return
+            }
             let relay = try await relayUpstream(
                 rawRequest: toForward, host: host, port: port,
                 session: session, tls: tls,
@@ -1637,7 +1644,12 @@ final class HTTPMitmConnection: @unchecked Sendable {
                 }
 
             case .passthrough:
-                break
+                if enforce, SupplyChainRegistry.isUnrecognisedArtifact(host: host, path: reqPath) {
+                    let reason = "\(host)\(reqPath): no package name and version in this download, so it can't be checked"
+                    SupplyChainLog.shared.record("[supply-chain] unrecognised artifact 451: \(host)\(reqPath)")
+                    try? tls.write(SupplyChainEnforcer.blockResponse(reason: reason))
+                    return
+                }
             }
         }
 

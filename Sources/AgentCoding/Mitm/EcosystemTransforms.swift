@@ -215,7 +215,42 @@ public enum EcosystemTransforms {
         return nil
     }
 
-    // MARK: - Cargo (crates.io API)
+    // MARK: - Cargo (sparse index and crates.io API)
+
+    /// `https://index.crates.io/se/rd/serde`: one JSON object per version and
+    /// line, `{"name":…,"vers":"1.0.0",…,"pubtime":"2025-…Z"}`. Drops the
+    /// too-fresh ones, going by `pubtime`, else by a time seen earlier.
+    public static func filterCargoIndex(rawResponse: Data,
+                                        packageName: String,
+                                        allowedAfter cutoff: Date,
+                                        allowlistedPackage: Bool,
+                                        publishTimeCache: PublishTimeCache?) async -> Data {
+        guard let (head, body) = splitHTTPResponse(rawResponse) else { return rawResponse }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoNoFraction = ISO8601DateFormatter()
+        isoNoFraction.formatOptions = [.withInternetDateTime]
+
+        var times: [(String, Date)] = []
+        var kept = Data()
+        var dropped = false
+        for line in body.split(separator: UInt8(ascii: "\n")) {
+            if let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+               let version = entry["vers"] as? String {
+                var published = (entry["pubtime"] as? String)
+                    .flatMap { iso.date(from: $0) ?? isoNoFraction.date(from: $0) }
+                if let published { times.append((version, published)) }
+                else { published = await publishTimeCache?.publishedAt(ecosystem: "cargo", name: packageName, version: version) }
+                if !allowlistedPackage, let published, published > cutoff { dropped = true; continue }
+            }
+            kept.append(line)
+            kept.append(UInt8(ascii: "\n"))
+        }
+        if let publishTimeCache, !times.isEmpty {
+            await publishTimeCache.record(ecosystem: "cargo", name: packageName, versions: times)
+        }
+        return dropped ? rebuildHTTPResponse(originalHead: head, newBody: kept) : rawResponse
+    }
 
     /// `https://crates.io/api/v1/crates/<crate>` returns
     /// `{"crate": {...}, "versions": [{"num":"1.0.0","created_at":"...","yanked":false, ...}, ...]}`.
