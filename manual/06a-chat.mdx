@@ -180,9 +180,23 @@ loaded history. Load older messages if necessary.
 Actions preview a prompt you can add to your draft, edit and send yourself.
 In read-only views you can copy the prompt. The transcript preserves the version the agent published.
 
+Up to four rows show as key figures above the charts, with a dial when they have
+a percentage. A longer list goes beside the charts, with a filter.
+
+### Parts of a whole
+
+Ask for a donut to show how a total divides: hosts by system, spending by team.
+Its middle shows the total, and the list beside it gives each part’s value and
+share. Point at the ring or the list to read one part. With more than six parts,
+the smallest are grouped as **Other**; the **Table** view keeps every number.
+
+```json
+{"id":"fleet","title":"Fleet","charts":[{"kind":"donut","title":"Hosts by system","unit":"hosts","labels":["Ubuntu","Debian","macOS"],"series":[{"name":"Hosts","values":[42,18,9]}]}]}
+```
+
 ### Heat maps and tables
 
-For any line, bar, point or area chart, use the icons at its top right: **Heat map** or **Table** shows its values in a grid, **Chart** switches back. Each label becomes a row and each series becomes a column. A cell keeps the exact published number. Select it to see the row name, column name and value together.
+For any line, bar, point, area or donut chart, use the icons at its top right: **Heat map** or **Table** shows its values in a grid, **Chart** switches back. Each label becomes a row and each series becomes a column. A cell keeps the exact published number. Select it to see the row name, column name and value together.
 
 When an older panel pairs one numeric chart with an image titled “Heat map”, Bromure opens the chart as a heat map and keeps the PNG under **Original image**. The numbers come from the chart. An image alone has no underlying values.
 

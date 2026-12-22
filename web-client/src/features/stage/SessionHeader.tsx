@@ -232,6 +232,7 @@ export function SessionHeader({ s, m, sessions, workspaces }: { s: AgentSession;
       if (isArchived(s)) items.push({ label: 'Unarchive', action: () => a.unarchive(s.id) });
       else items.push({ label: s.windowIndex != null && !hasEnded(s) ? 'End & Archive' : 'Archive', action: () => a.archive(s.id) });
       if (s.windowIndex != null) items.push({ label: 'End session', action: () => a.close(s.id) });
+      if (document.querySelector('.chat')) items.push({ label: 'Import Claude dashboard…', action: () => window.dispatchEvent(new CustomEvent('bromure:import-dashboard', { detail: s.id })) });
       if (hasFolder(s)) {
         items.push({ separator: true });
         if (!isBranch(s)) items.push({ label: 'Review Changes', action: () => openSurface('review', { sessionID: s.id }) });

@@ -12,7 +12,7 @@ struct ClaudeDashboardImport: Codable {
     static let limit = 4 * 1024 * 1024
     struct Failure: LocalizedError {
         let errorDescription: String?
-        init(_ message: String) { errorDescription = message }
+        init(_ message: String) { errorDescription = NSLocalizedString(message, comment: "dashboard import") }
     }
 
     var mod: AgentMod? {
@@ -57,7 +57,7 @@ struct ClaudeDashboardImport: Codable {
             }
             let title = String((name as NSString).deletingPathExtension.prefix(96))
             let metadata = ["id": id, "title": title.isEmpty ? "Claude dashboard" : title,
-                            "note": "Local HTML · External resources and navigation are blocked."]
+                            "note": NSLocalizedString("Local HTML · External resources and navigation are blocked.", comment: "dashboard import")]
             panel = String(decoding: try JSONEncoder().encode(metadata), as: UTF8.self)
         } else {
             guard let context = JSContext() else { throw Failure("The dashboard reader is unavailable.") }
@@ -76,7 +76,8 @@ struct ClaudeDashboardImport: Codable {
             guard let parse = context.objectForKeyedSubscript("dashboardJSON"), !parse.isUndefined,
                   let result = parse.call(withArguments: [text, name, id]), context.exception == nil,
                   let json = result.toString() else {
-                throw Failure(String((context.exception?.toString() ?? "Couldn’t read this Claude dashboard.").prefix(320)))
+                let said = context.exception?.toString().map { $0.hasPrefix("Error: ") ? String($0.dropFirst(7)) : $0 }
+                throw Failure(String((said ?? "Couldn’t read this Claude dashboard.").prefix(320)))
             }
             panel = json
         }

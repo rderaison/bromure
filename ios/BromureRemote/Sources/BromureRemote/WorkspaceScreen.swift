@@ -1038,6 +1038,10 @@ private struct TranscriptReaderView: View {
                     Label("Paste Image", systemImage: "doc.on.clipboard")
                 }
             }
+            Divider()
+            Button { ModImports.shared.ask("\(profileID).\(window)") } label: {
+                Label("Import Claude dashboard…", systemImage: "square.and.arrow.down")
+            }
         } label: {
             Group {
                 if uploading {

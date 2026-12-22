@@ -7,7 +7,7 @@ import SwiftUI
 // use the same values.
 
 enum ModStyle {
-    static let radius: CGFloat = 14
+    static let radius: CGFloat = 18
 
     /// The series' colours, in this order and never cycled: neighbours stay
     /// apart for colour-blind readers in both appearances (the dark ones are
@@ -42,6 +42,14 @@ enum ModStyle {
         }
     }
 
+    /// "↑ 12%", or nil from zero, or when it isn't 0.1% yet.
+    static func change(from old: Double, to new: Double) -> String? {
+        guard old != 0 else { return nil }
+        let part = (new - old) / abs(old)
+        guard abs(part) >= 0.001 else { return nil }
+        return (part > 0 ? "↑ " : "↓ ") + abs(part).formatted(.percent.precision(.significantDigits(1...3)))
+    }
+
     static func value(_ v: Double, unit: String?) -> String { v.formatted() + (unit.map { " " + $0 } ?? "") }
     static func tick(_ v: Double) -> String {
         v.formatted(.number.notation(abs(v) < 10_000 ? .automatic : .compactName).precision(.significantDigits(1...4)))
@@ -51,9 +59,38 @@ enum ModStyle {
 extension View {
     /// What every part of a Mod sits on.
     func modCard(_ padding: CGFloat = 16) -> some View {
-        self.padding(padding)
-            .background(Color.platformControlBackground, in: RoundedRectangle(cornerRadius: ModStyle.radius, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: ModStyle.radius, style: .continuous).strokeBorder(Color.acHairline))
+        modifier(ModCard(padding: padding))
+    }
+}
+
+/// A sheet lifted off the page: a soft shadow in light, a lit top edge in dark.
+private struct ModCard: ViewModifier {
+    let padding: CGFloat
+    @Environment(\.colorScheme) private var scheme
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: ModStyle.radius, style: .continuous), dark = scheme == .dark
+        content.padding(padding)
+            .background {
+                shape.fill(Color.platformControlBackground)
+                    .shadow(color: .black.opacity(dark ? 0.22 : 0.05), radius: 10, y: 4)
+            }
+            .overlay(shape.strokeBorder(LinearGradient(
+                colors: dark ? [.white.opacity(0.13), .white.opacity(0.05)] : [.black.opacity(0.05), .black.opacity(0.08)],
+                startPoint: .top, endPoint: .bottom)))
+    }
+}
+
+/// The page a dashboard's cards lie on: the window's colour with a little
+/// light of the first series' at the top.
+struct ModBackdrop: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        ZStack {
+            Color.platformWindowBackground
+            RadialGradient(colors: [ModStyle.series(0, scheme).opacity(scheme == .dark ? 0.13 : 0.08), .clear],
+                           center: .topLeading, startRadius: 0, endRadius: 720)
+        }
+        .ignoresSafeArea()
     }
 }
 
@@ -98,6 +135,8 @@ struct ModPlot: View {
     let plot: AgentMod.Plot
     var preferHeatmap = false
     var plotHeight: CGFloat = 150
+    /// As tall as the card beside it.
+    var fills = false
     @Environment(\.modDensity) private var density
     @Environment(\.colorScheme) private var scheme
     @State private var mode: String?
@@ -118,13 +157,16 @@ struct ModPlot: View {
         } else {
             VStack(alignment: .leading, spacing: density == .window ? 18 : 12) {
                 header
-                if view == "chart" {
+                if view == "chart", plot.kind == .donut {
+                    ModDonut(plot: plot, size: plotHeight).frame(maxHeight: fills ? .infinity : nil)
+                } else if view == "chart" {
                     if density != .fullScreen { readings }
                     graph
                 } else {
                     ModWidgets(widgets: [plot.matrix(heat: view == "heatmap")])
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: fills ? .infinity : nil, alignment: .topLeading)
             .modCard(density == .window ? 22 : 16)
             .onChange(of: plot.labels) { _, labels in
                 if let selected, !labels.contains(selected) { self.selected = nil }
@@ -138,7 +180,7 @@ struct ModPlot: View {
         HStack(spacing: 14) {
             Text(verbatim: plot.title + (view == "chart" ? "" : plot.unit.map { " · " + $0 } ?? ""))
                 .font(.system(size: density == .window ? 15 : 13, weight: .semibold)).lineLimit(2)
-            if view == "chart" && density == .fullScreen { readings }
+            if view == "chart" && plot.kind != .donut && density == .fullScreen { readings }
             Spacer(minLength: 0)
             switcher
         }
@@ -146,7 +188,7 @@ struct ModPlot: View {
 
     private var switcher: some View {
         HStack(spacing: 2) {
-            pick("chart", "Chart", bars ? "chart.bar.fill" : "chart.xyaxis.line")
+            pick("chart", "Chart", plot.kind == .donut ? "chart.pie.fill" : bars ? "chart.bar.fill" : "chart.xyaxis.line")
             pick("heatmap", "Heat map", "square.grid.3x3.fill")
             pick("table", "Table", "tablecells")
         }
@@ -180,11 +222,13 @@ struct ModPlot: View {
                     ForEach(plot.series.indices, id: \.self) { i in
                         let line = plot.series[i]
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                if plot.series.count > 1 {
-                                    Circle().fill(ModStyle.series(i, scheme)).frame(width: 7, height: 7)
+                            if plot.series.count > 1 || line.name != plot.title {
+                                HStack(spacing: 6) {
+                                    if plot.series.count > 1 {
+                                        Circle().fill(ModStyle.series(i, scheme)).frame(width: 7, height: 7)
+                                    }
+                                    Text(verbatim: line.name).font(.system(size: 12)).foregroundStyle(.secondary)
                                 }
-                                Text(verbatim: line.name).font(.system(size: 12)).foregroundStyle(.secondary)
                             }
                             HStack(alignment: .firstTextBaseline, spacing: 3) {
                                 Text(verbatim: line.values[index].formatted())
@@ -194,6 +238,7 @@ struct ModPlot: View {
                                     Text(verbatim: unit).font(.system(size: max(11, valueSize * 0.55), weight: .medium))
                                         .foregroundStyle(.secondary)
                                 }
+                                change(line.values)
                             }
                         }
                         .accessibilityElement(children: .combine)
@@ -204,9 +249,22 @@ struct ModPlot: View {
                 .foregroundStyle(.secondary).lineLimit(1)
         }
     }
+    /// How far a trend moved since the point before. No colour: only the agent
+    /// knows whether up is good.
+    @ViewBuilder private func change(_ values: [Double]) -> some View {
+        if !bars, plot.kind != .point, density != .fullScreen, index > 0,
+           let percent = ModStyle.change(from: values[index - 1], to: values[index]) {
+            Text(verbatim: percent).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, 7).padding(.vertical, 3)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+                .padding(.leading, 5)
+                .help(Text("Since \(plot.labels[index - 1])"))
+        }
+    }
     private var valueSize: CGFloat {
         switch density {
-        case .window: return plot.series.count > 2 ? 24 : 32
+        case .window: return plot.series.count > 2 ? 24 : 34
         case .inline: return plot.series.count > 2 ? 17 : 22
         case .fullScreen: return 18
         }
@@ -235,7 +293,7 @@ struct ModPlot: View {
         }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { mark in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.07))
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 4])).foregroundStyle(Color.primary.opacity(0.10))
                 AxisValueLabel {
                     if let v = mark.as(Double.self) {
                         Text(verbatim: ModStyle.tick(v)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.secondary)
@@ -265,11 +323,11 @@ struct ModPlot: View {
         return stride(from: (plot.labels.count - 1) % step, to: plot.labels.count, by: step).map { plot.labels[$0] }
     }
 
-    /// One bar's thickness: at most 24, with air between groups and 2 pt
+    /// One bar's thickness: at most 28, with air between groups and 3 pt
     /// between neighbours.
     private var bar: CGFloat {
         let n = CGFloat(plot.series.count), band = max(1, (width - 44) / CGFloat(plot.labels.count))
-        return max(1, min(24, (band * 0.72 - (n - 1) * 2) / n))
+        return max(1, min(28, (band * 0.66 - (n - 1) * 3) / n))
     }
 
     @ChartContentBuilder
@@ -281,21 +339,23 @@ struct ModPlot: View {
         let n = CGFloat(plot.series.count)
         let away = selected != nil && i != index
         switch plot.kind {
-        case .sankey, .gantt, .bar, .table, .heatmap:
-            let round = min(4, bar / 2), up = line.values[i] >= 0
+        case .sankey, .gantt, .bar, .table, .heatmap, .donut:
+            let round = min(7, bar / 2), up = line.values[i] >= 0
             BarMark(x: x, y: y, width: .fixed(bar))
-                .position(by: series, axis: .horizontal, span: .fixed(bar * n + 2 * (n - 1)))
-                .foregroundStyle(color.opacity(away ? 0.35 : 1))
+                .position(by: series, axis: .horizontal, span: .fixed(bar * n + 3 * (n - 1)))
+                .foregroundStyle(LinearGradient(colors: [color, color.opacity(0.72)], startPoint: up ? .top : .bottom, endPoint: up ? .bottom : .top))
+                .opacity(away ? 0.35 : 1)
                 .clipShape(UnevenRoundedRectangle(topLeadingRadius: up ? round : 0, bottomLeadingRadius: up ? 0 : round,
                                                   bottomTrailingRadius: up ? 0 : round, topTrailingRadius: up ? round : 0))
         case .area, .line:
-            if plot.kind == .area {
+            // A trend fades down to its baseline; several would hide each other.
+            if plot.kind == .area || n < 3 {
                 AreaMark(x: x, y: y, series: series, stacking: .unstacked).interpolationMethod(.monotone)
-                    .foregroundStyle(LinearGradient(colors: [color.opacity(n == 1 ? 0.24 : 0.14), color.opacity(0.01)],
+                    .foregroundStyle(LinearGradient(colors: [color.opacity(plot.kind == .area ? (n == 1 ? 0.34 : 0.2) : 0.13), color.opacity(0)],
                                                     startPoint: .top, endPoint: .bottom))
             }
             LineMark(x: x, y: y, series: series).interpolationMethod(.monotone).foregroundStyle(color)
-                .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             if i == index { dot(x, y, color) }
         case .point:
             dot(x, y, color.opacity(away ? 0.35 : 1))
@@ -307,6 +367,114 @@ struct ModPlot: View {
     private func dot(_ x: PlottableValue<String>, _ y: PlottableValue<Double>, _ color: Color) -> some ChartContent {
         PointMark(x: x, y: y).foregroundStyle(Color.platformControlBackground).symbolSize(130)
         PointMark(x: x, y: y).foregroundStyle(color).symbolSize(58)
+    }
+}
+
+// MARK: - Donut
+
+/// Parts of a whole: a ring with the total inside, and beside it the list
+/// that names each part. Point at either to read one.
+struct ModDonut: View {
+    let plot: AgentMod.Plot
+    var size: CGFloat = 150
+    @Environment(\.colorScheme) private var scheme
+    @State private var over: Int?
+    @State private var width: CGFloat = 480
+
+    private var slices: [(name: String?, value: Double)] { plot.slices ?? [] }
+    private var total: Double { slices.reduce(0) { $0 + $1.value } }
+    private func share(_ i: Int) -> String {
+        let part = slices[i].value / total
+        return part.formatted(.percent.precision(.fractionLength(part > 0 && part < 0.1 ? 1 : 0)))
+    }
+    private func color(_ i: Int) -> Color { slices[i].name == nil ? ModStyle.neutral : ModStyle.series(i, scheme) }
+    private func name(_ i: Int) -> Text { slices[i].name.map { Text(verbatim: $0) } ?? Text("Other") }
+
+    var body: some View {
+        // Beside the ring while there's room for a list, under it otherwise.
+        let beside = width >= 400, ring = min(max(150, size), beside ? width * 0.44 : width, 280)
+        let layout = beside ? AnyLayout(HStackLayout(spacing: 28)) : AnyLayout(VStackLayout(spacing: 16))
+        layout {
+            graph(ring).frame(width: ring, height: ring)
+            list.frame(maxWidth: beside ? 420 : .infinity)
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeOut(duration: 0.15), value: over)
+        .onChange(of: plot) { _, _ in over = nil }
+        .background(GeometryReader { geo in
+            Color.clear.onAppear { width = geo.size.width }.onChange(of: geo.size.width) { _, w in width = w }
+        })
+    }
+
+    private func graph(_ ring: CGFloat) -> some View {
+        Chart(slices.indices, id: \.self) { i in
+            SectorMark(angle: .value("Value", slices[i].value), innerRadius: .ratio(0.74),
+                       outerRadius: .ratio(over == i ? 1 : 0.95), angularInset: slices.count > 1 ? 2 : 0)
+                .cornerRadius(ring * 0.026)
+                .foregroundStyle(color(i))
+                .opacity(over == nil || over == i ? 1 : 0.3)
+        }
+        .chartLegend(.hidden)
+        .overlay {
+            VStack(spacing: 1) {
+                Text(verbatim: (over.map { slices[$0].value } ?? total).formatted(.number.notation(total < 100_000 ? .automatic : .compactName)))
+                    .font(.system(size: ring * 0.17, weight: .semibold)).tracking(-0.8).contentTransition(.numericText())
+                Group {
+                    if let over { name(over) } else if let unit = plot.unit { Text(verbatim: unit) } else { Text("Total") }
+                }
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            .lineLimit(1).minimumScaleFactor(0.5).frame(width: ring * 0.6)
+        }
+        #if os(macOS)
+        .onContinuousHover { phase in
+            guard case .active(let p) = phase else { over = nil; return }
+            over = part(at: p, ring)
+        }
+        #else
+        .onTapGesture { p in
+            let hit = part(at: p, ring)
+            over = hit == over ? nil : hit
+        }
+        #endif
+        .accessibilityHidden(true)   // the list says it
+    }
+
+    private func part(at p: CGPoint, _ ring: CGFloat) -> Int? {
+        let x = p.x - ring / 2, y = p.y - ring / 2, r = (x * x + y * y).squareRoot()
+        guard r > ring * 0.32, r < ring * 0.52 else { return nil }
+        var turn = atan2(x, -y) / (2 * .pi)
+        if turn < 0 { turn += 1 }
+        var left = turn * total
+        for i in slices.indices {
+            left -= slices[i].value
+            if left < 0 { return i }
+        }
+        return nil
+    }
+
+    private var list: some View {
+        VStack(spacing: 2) {
+            ForEach(slices.indices, id: \.self) { i in
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2).fill(color(i)).frame(width: 4, height: 16)
+                    name(i).font(.system(size: 13)).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(verbatim: slices[i].value.formatted()).font(.system(size: 13)).foregroundStyle(.secondary)
+                    Text(verbatim: share(i)).font(.system(size: 13, weight: .semibold)).frame(minWidth: 44, alignment: .trailing)
+                }
+                .monospacedDigit()
+                .padding(.horizontal, 8).padding(.vertical, 6)
+                .background(Color.primary.opacity(over == i ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(Rectangle())
+                #if os(macOS)
+                .onHover { over = $0 ? i : (over == i ? nil : over) }
+                #else
+                .onTapGesture { over = over == i ? nil : i }
+                #endif
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 
@@ -337,26 +505,51 @@ struct ModRows: View {
             }
             .padding(.horizontal, 14).modCard(0)
         } else if !rows.isEmpty {
-            let columns = min(rows.count, max(1, Int(width / 200)))
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns), spacing: 12) {
-                ForEach(rows.indices, id: \.self) { tile(rows[$0]) }
+            // Four that don't fit in a line are two and two, never three and one.
+            let fit = min(rows.count, max(1, Int(width / 190)))
+            let columns = rows.count == 4 && fit == 3 ? 2 : fit
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                ForEach(Array(stride(from: 0, to: rows.count, by: columns)), id: \.self) { first in
+                    GridRow {
+                        ForEach(first..<min(first + columns, rows.count), id: \.self) { i in
+                            tile(rows[i]).gridCellColumns(i == rows.count - 1 ? first + columns - i : 1)
+                        }
+                    }
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func tile(_ row: AgentMod.Row) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(verbatim: row.label).font(.system(size: 12)).foregroundStyle(.secondary)
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: row.label).font(.system(size: 12)).foregroundStyle(.secondary)
                 Text(verbatim: row.value).textSelection(.enabled)
-                    .font(.system(size: row.value.count > 36 ? 14 : 20, weight: .semibold)).tracking(-0.2)
+                    .font(.system(size: row.value.count > 36 ? 14 : 24, weight: .semibold)).tracking(-0.4)
                     .contentTransition(.numericText())
-                Spacer(minLength: 0)
-                mark(row, 13)
             }
-            if let p = row.percent { meter(p, row).padding(.top, 4) }
+            Spacer(minLength: 0)
+            if let p = row.percent {
+                dial(p, row)
+            } else if let color = ModStyle.tone(row.tone) {
+                mark(row, 14).frame(width: 32, height: 32).background(color.opacity(0.13), in: Circle())
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).modCard(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).modCard(16)
+    }
+
+    private func dial(_ percent: Int, _ row: AgentMod.Row) -> some View {
+        let color = ModStyle.tone(row.tone) ?? Color.accentColor
+        return ZStack {
+            Circle().stroke(color.opacity(0.16), lineWidth: 5)
+            Circle().trim(from: 0, to: CGFloat(percent) / 100)
+                .stroke(color, style: StrokeStyle(lineWidth: 5, lineCap: .round)).rotationEffect(.degrees(-90))
+            Text(verbatim: "\(percent)").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+        }
+        .frame(width: 42, height: 42)
+        .animation(.easeOut(duration: 0.3), value: percent)
+        .accessibilityElement().accessibilityLabel("Progress").accessibilityValue("\(percent)%")
     }
 
     private func line(_ row: AgentMod.Row) -> some View {

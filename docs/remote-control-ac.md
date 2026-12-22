@@ -237,7 +237,8 @@ same way unless `BROMURE_DEBUG_CLAUDE` is set (the e2e suite's round-trip).
 
 ## Import a Claude dashboard
 
-Open a session and choose **Mods → Import Claude dashboard…**. The dashboard
+Open the session’s **…** menu and choose **Import Claude dashboard…** (on an
+iPhone or iPad, the paperclip beside the message). The dashboard
 is pinned in that session on this device. Importing a file sends no prompt
 and does not upload the file to the remote workspace. Removing an import
 leaves the original file intact.

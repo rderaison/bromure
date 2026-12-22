@@ -1,6 +1,6 @@
 // DEV / SHOT ONLY: a Mod's panel over the Mac gallery's samples (ModSamples,
 // ModGallery.swift): `?shot=mod-<kind>[&wide=1]`, kind = line, area, bar,
-// point, heatmap, table, sankey, gantt, widgets, list, negative.
+// overview, donut, point, heatmap, table, sankey, gantt, widgets, list, negative.
 
 import './chat.css';
 import {ModPanel} from './ModPanel';
@@ -18,6 +18,7 @@ const chart = (kind:string) => {
     {name:'Testing',start:'2027-03-22',end:'2027-03-30',progress:10,dependsOn:['Server','Mac app']},
     {name:'Release',start:'2027-03-31',end:'2027-04-02',progress:0,dependsOn:['Testing']}]};
   const labels = Array.from({length:9},(_,i)=>'#'+(112+i));
+  if (kind==='donut') return {title:'Hosts by system',kind,unit:'hosts',labels:['Ubuntu','Debian','RHEL','macOS','Windows'],series:[{name:'Hosts',values:[42,18,12,9,6]}]};
   if (kind==='negative') return {title:'Change in memory use',kind:'bar',unit:'MB',labels,series:[{name:'Change',values:[12,-8,4,-21,-3,9,-14,2,-6]}]};
   return {title:'Build time',kind,unit:'s',labels,series:[
     {name:'macOS',values:[61,48,52,58,43,47,36,34,28]},{name:'Linux',values:[36,33,38,32,30,33,27,24,19]}]};
@@ -35,10 +36,24 @@ const widgets = [
   {kind:'text',when:'view=Details',text:'{{owner}} · {{severity}}',style:'heading'},
   {kind:'diff',when:'view=Details',text:'- 5 open\n+ 3 open'}];
 
+const hours = Array.from({length:12},(_,i)=>(8+i)+':00');
+const overview = {id:'fleet',title:'Fleet overview',note:'Sample data · Last 12 hours',
+  rows:[{label:'Hosts online',value:'182',tone:'good'},{label:'Patched',value:'169 of 184',percent:92},
+    {label:'Disk used',value:'7.4 TB',percent:78,tone:'warning'},{label:'Open alerts',value:'3',tone:'bad'}],
+  charts:[
+    {title:'Requests',kind:'area',unit:'k/min',labels:hours,series:[{name:'Requests',values:[18,24,31,29,36,42,39,47,52,49,58,64]}]},
+    {title:'Hosts by system',kind:'donut',unit:'hosts',labels:['Ubuntu 24.04','Ubuntu 22.04','Debian 12','macOS 15','RHEL 9','Windows 11','Alpine','FreeBSD'],
+     series:[{name:'Hosts',values:[68,41,29,18,13,8,4,3]}]},
+    {title:'Alerts by severity',kind:'bar',labels:['Mon','Tue','Wed','Thu','Fri','Sat','Sun'],
+     series:[{name:'Warning',values:[8,6,9,5,7,3,2]},{name:'Critical',values:[2,1,3,1,2,0,1]}]},
+    {title:'Response time',kind:'line',unit:'ms',labels:hours,series:[{name:'p95',values:[210,198,240,225,190,182,205,176,168,172,159,151]},
+      {name:'Median',values:[84,80,92,88,76,74,81,70,68,69,64,61]}]}],
+  actions:[{label:'Explain alerts',prompt:'What caused the three open alerts?'}]};
+
 export function ModShot({which}:{which:string}) {
   const kind = which.slice(4), wide = new URLSearchParams(location.search).get('wide')==='1';
   const rows = [{label:'Checks',value:'48 passed',tone:'good'},{label:'Release branch',value:'main'}];
-  const payload = kind==='widgets' ? {id:'fleet-demo',title:'Incident explorer · Sample data',widgets}
+  const payload = kind==='overview' ? overview : kind==='widgets' ? {id:'fleet-demo',title:'Incident explorer · Sample data',widgets}
     : {id:'builds',title:'Release checks · Run #120',charts:[chart(kind==='list'?'line':kind)],
       rows: kind!=='list' ? rows : [...rows,{label:'Coverage',value:'81%',percent:81},{label:'Disk',value:'93% used',tone:'warning',percent:93},
         {label:'Flaky tests',value:'3',tone:'bad'},{label:'Artifacts',value:'12'}],

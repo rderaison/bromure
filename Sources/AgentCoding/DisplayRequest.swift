@@ -527,7 +527,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
     let id: String
     let title: String
     struct Plot: Decodable, Equatable {
-        enum Kind: String, Decodable { case line, area, bar, point, heatmap, table, sankey, gantt }
+        enum Kind: String, Decodable { case line, area, bar, point, donut, heatmap, table, sankey, gantt }
         struct Series: Decodable, Equatable {
             let name: String
             let values: [Double]
@@ -593,6 +593,18 @@ struct AgentMod: Decodable, Equatable, Identifiable {
             return result
         }
 
+        /// A donut's parts, in the order given: at most six. The smallest of
+        /// more than six are one part, `name` nil. nil: not parts of a whole.
+        var slices: [(name: String?, value: Double)]? {
+            guard series.count == 1, series[0].values.count == labels.count,
+                  series[0].values.allSatisfy({ $0 >= 0 }), series[0].values.contains(where: { $0 > 0 }) else { return nil }
+            let values = series[0].values
+            guard values.count > 6 else { return Array(zip(labels, values)).map { ($0, $1) } }
+            let kept = Set(values.indices.sorted { values[$0] == values[$1] ? $0 < $1 : values[$0] > values[$1] }.prefix(5))
+            let rest = values.indices.filter { !kept.contains($0) }.reduce(0.0) { $0 + values[$1] }
+            return values.indices.filter(kept.contains).map { (labels[$0], values[$0]) } + [(nil, rest)]
+        }
+
         static func day(_ value: String) -> Int? {
             let parts = value.split(separator: "-")
             guard parts.map(\.count) == [4,2,2], value.utf8.count == 10,
@@ -627,6 +639,7 @@ struct AgentMod: Decodable, Equatable, Identifiable {
             return links.isEmpty && tasks.isEmpty && (1...128).contains(labels.count) && Set(labels).count == labels.count
                 && labels.allSatisfy { AgentMod.valid($0, 64) }
                 && (1...6).contains(series.count) && Set(series.map(\.name)).count == series.count
+                && (kind != .donut || slices != nil)
                 && series.allSatisfy { line in
                     AgentMod.valid(line.name, 64) && line.values.count == labels.count
                         && line.values.allSatisfy { $0.isFinite && abs($0) <= 1e15 }

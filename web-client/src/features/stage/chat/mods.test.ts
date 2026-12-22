@@ -1,6 +1,9 @@
 import {parseTranscript} from '../transcript/parse';
 import {it,expect} from 'vitest';
-import {latestMods,parseMod,matrix,heatmapTitle} from './mods';
+import {latestMods,parseMod,matrix,heatmapTitle,slices} from './mods';
+import {alone} from './ModPanel';
+import {change} from './ModChart';
+import {arc} from './ModDonut';
 import type {TranscriptItem} from '../transcript/types';
 
 const panel = {id:'build',title:'CI',rows:[{label:'unit',value:'passing',percent:90}]};
@@ -71,4 +74,26 @@ it('uses every series as a column without guessing cells from the image',()=>{
   expect(matrix(chart,'heatmap').values).toEqual([1,3,2,4]);
   expect(heatmapTitle('Heat map: Severity')).toBe(true);
   expect(heatmapTitle('Other image')).toBe(false);
+});
+
+it('reads a donut as at most six parts of a whole',()=>{
+  const donut=(values:number[],n=1)=>({title:'Hosts',kind:'donut' as const,labels:values.map((_,i)=>'L'+i),
+    series:Array.from({length:n},(_,i)=>({name:'S'+i,values}))});
+  const ok=(c:unknown)=>!!parseMod('show_mod',JSON.stringify({...panel,charts:[c]}));
+  expect(slices(donut([3,0,1,2,5,4]))?.map(s=>s.name)).toEqual(['L0','L1','L2','L3','L4','L5']);
+  const many=slices(donut([1,9,2,8,3,7,6,5]))!;
+  expect(many.map(s=>s.name)).toEqual(['L1','L3','L5','L6','L7',undefined]);
+  expect(many[5].value).toBe(6);
+  expect(ok(donut([1,2]))).toBe(true);
+  expect([donut([2,-1]),donut([0,0]),donut([1,2],2)].some(ok)).toBe(false);
+  expect(arc(0,1e-6)).not.toContain('NaN');
+});
+
+it('pairs charts up and says how far a trend moved',()=>{
+  const wide=(...k:string[])=>k.map((_,i)=>alone(k.map(kind=>({kind})),i));
+  expect(wide('line','donut','bar')).toEqual([false,false,true]);
+  expect(wide('line','sankey','bar','donut').filter((_,i)=>i!==1)).toEqual([true,false,false]);
+  expect(change(0,5)).toBeUndefined();
+  expect(change(100,112)).toBe('↑ 12%');
+  expect(change(-10,-12)).toBe('↓ 20%');
 });

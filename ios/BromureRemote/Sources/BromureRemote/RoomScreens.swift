@@ -1137,6 +1137,11 @@ struct RoomCellView: View {
                         Button { onRemove() } label: {
                             Label("Remove from Room", systemImage: "rectangle.portrait.and.arrow.right")
                         }
+                        if ModImports.shared.open.contains(s.id.uuidString) {
+                            Button { ModImports.shared.ask(s.id.uuidString) } label: {
+                                Label("Import Claude dashboard…", systemImage: "square.and.arrow.down")
+                            }
+                        }
                     } label: {
                         Image(systemName: "ellipsis").frame(width: 28, height: 24).contentShape(Rectangle())
                     }

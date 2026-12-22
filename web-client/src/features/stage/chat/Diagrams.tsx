@@ -60,6 +60,17 @@ function vegaTheme(dark: boolean) {
   };
 }
 
+/** VegaRenderer's `ring`: a pie is drawn as the rings Mods have, unless the
+ *  spec says how. */
+export function ring(v: any) {
+  if (!v || typeof v !== 'object') return;
+  const m = typeof v.mark === 'string' ? { type: v.mark } : v.mark;
+  if (m?.type === 'arc' && m.innerRadius === undefined && m.outerRadius === undefined && !v.encoding?.radius && !v.encoding?.radius2)
+    v.mark = { cornerRadius: 6, padAngle: 0.025, ...m, innerRadius: { expr: 'min(width, height) * 0.36' }, outerRadius: { expr: 'min(width, height) * 0.48' } };
+  for (const k of ['layer', 'concat', 'hconcat', 'vconcat']) if (Array.isArray(v[k])) v[k].forEach(ring);
+  ring(v.spec);
+}
+
 const refuse = () => Promise.reject(new Error('Charts load nothing.'));
 
 export function VegaChart({ spec, fallback }: { spec: string; fallback: ReactNode }) {
@@ -76,6 +87,7 @@ export function VegaChart({ spec, fallback }: { spec: string; fallback: ReactNod
       const s = JSON.parse(spec);
       s.width ??= 'container';
       s.autosize ??= { type: 'fit', contains: 'padding' };
+      ring(s);
       // The spec's own embed options would win over these.
       if (s.usermeta) delete s.usermeta.embedOptions;
       const r = await (window as any).vegaEmbed(host.current, s, {

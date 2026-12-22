@@ -884,6 +884,11 @@ struct SessionHeaderView: View {
                             if !s.isArchived, !s.isSwitchboard, let teleport = actions.teleport?(s.id) {
                                 Button("Teleport…", systemImage: "arrow.right.to.line", action: teleport)
                             }
+                            if ModImports.shared.open.contains(s.id.uuidString) {
+                                Button("Import Claude dashboard…", systemImage: "square.and.arrow.down") {
+                                    ModImports.shared.ask(s.id.uuidString)
+                                }
+                            }
                             if SessionHome.hasFolder(s) {
                                 Divider()
                                 if !SessionHome.isBranch(s) {

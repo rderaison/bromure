@@ -96,3 +96,42 @@ extension AgentModTests {
         }
     }
 }
+
+extension AgentModTests {
+    private func donut(_ values: [Double], series: Int = 1) -> AgentMod? {
+        let one = "{\"name\":\"S%\",\"values\":\(values)}"
+        let all = (0..<series).map { one.replacingOccurrences(of: "%", with: "\($0)") }.joined(separator: ",")
+        let labels = values.indices.map { "\"L\($0)\"" }.joined(separator: ",")
+        return AgentMod.parse("show_mod", "{\"id\":\"d\",\"title\":\"T\",\"charts\":[{\"title\":\"Hosts\",\"kind\":\"donut\",\"labels\":[\(labels)],\"series\":[\(all)]}]}")
+    }
+
+    @Test func donutParts() throws {
+        let six = try #require(donut([3, 0, 1, 2, 5, 4])?.charts.first?.slices)
+        #expect(six.map(\.name) == ["L0", "L1", "L2", "L3", "L4", "L5"])
+        // The smallest of more than six are one part; the rest keep their order.
+        let many = try #require(donut([1, 9, 2, 8, 3, 7, 6, 5])?.charts.first?.slices)
+        #expect(many.map(\.name) == ["L1", "L3", "L5", "L6", "L7", nil])
+        #expect(many.last?.value == 6)
+        #expect(donut([2, -1]) == nil && donut([0, 0]) == nil && donut([1, 2], series: 2) == nil)
+    }
+
+    @Test func chartsPairUp() throws {
+        func plots(_ kinds: [String]) throws -> [AgentMod.Plot] {
+            let all = kinds.map { $0 == "sankey"
+                ? "{\"title\":\"F\",\"kind\":\"sankey\",\"links\":[{\"source\":\"A\",\"target\":\"B\",\"value\":1}]}"
+                : "{\"title\":\"C\",\"kind\":\"\($0)\",\"labels\":[\"a\"],\"series\":[{\"name\":\"s\",\"values\":[1]}]}" }
+            return try #require(AgentMod.parse("show_mod", "{\"id\":\"d\",\"title\":\"T\",\"charts\":[\(all.joined(separator: ","))]}")).charts
+        }
+        let four = try plots(["line", "donut", "bar", "area"]), mixed = try plots(["line", "sankey", "bar", "donut"])
+        #expect(DashboardContent.lines(four, width: 1000) == [[0, 1], [2, 3]])
+        #expect(DashboardContent.lines(four, width: 500) == [[0], [1], [2], [3]])
+        #expect(DashboardContent.lines(mixed, width: 1000) == [[0], [1], [2, 3]])
+    }
+
+    @Test func changeSinceTheLastPoint() {
+        #expect(ModStyle.change(from: 0, to: 5) == nil)
+        #expect(ModStyle.change(from: 100, to: 100.05) == nil)
+        #expect(ModStyle.change(from: 100, to: 112)?.hasPrefix("↑") == true)
+        #expect(ModStyle.change(from: -10, to: -12)?.hasPrefix("↓") == true)
+    }
+}

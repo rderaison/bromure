@@ -55,7 +55,7 @@ TOOLS = [
             "Create or update a Bromure mod (a pinnable native dashboard in this conversation). Publish the whole panel "
             "again with the same id to refresh. Rows are filterable metrics, optionally with a progress "
             "percentage. Include at least one of rows, charts, media, files or note. Charts use "
-            "unique labels and equal-length series for line, area, bar, point, heatmap and table. For a heat map prefer kind heatmap over PNG. Each series is a column and each label a row. For sankey use links "
+            "unique labels and equal-length series for line, area, bar, point, donut, heatmap and table. For parts of a whole (a pie) use donut: one series, each label a part, no negative values, best with six parts or fewer. A few rows show as key figures above the charts. For a heat map prefer kind heatmap over PNG. Each series is a column and each label a row. For sankey use links "
             "(source,target,value), positive weights, no cycles. For gantt use tasks (unique name, "
             "start and end as inclusive YYYY-MM-DD dates, optional integer progress 0–100 and "
             "dependsOn list of task names). Omit labels and series for those two kinds. Media and files "
@@ -93,7 +93,7 @@ TOOLS = [
                 }, ["kind"]),
                 "charts": objects(4, {
                     "title": string(100), "unit": string(24),
-                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point", "heatmap", "table", "sankey", "gantt"]},
+                    "kind": {"type": "string", "enum": ["line", "area", "bar", "point", "donut", "heatmap", "table", "sankey", "gantt"]},
                     "labels": {"type": "array", "items": string(64), "uniqueItems": True,
                                "minItems": 1, "maxItems": 128},
                     "series": dict(objects(6, {

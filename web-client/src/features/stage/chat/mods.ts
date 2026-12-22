@@ -2,7 +2,7 @@ import type { TranscriptItem } from '../transcript/types';
 
 export interface Plot {
   title: string;
-  kind: 'line' | 'bar' | 'point' | 'area' | 'heatmap' | 'table';
+  kind: 'line' | 'bar' | 'point' | 'area' | 'donut' | 'heatmap' | 'table';
   unit?: string;
   labels: string[];
   series: {name:string; values:number[]}[];
@@ -64,6 +64,16 @@ function date(value:string) {
   return typeof value==='string' && /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)
     && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0,10)===value;
 }
+/** A donut's parts, in the order given: at most six. The smallest of more
+ *  than six are one part, with no name. null: not parts of a whole. */
+export function slices(p:Plot):{name?:string;value:number}[]|null {
+  const values = p.series.length===1 ? p.series[0].values : [];
+  if (values.length!==p.labels.length || values.some(v=>!(v>=0)) || !values.some(v=>v>0)) return null;
+  if (values.length<=6) return values.map((value,i)=>({name:p.labels[i],value}));
+  const kept = new Set(values.map((_,i)=>i).sort((a,b)=>values[b]-values[a]||a-b).slice(0,5));
+  return [...values.flatMap((value,i)=>kept.has(i)?[{name:p.labels[i],value}]:[]),
+    {value:values.reduce((sum,v,i)=>kept.has(i)?sum:sum+v,0)}];
+}
 function validPlot(p: ModPlot) {
   if (!text(p.title,100) || !optional(p.unit,24)) return false;
   if (p.kind==='sankey' || p.kind==='gantt') {
@@ -85,13 +95,14 @@ function validPlot(p: ModPlot) {
     return !!levels(inputs);
   }
   if ('links' in p || 'tasks' in p) return false;
-  return text(p.title,100) && optional(p.unit,24) && ['line','bar','point','area','heatmap','table'].includes(p.kind)
+  return text(p.title,100) && optional(p.unit,24) && ['line','bar','point','area','donut','heatmap','table'].includes(p.kind)
     && Array.isArray(p.labels) && p.labels.length > 0 && p.labels.length <= 128
     && p.labels.every(l=>text(l,64)) && new Set(p.labels).size === p.labels.length
     && Array.isArray(p.series) && p.series.length > 0 && p.series.length <= 6
     && new Set(p.series.map(s=>s.name)).size === p.series.length
     && p.series.every(s=>text(s.name,64) && Array.isArray(s.values) && s.values.length === p.labels.length
-      && s.values.every(v=>Number.isFinite(v) && Math.abs(v) <= 1e15));
+      && s.values.every(v=>Number.isFinite(v) && Math.abs(v) <= 1e15))
+    && (p.kind!=='donut' || !!slices(p));
 }
 
 export type Widget = {kind:string;id?:string;parent?:string;label?:string;text?:string;href?:string;

@@ -851,6 +851,17 @@ enum VegaRenderer {
         if (spec.width === undefined) spec.width = 'container';
         if (window.__fill && spec.height === undefined) spec.height = 'container';
         if (spec.autosize === undefined) spec.autosize = { type: 'fit', contains: 'padding' };
+        // A pie is drawn as the rings Mods have, unless the spec says how.
+        const ring = v => {
+          if (!v || typeof v !== 'object') return;
+          const m = typeof v.mark === 'string' ? { type: v.mark } : v.mark;
+          if (m && m.type === 'arc' && m.innerRadius === undefined && m.outerRadius === undefined
+              && !(v.encoding && (v.encoding.radius || v.encoding.radius2)))
+            v.mark = { cornerRadius: 6, padAngle: 0.025, ...m, innerRadius: { expr: 'min(width, height) * 0.36' }, outerRadius: { expr: 'min(width, height) * 0.48' } };
+          for (const k of ['layer', 'concat', 'hconcat', 'vconcat']) if (Array.isArray(v[k])) v[k].forEach(ring);
+          ring(v.spec);
+        };
+        ring(spec);
         // The spec's own embed options would win over these.
         if (spec.usermeta) delete spec.usermeta.embedOptions;
         // A chart carries its data: it's drawn on this Mac, outside the
@@ -1257,6 +1268,20 @@ struct ModPanel: View {
     }
 }
 
+/// The chats that can take an imported dashboard, by their shelf's name, and
+/// the way for a menu elsewhere to ask one for it: a chat with no Mod has no
+/// bar of its own to hold the command.
+@MainActor @Observable
+final class ModImports {
+    static let shared = ModImports()
+    private(set) var open: Set<String> = []
+    private(set) var asked: String?
+    func ask(_ shelf: String) { asked = shelf }
+    fileprivate func enter(_ shelf: String) { open.insert(shelf) }
+    fileprivate func leave(_ shelf: String) { open.remove(shelf) }
+    fileprivate func taken() { asked = nil }
+}
+
 /// Imports live only on this device, separate from the agent transcript.
 struct ModShelf: View {
     @Environment(\.modDraft) private var draft
@@ -1296,6 +1321,15 @@ struct ModShelf: View {
         #endif
     }
 
+    /// What a menu calls this chat: its session where that's known.
+    private var name: String {
+        #if os(macOS)
+        model?.currentSession?()?.id.uuidString ?? scope
+        #else
+        scope
+        #endif
+    }
+
     private func install(_ work: @escaping @Sendable () throws -> ClaudeDashboardImport) async {
         busy = true
         defer { busy = false }
@@ -1310,6 +1344,13 @@ struct ModShelf: View {
 
     var body: some View {
         VStack(spacing: 0) { shelf }
+            .onAppear { ModImports.shared.enter(name) }
+            .onDisappear { ModImports.shared.leave(name) }
+            .onChange(of: ModImports.shared.asked) { _, asked in
+                guard asked == name else { return }
+                ModImports.shared.taken()
+                if !busy { picking = true }
+            }
             .task(id: importScope) {
                 let loaded = await Task.detached { [importScope] in ClaudeDashboardImport.load(importScope) }.value
                 if !Task.isCancelled { imports = loaded }
@@ -1353,7 +1394,7 @@ struct ModShelf: View {
                             busy = true
                             guard let data = await reader.read(entry.path, 512 * 1024) else {
                                 busy = false
-                                problem = "Couldn’t read hooks/register.tsx. Check that the workspace is running, or import a local copy."
+                                problem = NSLocalizedString("Couldn’t read hooks/register.tsx. Check that the workspace is running, or import a local copy.", comment: "dashboard import")
                                 return
                             }
                             await install { try ClaudeDashboardImport.convert(data, name: plugin + ".tsx") }
@@ -1372,6 +1413,10 @@ struct ModShelf: View {
             }.padding(.horizontal, 12).padding(.vertical, 6)
             Divider()
         }
+        if !mods.isEmpty || busy { bar(mods) }
+    }
+
+    @ViewBuilder private func bar(_ mods: [AgentMod]) -> some View {
         VStack(spacing: 6) {
             HStack {
                 Menu {

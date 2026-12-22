@@ -50,7 +50,7 @@ const MAP: Record<string, L> = {
   'power': 'Power', 'restart': 'RotateCw', 'moon': 'Moon', 'moon.stars.fill': 'MoonStar', 'moon.fill': 'Moon', 'sun.max': 'Sun', 'circle': 'Circle', 'circle.fill': 'Circle',
   'circle.dashed': 'CircleDashed', 'circle.lefthalf.filled': 'CircleDot', 'square': 'Square', 'square.fill': 'Square', 'rectangle': 'RectangleHorizontal',
   'scissors': 'Scissors', 'wand.and.stars': 'WandSparkles', 'brain': 'Brain', 'brain.head.profile': 'Brain', 'atom': 'Atom', 'puzzlepiece': 'Puzzle', 'puzzlepiece.extension': 'Puzzle',
-  'puzzlepiece.extension.fill': 'Puzzle', 'curlybraces': 'Braces', 'chart.bar': 'ChartColumn', 'chart.bar.fill': 'ChartColumn', 'chart.xyaxis.line': 'ChartLine',
+  'puzzlepiece.extension.fill': 'Puzzle', 'curlybraces': 'Braces', 'chart.bar': 'ChartColumn', 'chart.bar.fill': 'ChartColumn', 'chart.xyaxis.line': 'ChartLine', 'chart.pie': 'ChartPie',
   'waveform': 'AudioWaveform', 'waveform.path.ecg': 'Activity', 'gauge': 'Gauge', 'speedometer': 'Gauge', 'hand.raised': 'Hand', 'hand.raised.fill': 'Hand',
   'nosign': 'Ban', 'slash.circle': 'Ban', 'trash.slash': 'Trash', 'archivebox': 'Archive', 'archivebox.fill': 'Archive', 'tray': 'Inbox', 'tray.full': 'Inbox',
   'square.split.2x1': 'Columns2', 'rectangle.split.3x1': 'Columns3', 'arrow.down.right.and.arrow.up.left': 'Minimize2', 'arrow.up.left.and.arrow.down.right': 'Maximize2',

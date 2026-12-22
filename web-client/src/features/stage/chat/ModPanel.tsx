@@ -1,6 +1,7 @@
 import {useImports,convertDashboard,pluginSource} from './dashboardImports';
 import {ModDiagram} from './ModDiagram';
 import {ModChart} from './ModChart';
+import {ModDonut} from './ModDonut';
 import {Spinner} from '../../../ui/kit';
 import {SF} from '../../../ui/icons';
 import {electron,saveFile,openExternal} from '../../../platform';
@@ -29,24 +30,38 @@ function Widgets({widgets}: {widgets: NonNullable<AgentMod['widgets']>}) {
   return <div ref={ref} style={{gridColumn:'1 / -1', minWidth:0}}/>;
 }
 
-function PlotViews({plot,preferHeatmap}:{plot:Plot;preferHeatmap:boolean}) {
+/** Whether a chart has no other to sit beside: charts pair up in order. */
+export function alone(charts:{kind:string}[],at:number) {
+  const broad=(i:number)=>charts[i].kind==='gantt'||charts[i].kind==='sankey';
+  let first=at;
+  while (first>0 && !broad(first-1)) first--;
+  return (at-first)%2===0 && (at+1===charts.length || broad(at+1));
+}
+
+function PlotViews({plot,preferHeatmap,wide}:{plot:Plot;preferHeatmap:boolean;wide:boolean}) {
   const [selected,setSelected]=useState<'chart'|'table'|'heatmap'>();
   const view=selected??(plot.kind==='table'?'table':plot.kind==='heatmap'||preferHeatmap?'heatmap':'chart');
   const grid=useMemo(()=>view==='chart'?null:[matrix(plot,view)],[plot,view]);
   const bars=!['line','area','point'].includes(plot.kind);
-  return <figure className="mod-card">
+  return <figure className={wide?'mod-card mod-wide':'mod-card'}>
     <figcaption className="mod-card-head"><strong>{plot.title}{grid && plot.unit?' · '+plot.unit:''}</strong>
-      <span className="mod-switch">{([['chart','Chart',bars?'chart.bar':'chart.xyaxis.line'],['heatmap','Heat map','square.grid.3x3'],['table','Table','tablecells']] as const).map(([v,name,icon])=>
+      <span className="mod-switch">{([['chart','Chart',plot.kind==='donut'?'chart.pie':bars?'chart.bar':'chart.xyaxis.line'],['heatmap','Heat map','square.grid.3x3'],['table','Table','tablecells']] as const).map(([v,name,icon])=>
         <button key={v} aria-pressed={view===v} aria-label={name} title={name} onClick={()=>setSelected(v)}><SF name={icon} size={12}/></button>)}</span>
     </figcaption>
-    {grid ? <Widgets widgets={grid}/> : <ModChart plot={plot}/>}
+    {grid ? <Widgets widgets={grid}/> : plot.kind==='donut' ? <ModDonut plot={plot}/> : <ModChart plot={plot}/>}
   </figure>;
 }
 
 export const ModSession = createContext('');
 const toneIcon = {good:'checkmark.circle.fill',warning:'exclamationmark.triangle.fill',bad:'xmark.octagon.fill'} as const;
-function Metric({row:r}:{row:AgentMod['rows'][number]}) {
+function Metric({row:r,tile=false}:{row:AgentMod['rows'][number];tile?:boolean}) {
   const tone = r.tone && r.tone!=='normal' ? r.tone : undefined;
+  if (tile) return <div className="mod-tile" data-tone={tone}>
+    <div><span>{r.label}</span><b className={[...r.value].length>36?'long':undefined}>{r.value}</b></div>
+    {r.percent != null ? <div className="mod-dial" role="progressbar" aria-label={r.label} aria-valuenow={r.percent} aria-valuemin={0} aria-valuemax={100}>
+      <svg viewBox="0 0 42 42" aria-hidden><circle cx="21" cy="21" r="18.5"/>{r.percent>0 && <circle cx="21" cy="21" r="18.5" pathLength="100" strokeDasharray={r.percent+' 100'}/>}</svg>{r.percent}</div>
+      : tone && <i className="mod-tone"><SF name={toneIcon[tone]} size={15}/></i>}
+  </div>;
   return <div className="mod-metric" data-tone={tone}>
     <span>{r.label}</span>
     <b className={[...r.value].length>36?'long':undefined}>{r.value}</b>
@@ -64,7 +79,9 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
   const charts = !!mod.charts?.length;
   const preferHeatmap = !!(mod.charts?.length===1 && 'series' in mod.charts[0] && !mod.widgets?.length
     && (heatmapTitle(mod.charts[0].title)||mod.media?.some(item=>heatmapTitle(item.title))));
-  const details = !!(mod.rows.length || mod.media?.length || mod.files?.length);
+  // A few figures lead, in a line; a long list, pictures and files go beside.
+  const leads = mod.rows.length>0 && mod.rows.length<=4;
+  const details = !!(mod.rows.length>4 || mod.media?.length || mod.files?.length);
   return <section className={'ac-mod'+(charts && details?' split-mod':'')}>
     <header><strong title={mod.title}>{mod.title}</strong>
       {dashboard && mod.note && <button className="btn small mod-info" title={mod.note} aria-expanded={detailsOpen}
@@ -76,19 +93,20 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
         setPrompt('');
       }}>Add to draft</button>}</div>}
     {mod.note && <p className={detailsOpen?'mod-note visible':'mod-note'}>{mod.note}</p>}
+    {leads && <div className="mod-tiles">{mod.rows.map((r,i)=><div className="mod-card" key={i}><Metric row={r} tile/></div>)}</div>}
     {mod.localHTML && <iframe sandbox="" referrerPolicy="no-referrer" title={mod.title}
       style={{border:0,width:'100%',height:dashboard?'calc(100vh - 120px)':'50vh',background:'white'}}
       srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">`+mod.localHTML}/>}
     {!!mod.widgets?.length && <div className="mod-card"><Widgets key={mod.id} widgets={mod.widgets}/></div>}
     {charts && <div className="mod-plots">
     {mod.charts?.map((plot,i)=>plot.kind==='gantt'||plot.kind==='sankey'
-      ? <ModDiagram key={i} plot={plot} tall={dashboard}/> : <PlotViews key={mod.id+i} plot={plot} preferHeatmap={preferHeatmap}/>)}
+      ? <ModDiagram key={i} plot={plot} tall={dashboard}/> : <PlotViews key={mod.id+i} plot={plot} preferHeatmap={preferHeatmap} wide={alone(mod.charts!,i)}/>)}
     </div>}
     {details && <div className="mod-details">
-    {mod.rows.length > 4 ? <div className="mod-card mod-list">
+    {mod.rows.length > 4 && <div className="mod-card mod-list">
       <label><SF name="magnifyingglass" size={12}/><input placeholder="Filter metrics" value={filter} onChange={e => setFilter(e.target.value)} /></label>
       {mod.rows.map((r,i) => (r.label+' '+r.value).toLowerCase().includes(filter.toLowerCase()) && <Metric key={i} row={r}/>)}
-    </div> : !!mod.rows.length && <div className="mod-tiles">{mod.rows.map((r,i)=><div className="mod-card" key={i}><Metric row={r}/></div>)}</div>}
+    </div>}
     {mod.media?.map((item,i)=>preferHeatmap && heatmapTitle(item.title)
       ? <details key={i+item.path}><summary>Original image</summary><ModPreview item={item}/></details>
       : <ModPreview key={i+item.path} item={item}/>)}
@@ -97,6 +115,7 @@ export function ModPanel({mod,dashboard=false}: {mod: AgentMod;dashboard?:boolea
   </section>;
 }
 
+const importable='.tsx,.jsx,.js,.ts,.json,.svg,.html,.htm';
 export function ModShelf({items}: {items: TranscriptItem[]}) {
   const session = useContext(ModSession);
   const key = 'agent-mod.pin.' + session;
@@ -129,16 +148,24 @@ export function ModShelf({items}: {items: TranscriptItem[]}) {
     }catch(e){setProblem(String(e).slice(0,320))}
     finally{setBusy(false)}
   }
+  function chosen(e:React.ChangeEvent<HTMLInputElement>) {
+    const file=e.target.files?.[0]; e.target.value=''; if(file)void importFile(file);
+  }
   function select(id:string) {
     setPin(id);
     try{localStorage.setItem(key,id)}catch{/* memory only */}
   }
   const active = mods.find(m => m.id === pin);
+  // The session's menu asks for a file: a chat with no Mod has no bar.
+  useEffect(()=>{
+    const ask=(e:Event)=>{ if((e as CustomEvent).detail===session) input.current?.click(); };
+    window.addEventListener('bromure:import-dashboard',ask);
+    return ()=>window.removeEventListener('bromure:import-dashboard',ask);
+  },[session]);
+  if (!mods.length && !busy && !problem && !(plugin && reader)) return <input type="file" hidden ref={input} accept={importable} onChange={chosen}/>;
   return <div className={expanded ? "ac-mod-shelf expanded" : "ac-mod-shelf"}>
     <div className="mod-controls">
-    <input type="file" hidden ref={input} accept=".tsx,.jsx,.js,.ts,.json,.svg,.html,.htm" onChange={e=>{
-      const file=e.target.files?.[0]; e.target.value=''; if(file)void importFile(file);
-    }}/>
+    <input type="file" hidden ref={input} accept={importable} onChange={chosen}/>
     <select disabled={busy} aria-label="Pinned mod" value={active?.id ?? ''} onChange={e=>{
       const id=e.target.value;
       if(id===':import')input.current?.click();

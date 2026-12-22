@@ -374,24 +374,26 @@
 .ac-mod, .mod-dashboard, .ac-mod-shelf {
   --mod-1: #5866FE; --mod-2: #00B894; --mod-3: #F47230; --mod-4: #1F9BD1; --mod-5: #E24D8B; --mod-6: #F2A600;
   --mod-neutral: #85888f; --mod-card: #fff; --mod-edge: var(--ac-hairline); --mod-rule: rgba(0, 0, 0, .07);
+  --mod-lift: inset 0 0 0 1px rgba(0, 0, 0, .06), 0 4px 18px rgba(0, 0, 0, .05); --mod-grid: rgba(0, 0, 0, .11);
   --mod-quiet: rgba(0, 0, 0, .05); --mod-hover: rgba(0, 0, 0, .085); --mod-raised: #fff; --mod-second: rgba(0, 0, 0, .52);
 }
 :root[data-theme="dark"] :is(.ac-mod, .mod-dashboard, .ac-mod-shelf) {
   --mod-1: #7480FF; --mod-2: #00A888; --mod-3: #E76624; --mod-4: #2B97CC; --mod-5: #E24D8B; --mod-6: #D28E05;
   --mod-neutral: #8d919b; --mod-card: #191D26; --mod-rule: rgba(255, 255, 255, .075);
+  --mod-lift: inset 0 1px 0 rgba(255, 255, 255, .07), inset 0 0 0 1px rgba(255, 255, 255, .06), 0 4px 18px rgba(0, 0, 0, .22); --mod-grid: rgba(255, 255, 255, .12);
   --mod-quiet: rgba(255, 255, 255, .06); --mod-hover: rgba(255, 255, 255, .1); --mod-raised: rgba(255, 255, 255, .14); --mod-second: rgba(255, 255, 255, .55);
 }
 
 /* The panel: a heading, then cards. */
 .ac-mod { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin: 6px 0; overflow-wrap: anywhere; font-size: 13px; }
 .ac-mod > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.ac-mod > header strong { font-size: 15px; font-weight: 600; letter-spacing: -.1px; }
+.ac-mod > header strong { font-size: 16px; font-weight: 600; letter-spacing: -.2px; }
 .ac-mod > header small { color: var(--label-tertiary); font-size: 11px; }
 .ac-mod p { margin: 0; white-space: pre-wrap; user-select: text; color: var(--mod-second); }
 .mod-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .mod-actions:empty { display: none; }
 .mod-plots, .mod-details { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.mod-card { margin: 0; padding: 16px; min-width: 0; border-radius: 14px; background: var(--mod-card); box-shadow: inset 0 0 0 1px var(--mod-edge); }
+.mod-card { margin: 0; padding: 16px; min-width: 0; border-radius: 18px; background: var(--mod-card); box-shadow: var(--mod-lift); }
 .mod-card-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 12px; }
 .mod-card-head strong { font-size: 13px; font-weight: 600; }
 .mod-draft { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
@@ -416,7 +418,9 @@
 .mod-legend i { width: 7px; height: 7px; border-radius: 50%; }
 .mod-legend b { display: block; font-size: 22px; line-height: 28px; font-weight: 600; letter-spacing: -.3px; }
 .mod-legend small { margin-left: 3px; font-size: 12px; font-weight: 500; letter-spacing: 0; color: var(--mod-second); }
-.mod-legend em { margin-left: auto; font-style: normal; font-size: 12px; line-height: 24px; font-variant-numeric: tabular-nums; color: var(--mod-second); }
+.mod-legend b em { display: inline-block; vertical-align: 3px; margin-left: 8px; padding: 0 7px; border-radius: 10px; background: var(--mod-quiet); font-size: 11px; font-weight: 500; line-height: 19px; letter-spacing: 0; }
+.mod-legend > em { margin-left: auto; font-size: 12px; line-height: 24px; }
+.mod-legend em { font-style: normal; font-variant-numeric: tabular-nums; color: var(--mod-second); }
 .mod-chart-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 10px; margin-top: 16px; font-size: 11px; line-height: 14px; color: var(--mod-second); }
 .mod-axis { position: relative; font-variant-numeric: tabular-nums; }
 .mod-axis span { position: absolute; right: 0; transform: translateY(-50%); }
@@ -425,12 +429,12 @@
 .mod-axis-x span { position: absolute; transform: translateX(-50%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mod-canvas { position: relative; height: 150px; cursor: crosshair; border-radius: 2px; }
 .mod-canvas > * { position: absolute; margin: 0; border: 0; pointer-events: none; }
-.mod-canvas hr { left: 0; right: 0; height: 1px; background: var(--mod-rule); }
+.mod-canvas hr { left: 0; right: 0; height: 1px; background: repeating-linear-gradient(to right, var(--mod-grid) 0 2px, transparent 2px 6px); }
 .mod-canvas hr.zero { background: color-mix(in srgb, currentColor 45%, transparent); }
 .mod-canvas hr.cursor { right: auto; top: 0; bottom: 0; width: 1px; height: auto; background: color-mix(in srgb, currentColor 40%, transparent); }
 .mod-canvas svg { inset: 0; width: 100%; height: 100%; overflow: visible; }
-.mod-canvas u { transform: translateX(-50%); border-radius: 4px 4px 0 0; transition: opacity .12s; }
-.mod-canvas u.down { border-radius: 0 0 4px 4px; }
+.mod-canvas u { transform: translateX(-50%); border-radius: 7px 7px 0 0; transition: opacity .12s; }
+.mod-canvas u.down { border-radius: 0 0 7px 7px; }
 .mod-canvas i { width: 8px; height: 8px; border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 0 2px var(--mod-card); }
 
 /* Flows and timelines. */
@@ -448,14 +452,40 @@
 
 /* Figures: a few are tiles, more are one list. */
 .mod-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-.mod-tiles .mod-card { padding: 14px; }
+.mod-tiles .mod-card { display: grid; padding: 16px; }
+.mod-tile { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.mod-tile > div:first-child { min-width: 0; }
+.mod-tile span { display: block; font-size: 12px; color: var(--mod-second); }
+.mod-tile b { display: block; margin-top: 3px; font-size: 24px; line-height: 30px; font-weight: 600; letter-spacing: -.4px; user-select: text; }
+.mod-tile b.long { font-size: 14px; line-height: 19px; letter-spacing: 0; }
+.mod-tone { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 50%; color: var(--tone); background: color-mix(in srgb, var(--tone) 13%, transparent); }
+.mod-dial { position: relative; display: grid; place-items: center; flex: none; width: 42px; height: 42px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.mod-dial svg { position: absolute; inset: 0; transform: rotate(-90deg); fill: none; stroke: var(--tone, var(--accent)); stroke-width: 5; stroke-linecap: round; }
+.mod-dial circle:first-child { stroke-opacity: .16; }
+.mod-dial circle { transition: stroke-dasharray .3s ease-out; }
+
+/* A donut: the ring, and the list that names its parts. */
+.mod-donut { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 16px 28px; flex: 1; }
+.mod-ring { position: relative; flex: 0 1 auto; width: clamp(150px, 42%, 280px); aspect-ratio: 1; }
+.mod-ring svg { display: block; width: 100%; height: 100%; container-type: normal; }
+.mod-ring :is(path, circle) { transition: opacity .15s; }
+.mod-ring > div { position: absolute; inset: 20%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; overflow: hidden; }
+.mod-ring b { font-size: 28px; line-height: 32px; font-weight: 600; letter-spacing: -.8px; font-variant-numeric: tabular-nums; }
+.mod-ring span { max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--mod-second); }
+.mod-donut ul { flex: 1 1 210px; max-width: 420px; margin: 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.mod-donut li { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; transition: background .15s; }
+.mod-donut li[data-on] { background: var(--mod-quiet); }
+.mod-donut li i { flex: none; width: 4px; height: 16px; border-radius: 2px; }
+.mod-donut li span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mod-donut li em { font-style: normal; color: var(--mod-second); }
+.mod-donut li b { min-width: 44px; text-align: right; font-weight: 600; }
 .mod-metric { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; }
 .mod-metric > span { grid-column: 1 / -1; font-size: 12px; color: var(--mod-second); }
 .mod-metric > b { font-size: 20px; line-height: 25px; font-weight: 600; letter-spacing: -.2px; user-select: text; }
 .mod-metric > b.long { font-size: 14px; line-height: 19px; letter-spacing: 0; }
-.mod-metric[data-tone=good] { --tone: var(--green); }
-.mod-metric[data-tone=warning] { --tone: var(--orange); }
-.mod-metric[data-tone=bad] { --tone: var(--red); }
+:is(.mod-metric, .mod-tile)[data-tone=good] { --tone: var(--green); }
+:is(.mod-metric, .mod-tile)[data-tone=warning] { --tone: var(--orange); }
+:is(.mod-metric, .mod-tile)[data-tone=bad] { --tone: var(--red); }
 .mod-metric > svg, .mod-metric > .sf { color: var(--tone); }
 .mod-meter { grid-column: 1 / -1; height: 5px; margin-top: 5px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--tone, var(--accent)) 16%, transparent); }
 .mod-meter i { display: block; height: 100%; border-radius: 3px; background: var(--tone, var(--accent)); transition: width .3s ease-out; }
@@ -487,9 +517,9 @@
 
 /* The dashboard keeps the chart and supporting readings in view together. */
 .ac-mod-shelf, .chat-column { container-type: inline-size; }
-.mod-dashboard { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; padding: 14px clamp(20px, 3vw, 44px) 28px; background: var(--ac-canvas); }
+.mod-dashboard { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; padding: 14px clamp(20px, 3vw, 44px) 28px; background: radial-gradient(720px circle at 0 0, color-mix(in srgb, var(--mod-1) 9%, transparent), transparent) var(--ac-canvas); }
 .mod-dashboard .ac-mod { gap: 16px; margin-top: 16px; }
-.mod-dashboard .ac-mod > header strong { font-size: 26px; line-height: 32px; letter-spacing: -.5px; }
+.mod-dashboard .ac-mod > header strong { font-size: 30px; line-height: 36px; font-weight: 700; letter-spacing: -.8px; }
 .mod-dashboard :is(.mod-plots, .mod-details) { gap: 16px; }
 .mod-dashboard .mod-plots .mod-card { padding: 22px; }
 .mod-dashboard .mod-card-head strong { font-size: 15px; }
@@ -498,13 +528,33 @@
 .mod-dashboard .mod-legend small { font-size: 17px; letter-spacing: 0; }
 .mod-dashboard .mod-canvas, .expanded .mod-canvas { height: clamp(210px, 38vh, 610px); }
 .mod-dashboard .mod-media :is(img, video) { max-height: 70vh; }
+.mod-dashboard .mod-plots:has(> :nth-child(2)) .mod-canvas { height: clamp(200px, 30vh, 290px); }
+/* The commands sit at the title's right while there's room. */
+@container (min-width: 620px) {
+  .ac-mod:not(.split-mod):not(:has(> .mod-actions:empty)) { grid-template-columns: minmax(0, 1fr) auto; }
+  .ac-mod:not(.split-mod) > * { grid-column: 1 / -1; }
+  .ac-mod:not(.split-mod) > header { grid-area: 1 / 1; align-self: center; }
+  .ac-mod:not(.split-mod) > header:has(+ .mod-actions:empty) { grid-column: 1 / -1; }
+  .ac-mod:not(.split-mod) > .mod-actions { grid-area: 1 / 2; align-items: center; }
+  .ac-mod > header:has(+ .mod-actions:not(:empty)) small { display: none; }
+}
+/* Four that don't fit in a line are two and two, never three and one. */
+@container (max-width: 819px) { .mod-tiles:has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.mod-dashboard .mod-ring b { font-size: 34px; line-height: 38px; }
+/* Two charts side by side where both can be read. A flow or a timeline needs
+   the whole width; so does the one left over. */
+@container (min-width: 820px) {
+  .ac-mod:not(.split-mod) .mod-plots:has(> :nth-child(2)) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ac-mod:not(.split-mod) .mod-plots > :is(.mod-diagram, .mod-wide) { grid-column: 1 / -1; }
+  .ac-mod .mod-plots > .mod-card:has(.mod-donut) { display: flex; flex-direction: column; }
+}
 @container (min-width: 900px) {
   .mod-dashboard .split-mod { grid-template-columns: minmax(0, 1fr) min(32%, 400px); }
-  .mod-dashboard .split-mod > :is(p, .mod-draft, .mod-card) { grid-column: 1 / -1; }
+  .mod-dashboard .split-mod > :is(p, .mod-draft, .mod-card, .mod-tiles) { grid-column: 1 / -1; }
   .mod-dashboard .split-mod > header { grid-area: 1 / 1; }
   .mod-dashboard .split-mod > .mod-actions { grid-area: 1 / 2; justify-content: flex-end; align-items: center; }
   .mod-dashboard .split-mod > header:has(+ .mod-actions:empty) { grid-column: 1 / -1; }
-  .mod-dashboard .split-mod .mod-canvas { height: clamp(230px, calc(100vh - 430px), 640px); }
+  .mod-dashboard .split-mod .mod-canvas { height: clamp(230px, calc(100vh - 500px), 640px); }
   .mod-dashboard .split-mod .mod-details { align-self: start; }
 }
 

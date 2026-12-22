@@ -8,7 +8,7 @@ extension ACAppDelegate {
 
 /// Exercise the real Mod renderer without a running VM or an agent account.
 private struct ModGallery: View {
-    @State private var kind = "line"
+    @State private var kind = "overview"
     @State private var run = 0
     @State private var imported: AgentMod?
     @State private var picking = false
@@ -65,7 +65,7 @@ private struct ModGallery: View {
                     }
                 }.padding()
             }
-            Text(imported == nil ? "Sample data · Select a chart point to inspect it. Actions preview a prompt and never send it." : "Preview only · To keep this dashboard, import it from Mods in a session.")
+            Text(imported == nil ? "Sample data · Select a chart point to inspect it. Actions preview a prompt and never send it." : "Preview only · To keep this dashboard, import it from a session’s menu.")
                 .font(.callout).foregroundStyle(.secondary).padding(10)
         }.frame(minWidth: 510, idealWidth: 680, maxWidth: .infinity, minHeight: 400, idealHeight: 760, maxHeight: .infinity)
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data, .folder]) { result in
@@ -85,7 +85,7 @@ private struct ModGallery: View {
 
 /// The gallery's sample panels, one per kind of chart and one of widgets.
 enum ModSamples {
-    static let kinds = ["line", "area", "bar", "point", "heatmap", "table", "sankey", "gantt", "widgets"]
+    static let kinds = ["overview", "line", "area", "bar", "donut", "point", "heatmap", "table", "sankey", "gantt", "widgets"]
 
     static func panel(_ kind: String, run: Int) -> AgentMod? {
         if kind == "widgets" {
@@ -106,8 +106,38 @@ enum ModSamples {
             """#
             return AgentMod.parse("show_mod", demo)
         }
+        if kind == "overview" {
+            let up = Double(run)
+            let hosts = ["Ubuntu 24.04", "Ubuntu 22.04", "Debian 12", "macOS 15", "RHEL 9", "Windows 11", "Alpine", "FreeBSD"]
+            let payload: [String: Any] = [
+                "id": "fleet", "title": "Fleet overview", "note": "Sample data · Last 12 hours",
+                "rows": [["label": "Hosts online", "value": "\(182 + run)", "tone": "good"],
+                         ["label": "Patched", "value": "169 of 184", "percent": 92],
+                         ["label": "Disk used", "value": "7.4 TB", "percent": 78, "tone": "warning"],
+                         ["label": "Open alerts", "value": "3", "tone": "bad"]],
+                "charts": [
+                    ["title": "Requests", "kind": "area", "unit": "k/min",
+                     "labels": (8..<20).map { "\($0):00" },
+                     "series": [["name": "Requests", "values": [18, 24, 31, 29, 36, 42, 39, 47, 52, 49, 58, 64].map { $0 + up }]]],
+                    ["title": "Hosts by system", "kind": "donut", "unit": "hosts", "labels": hosts,
+                     "series": [["name": "Hosts", "values": [68 + up, 41, 29, 18, 13, 8, 4, 3]]]],
+                    ["title": "Alerts by severity", "kind": "bar", "labels": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                     "series": [["name": "Warning", "values": [8, 6, 9, 5, 7, 3, 2]], ["name": "Critical", "values": [2, 1, 3, 1, 2, 0, 1]]]],
+                    ["title": "Response time", "kind": "line", "unit": "ms",
+                     "labels": (8..<20).map { "\($0):00" },
+                     "series": [["name": "p95", "values": [210, 198, 240, 225, 190, 182, 205, 176, 168, 172, 159, 151]],
+                                ["name": "Median", "values": [84, 80, 92, 88, 76, 74, 81, 70, 68, 69, 64, 61]]]]] as [[String: Any]],
+                "actions": [["label": "Explain alerts", "prompt": "What caused the three open alerts?"]]
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+            return AgentMod.parse("show_mod", String(decoding: data, as: UTF8.self))
+        }
         let chart: [String: Any]
         switch kind {
+        case "donut":
+            chart = ["title": "Hosts by system", "kind": "donut", "unit": "hosts",
+                     "labels": ["Ubuntu", "Debian", "RHEL", "macOS", "Windows"],
+                     "series": [["name": "Hosts", "values": [42 + run, 18, 12, 9, 6]]]]
         case "sankey":
             let links: [(String, String, Double)] = [
                 ("Search", "Signed up", 420), ("Referral", "Signed up", 260), ("Ads", "Signed up", 180), ("Ads", "Left", 140),
@@ -214,10 +244,10 @@ enum ModGalleryPreview {
         let reader = ModSamples.reader(run: 0)
         if window {
             return (AnyView(DashboardLayout(mod: mod, compact: false).environment(\.displayFileReader, reader)),
-                    NSSize(width: 1120, height: 780))
+                    NSSize(width: 1120, height: kind == "overview" ? 960 : 780))
         }
         return (AnyView(VStack { ModPanel(mod: mod).environment(\.displayFileReader, reader); Spacer(minLength: 0) }.padding(20)
-                    .background(Color.platformWindowBackground)),
-                NSSize(width: 680, height: 760))
+                    .background(ModBackdrop())),
+                NSSize(width: 680, height: kind == "overview" ? 1240 : 760))
     }
 }
