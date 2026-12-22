@@ -9,6 +9,7 @@ struct TranslationCoverageTests {
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Sources")
     static let languages = ["fr", "de", "es", "pt", "ja", "zh-Hans", "zh-Hant"]
+    static let views: Set = ["ProfileViews.swift", "OpenShellPolicyEditor.swift", "PolicyDrawer.swift", "DockerDashboard.swift", "TraceView.swift"]
     /// Names that read the same everywhere.
     static let untranslated: Set = ["Hermes Agent", "OpenShell + Sentry"]
 
@@ -29,6 +30,13 @@ struct TranslationCoverageTests {
                 let words = key.replacingOccurrences(of: #"%[\d$.]*l*[@dufsx]"#, with: "", options: .regularExpression)
                 guard !key.contains("\\("), words.range(of: "[A-Za-z]{2}", options: .regularExpression) != nil else { continue }
                 used[key] = file.lastPathComponent
+            }
+            // The settings' and the sandbox's own views: a row's texts are
+            // looked up by the parameter that takes them.
+            guard Self.views.contains(file.lastPathComponent) else { continue }
+            for m in text.matches(of: #/\b(?:caption|info|title|subtitle|text): "((?:[^"\\\n]|\\.)*)"/#) where !m.1.contains("\\(") {
+                let key = Self.unescaped(String(m.1))
+                if key.contains(#/[A-Za-z]{3}/#) { used[key] = file.lastPathComponent }
             }
         }
         #expect(used.count > 100)

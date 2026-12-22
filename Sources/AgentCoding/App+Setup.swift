@@ -85,8 +85,8 @@ extension ACAppDelegate {
     }
 
     private func renderInitializing(
-        title: String = "Building base image",
-        subtitle: String = "This is the one-time install. Don't close the window."
+        title: String = NSLocalizedString("Building base image", comment: "setup window"),
+        subtitle: String = NSLocalizedString("This is the one-time install. Don't close the window.", comment: "setup window")
     ) {
         guard let win = mainWindow else { return }
         win.title = "Bromure Agentic Coding — Setup"
@@ -264,8 +264,8 @@ extension ACAppDelegate {
         armLocalNetworkWarning()
         ensureInstallWindow()
         renderInitializing(
-            title: "Installing recommended packages",
-            subtitle: "The base image is being amended. Existing workspaces keep working."
+            title: NSLocalizedString("Installing recommended packages", comment: "setup window"),
+            subtitle: NSLocalizedString("The base image is being amended. Existing workspaces keep working.", comment: "setup window")
         )
         NSApp.activate(ignoringOtherApps: true)
 

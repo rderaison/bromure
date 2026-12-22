@@ -911,3 +911,12 @@
 "Downloading face swap models…" = "Téléchargement des modèles d’échange de visage…";
 "Done" = "Terminé";
 "Face swap requires two AI models (~500 MB total). They will be downloaded from Hugging Face and stored locally." = "L’échange de visage nécessite deux modèles d’IA (environ 500 Mo au total). Ils seront téléchargés depuis Hugging Face et stockés localement.";
+"Origin" = "Origine";
+"Request Headers" = "En-têtes de requête";
+"Request Body" = "Corps de la requête";
+"Response Headers" = "En-têtes de réponse";
+"Response Body" = "Corps de la réponse";
+"Captured Form Fields" = "Champs de formulaire capturés";
+"POST Data vs Form Values" = "Données POST et valeurs du formulaire";
+"Navigation Flow" = "Flux de navigation";
+"Request Tree" = "Arborescence des requêtes";

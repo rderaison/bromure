@@ -911,3 +911,12 @@
 "Downloading face swap models…" = "正在下載換臉模型…";
 "Done" = "完成";
 "Face swap requires two AI models (~500 MB total). They will be downloaded from Hugging Face and stored locally." = "換臉需要兩個 AI 模型（共約 500 MB）。模型將從 Hugging Face 下載並儲存在本機。";
+"Origin" = "來源";
+"Request Headers" = "請求標頭";
+"Request Body" = "請求內文";
+"Response Headers" = "回應標頭";
+"Response Body" = "回應內文";
+"Captured Form Fields" = "擷取的表單欄位";
+"POST Data vs Form Values" = "POST 資料與表單值比較";
+"Navigation Flow" = "導覽流程";
+"Request Tree" = "請求樹狀圖";
