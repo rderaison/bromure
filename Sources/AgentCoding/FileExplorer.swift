@@ -229,6 +229,10 @@ final class FileExplorerModel {
     /// A repository's `git status` failed (see `RepoGitPrograms.failedStatus`):
     /// its changes aren't marked — not "nothing changed".
     private(set) var statusFailed = false
+    /// Status reads in a row that got no answer.
+    @ObservationIgnored private var statusMisses = 0
+    /// The last listing, to redraw the tree when the status lands.
+    @ObservationIgnored private var listings: [String: [(name: String, isDir: Bool)]] = [:]
     /// True until the first listing for the current repo lands.
     private(set) var loading = false
     /// File count cap hit — tree truncated (giant repos).
@@ -395,6 +399,41 @@ final class FileExplorerModel {
         return try await execProvider(profileID, command, timeout)
     }
 
+    /// How long a listing may stay unanswered before it's asked for again.
+    static let secondAsk: TimeInterval = 6
+
+    /// Run a command that only reads, asked again once when the first request
+    /// fails or stays unanswered: one lost on a link that has silently died
+    /// would otherwise be waited on for its whole timeout, while a new one
+    /// gets through. The first answer counts.
+    private func execRead(_ command: String, timeout: Int, again: TimeInterval = secondAsk) async throws -> String {
+        let (answers, box) = AsyncStream<Result<String, Error>?>.makeStream()
+        func ask() {
+            Task {
+                do { box.yield(.success(try await exec(command, timeout: timeout))) }
+                catch { box.yield(.failure(error)) }
+            }
+        }
+        ask()
+        let timer = Task {
+            try await Task.sleep(nanoseconds: UInt64(again * 1_000_000_000))
+            box.yield(nil)
+        }
+        defer { timer.cancel() }
+        var asked = 1, failed = 0
+        for await answer in answers {
+            switch answer {
+            case .success(let out)?: return out
+            case .failure(let error)?:
+                failed += 1
+                if failed == 2 { throw error }
+            case nil: break
+            }
+            if asked == 1 { asked = 2; ask() }
+        }
+        throw CancellationError()
+    }
+
     /// Point the pane at the active tab: its folder, and the repo it sits in
     /// when it does. A hand-picked folder ("..", entering one) survives
     /// refreshes and is dropped when the tab's context changes. A nil cwd
@@ -459,6 +498,9 @@ final class FileExplorerModel {
         rootNodes = []
         statuses = [:]
         statusOrigins = [:]
+        statusFailed = false
+        statusMisses = 0
+        listings = [:]
         expandedDirs = []
         selectedPath = nil
         detail = .none
@@ -477,13 +519,14 @@ final class FileExplorerModel {
         await refresh()
     }
 
-    /// Re-list the folder (one level, plus every unfolded folder), find the
-    /// repositories in play and their git status — one guest round-trip,
-    /// safe on a timer. "In play" = the repo the folder sits in, plus the
-    /// repo of every unfolded folder: browsing the home and unfolding a
-    /// project in it shows that project's changes. The whole payload is
-    /// base64-wrapped in the guest: filenames are raw bytes, and one
-    /// non-UTF-8 name must not poison the channel.
+    /// Re-list the folder (one level, plus every unfolded folder), then read
+    /// the git status of the repositories in play -- safe on a timer. "In
+    /// play" = the repo the folder sits in, plus the repo of every unfolded
+    /// folder: browsing the home and unfolding a project in it shows that
+    /// project's changes. Two round trips: the files show as soon as they're
+    /// listed, whatever git takes (or never answers) in a big repository.
+    /// Both payloads are base64-wrapped in the guest: filenames are raw
+    /// bytes, and one non-UTF-8 name must not poison the channel.
     func refresh() async {
         guard let root else { return }
         refreshGeneration += 1
@@ -491,73 +534,116 @@ final class FileExplorerModel {
         refreshInFlight = true
         defer { if generation == refreshGeneration { refreshInFlight = false } }
         let dirs = [root] + expandedDirs.sorted().map { (root as NSString).appendingPathComponent($0) }
-        // Each folder: "\002<path>\001<type><name>\0…" — `find -L` so a
-        // symlinked folder (a shared folder) reads as a folder; .git hidden.
+        let repos: [String]
+        do {
+            let out = try await GuestPriority.$current.withValue(.user) {
+                try await execRead(Self.listCommand(root: root, dirs: dirs), timeout: 15)
+            }
+            guard generation == refreshGeneration, root == self.root else { return }
+            let listed = Self.parseListing(out)
+            repoRoot = listed.toplevel
+            repos = listed.repos
+            listings = listed.byDir
+        } catch {
+            guard generation == refreshGeneration else { return }
+            loadError = error.localizedDescription
+            loading = false
+            return
+        }
+        // The marks of the last status stay until the new one is in.
+        rootNodes = Self.buildTree(root: root, listings: listings, expanded: expandedDirs, statuses: statuses)
+        truncated = false
+        loadError = nil
+        loading = false
+
+        var sections: [(toplevel: String, porcelain: String)] = []
+        do {
+            if !repos.isEmpty { sections = Self.parseSections(try await exec(Self.statusCommand(repos: repos))) }
+            guard generation == refreshGeneration, root == self.root else { return }
+            statusMisses = 0
+        } catch {
+            guard generation == refreshGeneration, root == self.root else { return }
+            // One lost answer keeps the marks; without any, or twice in a
+            // row, say they aren't known.
+            statusMisses += 1
+            if statusMisses < 2, !statuses.isEmpty { return }
+            setStatuses([:], [:], root: root)
+            statusFailed = true
+            return
+        }
+        let (mapped, origins) = Self.mapStatuses(root: root, sections: sections)
+        setStatuses(mapped, origins, root: root)
+        statusFailed = Self.statusFailed(in: sections)
+        // The selected file's change state may have moved under us (the
+        // agent edited it) — re-pull the detail so the diff stays live.
+        if selectedPath != nil { await loadDetail() }
+    }
+
+    private func setStatuses(_ mapped: [String: GitFileStatus],
+                             _ origins: [String: (repo: String, path: String)], root: String) {
+        let changed = mapped != statuses
+        statuses = mapped
+        statusOrigins = origins
+        if changed {
+            rootNodes = Self.buildTree(root: root, listings: listings, expanded: expandedDirs, statuses: mapped)
+        }
+    }
+
+    /// "<toplevel>\003", each folder as "\002<path>\001<type><name>\0…", then
+    /// "\003" and the distinct repositories among them, one a line. `find -L`
+    /// so a symlinked folder (a shared folder) reads as a folder; .git hidden.
+    nonisolated static func listCommand(root: String, dirs: [String]) -> String {
         let listing = dirs.map { d in
             let q = shellQuote(d)
             return "printf '\\002%s\\001' \(q); find -L \(q) -mindepth 1 -maxdepth 1 ! -name .git "
                 + "-printf '%y%f\\0' 2>/dev/null"
         }.joined(separator: "; ")
-        let q = shellQuote(root)
-        // Then, per distinct repository among those folders:
-        // "\002<toplevel>\001<status --porcelain -z>".
-        let probe = dirs.map(shellQuote).joined(separator: " ")
-        let cmd = "{ t=$(git -C \(q) rev-parse --show-toplevel 2>/dev/null); printf '%s\\003' \"$t\"; "
-            + "\(listing); printf '\\003'; "
-            + "for d in \(probe); do git -C \"$d\" rev-parse --show-toplevel 2>/dev/null; done | sort -u "
-            + "| while IFS= read -r r; do [ -n \"$r\" ] || continue; printf '\\002%s\\001' \"$r\"; "
+        return "{ t=$(git -C \(shellQuote(root)) rev-parse --show-toplevel 2>/dev/null); printf '%s\\003' \"$t\"; "
+            + "\(listing); printf '\\003'; for d in \(dirs.map(shellQuote).joined(separator: " ")); "
+            + "do git -C \"$d\" rev-parse --show-toplevel 2>/dev/null; done | sort -u; true; } | base64 -w0"
+    }
+
+    /// Per repository: "\002<toplevel>\001<status --porcelain -z>".
+    nonisolated static func statusCommand(repos: [String]) -> String {
+        "{ for r in \(repos.map(shellQuote).joined(separator: " ")); do printf '\\002%s\\001' \"$r\"; "
             // The repository's own programs never run (RepoGitPrograms).
             // A status that fails says so (a NUL-ended failure entry): its
             // empty output read as "nothing changed" and hid every edit.
             + "\(RepoGitPrograms.off("\"$r\""))git -C \"$r\" status --porcelain -z --ignore-submodules=dirty 2>/dev/null "
             + "|| printf '%s\\0' \(shellQuote(RepoGitPrograms.statusFailedLine)); \(RepoGitPrograms.dirtySubmodules("\"$r\"", nul: true))done; true; } | base64 -w0"
-        do {
-            let out = try await exec(cmd)
-            guard generation == refreshGeneration, root == self.root else { return }
-            let data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
-            let parts = data.split(separator: UInt8(0x03), maxSplits: 2, omittingEmptySubsequences: false)
-            let toplevel = parts.first.map {
-                String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            } ?? ""
-            repoRoot = toplevel.isEmpty ? nil : toplevel
-            // Statuses come repo-relative; the tree is root-relative.
-            var sections: [(toplevel: String, porcelain: String)] = []
-            if parts.count > 2 {
-                for section in parts[2].split(separator: UInt8(0x02), omittingEmptySubsequences: true) {
-                    let kv = section.split(separator: UInt8(0x01), maxSplits: 1, omittingEmptySubsequences: false)
-                    guard let first = kv.first else { continue }
-                    let top = String(decoding: first, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                    sections.append((top, kv.count > 1 ? String(decoding: kv[1], as: UTF8.self) : ""))
+    }
+
+    nonisolated static func parseListing(_ out: String)
+        -> (toplevel: String?, byDir: [String: [(name: String, isDir: Bool)]], repos: [String]) {
+        let data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
+        let parts = data.split(separator: UInt8(0x03), maxSplits: 2, omittingEmptySubsequences: false)
+        func text(_ d: Data) -> String {
+            String(decoding: d, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let toplevel = parts.first.map(text) ?? ""
+        var byDir: [String: [(name: String, isDir: Bool)]] = [:]
+        if parts.count > 1 {
+            for section in parts[1].split(separator: UInt8(0x02), omittingEmptySubsequences: true) {
+                let kv = section.split(separator: UInt8(0x01), maxSplits: 1, omittingEmptySubsequences: false)
+                guard let first = kv.first else { continue }
+                let entries = kv.count > 1 ? kv[1].split(separator: UInt8(0)) : []
+                byDir[String(decoding: first, as: UTF8.self)] = entries.compactMap { e in
+                    guard let t = e.first else { return nil }
+                    return (String(decoding: e.dropFirst(), as: UTF8.self), t == UInt8(ascii: "d"))
                 }
             }
-            let (mapped, origins) = Self.mapStatuses(root: root, sections: sections)
-            statuses = mapped
-            statusOrigins = origins
-            statusFailed = Self.statusFailed(in: sections)
-            var byDir: [String: [(name: String, isDir: Bool)]] = [:]
-            if parts.count > 1 {
-                for section in parts[1].split(separator: UInt8(0x02), omittingEmptySubsequences: true) {
-                    let kv = section.split(separator: UInt8(0x01), maxSplits: 1, omittingEmptySubsequences: false)
-                    guard let first = kv.first else { continue }
-                    let dpath = String(decoding: first, as: UTF8.self)
-                    let entries = kv.count > 1 ? kv[1].split(separator: UInt8(0)) : []
-                    byDir[dpath] = entries.compactMap { e in
-                        guard let t = e.first else { return nil }
-                        return (String(decoding: e.dropFirst(), as: UTF8.self), t == UInt8(ascii: "d"))
-                    }
-                }
-            }
-            rootNodes = Self.buildTree(root: root, listings: byDir, expanded: expandedDirs, statuses: mapped)
-            truncated = false
-            loadError = nil
-            loading = false
-            // The selected file's change state may have moved under us (the
-            // agent edited it) — re-pull the detail so the diff stays live.
-            if selectedPath != nil { await loadDetail() }
-        } catch {
-            guard generation == refreshGeneration else { return }
-            loadError = error.localizedDescription
-            loading = false
+        }
+        let repos = parts.count > 2 ? text(parts[2]).split(separator: "\n").map(String.init) : []
+        return (toplevel.isEmpty ? nil : toplevel, byDir, repos)
+    }
+
+    nonisolated static func parseSections(_ out: String) -> [(toplevel: String, porcelain: String)] {
+        let data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
+        return data.split(separator: UInt8(0x02), omittingEmptySubsequences: true).compactMap { section in
+            let kv = section.split(separator: UInt8(0x01), maxSplits: 1, omittingEmptySubsequences: false)
+            guard let first = kv.first else { return nil }
+            return (String(decoding: first, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines),
+                    kv.count > 1 ? String(decoding: kv[1], as: UTF8.self) : "")
         }
     }
 

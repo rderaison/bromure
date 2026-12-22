@@ -2031,7 +2031,8 @@ public actor Daemon {
 
     /// `POST /vms/{id}/exec` `{command, argv?, timeout?}` →
     /// `{stdout, stderr, exitCode}`; 409 when the VM isn't running, 502 when
-    /// its shell agent doesn't come up within 10 s.
+    /// no connection to its shell agent comes free in time (`priority`:
+    /// GuestPriority, who gets the next one first).
     // partial: no dead-pool flush-and-retry beyond GuestShell's pre-write skip
     // @port ACAutomationServer.handleExec(fd: Int32, profileID: String, bodyJSON: [String:Any]) h=009a8b0b81d659a5 @7dd92fdf
     // partial: exec answers 409 with state off/suspended at once from the VM record
@@ -2048,14 +2049,17 @@ public actor Daemon {
             return .error(409, "VM '\(rec.name)' is \(s)", ["state": .string(s)])
         }
         let timeout = body["timeout"]?.intValue(in: 0...1_000_000) ?? 30
+        let priority = body["priority"]?.intValue(in: 0...2).flatMap(GuestPriority.init(rawValue:)) ?? .normal
         do {
-            let r = try await l.shell.exec(command, timeout: timeout, wait: .seconds(10))
+            let r = try await GuestPriority.$current.withValue(priority) {
+                try await l.shell.exec(command, timeout: timeout, wait: .seconds(GuestPriority.wait))
+            }
             return ControlResponse(200, ["stdout": .string(r.stdout), "stderr": .string(r.stderr),
                                          "exitCode": .number(Double(r.exitCode))])
         } catch GuestShell.ShellError.noReply(let why) {
             return .error(502, "The command may have run; no reply from '\(rec.name)' (\(why)). Not retried.")
         } catch {
-            return .error(502, "No shell connection for '\(rec.name)' after 10s — its shell agent hasn't come up yet.")
+            return .error(502, "No shell connection for '\(rec.name)' in \(Int(GuestPriority.wait)) s — it's busy, or its shell agent hasn't come up yet.")
         }
     }
 

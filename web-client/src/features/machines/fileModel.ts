@@ -76,6 +76,43 @@ const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
 export const VIDEO = /\.(mp4|m4v|mov)$/i;
 const MAX_PREVIEW = 512 * 1024, MAX_DIFF = 1024 * 1024, CHUNK = 6 * 1024 * 1024, MAX_IMAGE = 25 * 1024 * 1024, MAX_VIDEO = 500 * 1024 * 1024;
 
+/** How long a listing may stay unanswered before it's asked for again. */
+const SECOND_ASK_MS = 6000;
+
+/** FileExplorerModel.listCommand: the folder's repository, each folder's
+ *  entries, then the distinct repositories among them, one a line. */
+export function listCommand(root: string, dirs: string[]): string {
+  const listing = dirs.map(d => `printf '\\002%s\\001' ${q(d)}; find -L ${q(d)} -mindepth 1 -maxdepth 1 ! -name .git -printf '%y%f\\0' 2>/dev/null`).join('; ');
+  return `{ t=$(git -C ${q(root)} rev-parse --show-toplevel 2>/dev/null); printf '%s\\003' "$t"; ${listing}; printf '\\003'; `
+    + `for d in ${dirs.map(q).join(' ')}; do git -C "$d" rev-parse --show-toplevel 2>/dev/null; done | sort -u; true; } | base64 -w0`;
+}
+
+/** FileExplorerModel.statusCommand: each repository's porcelain status. */
+export function statusCommand(repos: string[]): string {
+  return `{ for r in ${repos.map(q).join(' ')}; do printf '\\002%s\\001' "$r"; `
+    + `${RepoGitPrograms.off('"$r"')}git -C "$r" status --porcelain -z --ignore-submodules=dirty 2>/dev/null `
+    + `|| printf '%s\\0' ${q(RepoGitPrograms.statusFailedLine)}; ${RepoGitPrograms.dirtySubmodules('"$r"', true)}done; true; } | base64 -w0`;
+}
+
+function parseListing(out: string) {
+  const parts = splitBytes(b64ToBytes(out), 0x03, 3);
+  const text = (b?: Uint8Array) => (b ? decodeUTF8(b).trim() : '');
+  const byDir = new Map<string, { name: string; isDir: boolean }[]>();
+  if (parts.length > 1) for (const sec of splitBytes(parts[1], 0x02).filter(s => s.length)) {
+    const [k, v] = splitBytes(sec, 0x01, 2);
+    const entries = v ? splitBytes(v, 0).filter(e => e.length) : [];
+    byDir.set(decodeUTF8(k), entries.map(e => ({ name: decodeUTF8(e.subarray(1)), isDir: e[0] === 0x64 /* d */ })));
+  }
+  return { top: text(parts[0]) || null, byDir, repos: text(parts[2]).split('\n').filter(Boolean) };
+}
+
+function parseSections(out: string) {
+  return splitBytes(b64ToBytes(out), 0x02).filter(s => s.length).map(sec => {
+    const [k, v] = splitBytes(sec, 0x01, 2);
+    return { top: decodeUTF8(k).trim(), porcelain: v ? decodeUTF8(v) : '' };
+  });
+}
+
 export class FileExplorerModel {
   profileID: string | null = null;
   root: string | null = null;
@@ -114,9 +151,26 @@ export class FileExplorerModel {
   get canTransfer() { return !!this.root && !!this.profileID; }
   get selectionHasDiff() { const s = this.selectedPath ? this.statuses.get(this.selectedPath) : undefined; return !!s && s !== 'untracked' && s !== 'added'; }
 
-  private exec(cmd: string, timeout = 30) {
+  private exec(cmd: string, timeout = 30, priority = 1) {
     if (!this.profileID) return Promise.reject(new Error('The machine isn\'t running.'));
-    return this.host.guestExec(this.profileID, cmd, timeout);
+    return this.host.guestExec(this.profileID, cmd, timeout, priority);
+  }
+  /** Run a command that only reads, asked again once when the first request
+   *  fails or stays unanswered: one lost on a link that has silently died
+   *  would be waited on for its whole timeout. The first answer counts. */
+  private execRead(cmd: string, timeout: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let asked = 0, failed = 0;
+      const ask = () => {
+        asked++;
+        this.exec(cmd, timeout, 2).then(resolve, e => {
+          if (++failed === 2) reject(e); else again();
+        }).finally(() => clearTimeout(timer));
+      };
+      const again = () => { if (asked === 1) ask(); };
+      const timer = setTimeout(again, SECOND_ASK_MS);
+      ask();
+    });
   }
   private fileOp(op: Record<string, unknown>, timeout = 30) {
     if (!this.profileID) return Promise.reject(new Error('The machine isn\'t running.'));
@@ -165,60 +219,65 @@ export class FileExplorerModel {
     this.rootNodes = []; this.statuses = new Map(); this.origins = new Map(); this.expanded = new Set();
     this.selectedPath = null; this.setDetail({ kind: 'none' });
     this.loadError = null; this.loading = root != null; this.refreshInFlight = false;
-    this.lastListings = new Map();
+    this.lastListings = new Map(); this.statusFailed = false; this.statusMisses = 0;
     this.emit();
     if (root) void this.refresh();
   }
 
   async pollRefresh() { if (!this.refreshInFlight) await this.refresh(); }
 
+  private statusMisses = 0;
   private lastListings = new Map<string, { name: string; isDir: boolean }[]>();
 
+  /** Two round trips: the files show as soon as they're listed, whatever git
+   *  takes (or never answers) in a big repository. */
   async refresh() {
     const root = this.root;
     if (!root) return;
     const gen = ++this.refreshGen;
     this.refreshInFlight = true;
-    const dirs = [root, ...[...this.expanded].sort().map(d => joinPath(root, d))];
-    const listing = dirs.map(d => `printf '\\002%s\\001' ${q(d)}; find -L ${q(d)} -mindepth 1 -maxdepth 1 ! -name .git -printf '%y%f\\0' 2>/dev/null`).join('; ');
-    const probe = dirs.map(q).join(' ');
-    const cmd = `{ t=$(git -C ${q(root)} rev-parse --show-toplevel 2>/dev/null); printf '%s\\003' "$t"; `
-      + `${listing}; printf '\\003'; `
-      + `for d in ${probe}; do git -C "$d" rev-parse --show-toplevel 2>/dev/null; done | sort -u `
-      + `| while IFS= read -r r; do [ -n "$r" ] || continue; printf '\\002%s\\001' "$r"; `
-      + `${RepoGitPrograms.off('"$r"')}git -C "$r" status --porcelain -z --ignore-submodules=dirty 2>/dev/null `
-      + `|| printf '%s\\0' ${q(RepoGitPrograms.statusFailedLine)}; ${RepoGitPrograms.dirtySubmodules('"$r"', true)}done; true; } | base64 -w0`;
+    const stale = () => gen !== this.refreshGen || root !== this.root;
     try {
-      const out = await this.exec(cmd);
-      if (gen !== this.refreshGen || root !== this.root) return;
-      const data = b64ToBytes(out);
-      const parts = splitBytes(data, 0x03, 3);
-      const top = decodeUTF8(parts[0] ?? new Uint8Array()).trim();
-      this.repoRoot = top || null;
-      const sections: { top: string; porcelain: string }[] = [];
-      if (parts.length > 2) for (const sec of splitBytes(parts[2], 0x02).filter(s => s.length)) {
-        const [k, v] = splitBytes(sec, 0x01, 2);
-        sections.push({ top: decodeUTF8(k).trim(), porcelain: v ? decodeUTF8(v) : '' });
+      const dirs = [root, ...[...this.expanded].sort().map(d => joinPath(root, d))];
+      let repos: string[];
+      try {
+        const listed = parseListing(await this.execRead(listCommand(root, dirs), 15));
+        if (stale()) return;
+        this.repoRoot = listed.top;
+        this.lastListings = listed.byDir;
+        repos = listed.repos;
+      } catch (e: any) {
+        if (stale()) return;
+        this.loadError = e?.message ?? String(e);
+        this.loading = false;
+        this.emit();
+        return;
+      }
+      // The marks of the last status stay until the new one is in.
+      this.rebuild();
+      this.loadError = null; this.loading = false;
+      this.emit();
+
+      let sections: { top: string; porcelain: string }[] = [];
+      try {
+        if (repos.length) sections = parseSections(await this.exec(statusCommand(repos)));
+        if (stale()) return;
+        this.statusMisses = 0;
+      } catch {
+        if (stale()) return;
+        // One lost answer keeps the marks; without any, or twice in a row,
+        // say they aren't known.
+        if (++this.statusMisses < 2 && this.statuses.size) return;
+        this.statuses = new Map(); this.origins = new Map(); this.statusFailed = true;
+        this.rebuild(); this.emit();
+        return;
       }
       const { statuses, origins } = mapStatuses(root, sections);
       this.statuses = statuses; this.origins = origins;
       this.statusFailed = sections.some(s => s.porcelain.split('\0').includes(RepoGitPrograms.statusFailedLine));
-      const byDir = new Map<string, { name: string; isDir: boolean }[]>();
-      if (parts.length > 1) for (const sec of splitBytes(parts[1], 0x02).filter(s => s.length)) {
-        const [k, v] = splitBytes(sec, 0x01, 2);
-        const entries = v ? splitBytes(v, 0).filter(e => e.length) : [];
-        byDir.set(decodeUTF8(k), entries.map(e => ({ name: decodeUTF8(e.subarray(1)), isDir: e[0] === 0x64 /* d */ })));
-      }
-      this.lastListings = byDir;
       this.rebuild();
-      this.loadError = null; this.loading = false;
       this.emit();
       if (this.selectedPath) await this.loadDetail();
-    } catch (e: any) {
-      if (gen !== this.refreshGen) return;
-      this.loadError = e?.message ?? String(e);
-      this.loading = false;
-      this.emit();
     } finally {
       if (gen === this.refreshGen) this.refreshInFlight = false;
     }

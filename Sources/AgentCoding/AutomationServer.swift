@@ -2425,7 +2425,7 @@ final class ACAutomationServer {
                 return
             case .deadConnection:
                 guard attempt < 3,
-                      let next = waitForShell(profileID)
+                      let next = waitForShell(profileID, priority)
                 else {
                     sendResponse(fd: fd, status: 502, body: [
                         "error": "Shell command execution failed (stale guest connection — retry in a moment)",

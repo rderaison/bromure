@@ -288,9 +288,11 @@ export class RemoteHost {
     return controlOpenStream(conn, method, path, body, headers);
   }
 
-  /** Run a shell command in a workspace guest (transcript reads etc). */
-  async guestExec(workspaceID: string, command: string, timeout = 20): Promise<string> {
-    const r = await this.request<any>('POST', `/vms/${seg(workspaceID)}/exec`, { command, timeout },
+  /** Run a shell command in a workspace guest (transcript reads etc).
+   *  `priority`: who gets the guest's next free connection first (0 nobody is
+   *  looking, 1, 2 what the user just did: GuestPriority). */
+  async guestExec(workspaceID: string, command: string, timeout = 20, priority = 1): Promise<string> {
+    const r = await this.request<any>('POST', `/vms/${seg(workspaceID)}/exec`, { command, timeout, priority },
       { timeoutMs: (timeout + 15) * 1000, allowError: true });
     if ((r.exitCode ?? 1) !== 0 || r.error) throw new ControlError(r.stderr || r.error || 'exec failed');
     return r.stdout ?? '';
