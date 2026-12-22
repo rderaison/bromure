@@ -205,6 +205,17 @@ Changes on the global board are applied about a second and a half after you stop
 
 > **Warning:** Restarting an agent interrupts whatever it was doing at that moment. If an agent is in the middle of a long turn, wait for it to finish before switching its model or credentials.
 
+## Updating the agents
+
+A new model often needs a new version of the agent that runs it. **Workspaces › Update Agents in All Workspaces** (also in the ⌘K palette) installs the latest agents in every machine on this Mac and restarts the ones that are running.
+
+- **Running machines** update in place, up to three at a time. Machines that are suspended or off are started one by one, updated, then put back as they were.
+- **Each agent restarts with its conversation**, once it is idle. An agent in the middle of a turn finishes it first. One that is asking you something, or whose terminal holds a message you haven't sent, keeps running on its old version until that is settled.
+- **Which agents**: those the machine is set up for or has used. A version you installed that is newer stays, and a new version that doesn't start is replaced by the one before it.
+- npm releases, and Claude Code's, are taken once they are at least 12 hours old, or older when the [supply-chain](09-supply-chain.mdx) age gate asks for more.
+
+Machines on another Mac or a Bromure server aren't included: run it there. A new machine starts with the base image's agents, so rebuild the image, or update again, to bring it up to date.
+
 ## Where settings are stored
 
 The global settings are kept in `~/Library/Application Support/BromureAC/models.enc`, encrypted with the same key as the workspace secrets vault. A machine's override is stored with the machine, its keys in the encrypted secrets store. Subscription sign-ins are held host-side by the credential proxy, shared or per machine as chosen above. None of these secrets are ever copied into a VM: agents get stand-in values that the host swaps on the wire.

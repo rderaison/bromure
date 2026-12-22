@@ -274,6 +274,10 @@ From a chat, an agent that can't authenticate shows a card: **Sign in to ‹agen
 
 **Fix.** Click **Machine settings…** in the card, or set a provider up in **Preferences › Models**, then start the session again. On the new-session screen, an agent in this state is marked "Sign in when it starts" or "Pick a model provider when it starts".
 
+### A new model isn't in an agent's list
+
+The agent is older than the model. Choose **Workspaces › Update Agents in All Workspaces**; see [Updating the agents](13-models.mdx#updating-the-agents).
+
 ### An agent is stuck on a first-run, trust or login screen
 
 **Cause.** Coding agents have their own first-run screens — theme pickers, folder-trust questions, login menus — that the chat can't show as-is. Bromure answers the onboarding screens before the agent starts and turns the rest into cards in the chat:
