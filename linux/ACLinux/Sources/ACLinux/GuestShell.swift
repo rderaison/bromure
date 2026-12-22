@@ -156,6 +156,11 @@ public actor GuestShell {
         }
     }
 
+    /// The longest reply taken, as on macOS (exchangeJSON): agentd sends none
+    /// longer, and the length is the guest's word.
+    // @port-skip linux-only: exchangeJSON's inline limit
+    static let maxReply = 50 * 1024 * 1024
+
     // @port-skip linux-only: exec over NIO vsock
     enum Attempt { case deadBeforeWrite, reply([String: Any]) }
 
@@ -177,6 +182,9 @@ public actor GuestShell {
                 for try await chunk in inbound {
                     var c = chunk
                     acc.writeBuffer(&c)
+                    if let n = acc.getInteger(at: acc.readerIndex, as: UInt32.self), n >= UInt32(maxReply) {
+                        throw ShellError.noReply("reply too long (\(n) bytes)")
+                    }
                     if let n = acc.getInteger(at: acc.readerIndex, as: UInt32.self), acc.readableBytes >= 4 + Int(n) {
                         let json = Data(acc.getBytes(at: acc.readerIndex + 4, length: Int(n))!)
                         guard let o = try JSONSerialization.jsonObject(with: json) as? [String: Any] else {

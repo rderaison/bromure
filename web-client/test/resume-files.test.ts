@@ -60,4 +60,16 @@ describe('a paused chat sends its files with the resume', () => {
     expect(st.resuming).toBe(false);
     expect(st.notice).toBeNull();
   });
+
+  it('words alone: given back when nobody took them, no files asked about', async () => {
+    const lost = composer('carry on', [], async () => { throw new Error('offline'); });
+    expect(await resumeWithFiles('carry on', [], lost.io)).toBe(false);
+    expect(lost.st).toMatchObject({ text: 'carry on', notice: NOT_TAKEN });
+    const no = composer('carry on', [], async () => ({ error: 'unknown session' }));
+    expect(await resumeWithFiles('carry on', [], no.io)).toBe(false);
+    expect(no.st.text).toBe('carry on');
+    const yes = composer('carry on', [], async () => ({ ok: true }));
+    expect(await resumeWithFiles('carry on', [], yes.io)).toBe(true);
+    expect(yes.st).toMatchObject({ text: '', notice: null });
+  });
 });

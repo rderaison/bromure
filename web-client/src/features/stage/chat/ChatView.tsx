@@ -4,6 +4,7 @@
 // and the strip of messages that couldn't be typed.
 
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useDraft } from './drafts';
 import { resumeWithFiles as resumeFiles } from './resumeFiles';
 import { SF } from '../../../ui/icons';
 import { cx, Spinner } from '../../../ui/kit';
@@ -364,8 +365,8 @@ function QueuedStrip({ rows, agent, accent, alwaysEditable, onEdit, onDelete }: 
 /** The composer with its palettes, attachments and held-messages strip. */
 const TERM_COMMAND: SlashCommand = { name: 'term', description: "Open a terminal here, in this session's folder", source: 'bromure', tag: 'Bromure' };
 
-function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: ph, restStatus, onSent }: {
-  model: ChatModel; session: AgentSession; accent: string; mode: 'live' | 'rest'; onRestSend?: (text: string) => void; placeholder?: string; restStatus?: string | null;
+function ComposerArea({ model, session, accent, mode, placeholder: ph, restStatus, onSent }: {
+  model: ChatModel; session: AgentSession; accent: string; mode: 'live' | 'rest'; placeholder?: string; restStatus?: string | null;
   /** You said something: the "While you were away" panel has done its job. */
   onSent?: () => void;
 }) {
@@ -373,8 +374,7 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
   const { host } = useHostCtx();
   const sessions = useRemote(host, s => s.agentSessions) ?? [];
   const workspaces = useRemote(host, s => s.workspaces) ?? [];
-  const [text, setText] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
+  const { text, files, notice, setText, setFiles, setNotice } = useDraft(host.target.id + ':' + session.id);
   const [hi, setHi] = useState(0);
   // /term — a shell of its own in this session's folder (ScratchTerminalDrawer).
   const [termShown, setTermShown] = useState(false);
@@ -416,10 +416,12 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     if (mode === 'rest') {
       const t = raw.trim();
       if (!t) return;
-      setText('');
       // Memory saver's wake: the message shows as sent, the boot stays out of sight.
       if (isQuiet(session)) { quietEcho.set(session.id, t); window.dispatchEvent(new CustomEvent('bromure:quiet-echo')); }
-      onRestSend?.(t);
+      // The composer stays usable meanwhile: a boot can take a minute.
+      if (!await resumeWithFiles(t, [], () => {})) {
+        if (quietEcho.get(session.id) === t) { quietEcho.delete(session.id); window.dispatchEvent(new CustomEvent('bromure:quiet-echo')); }
+      }
       return;
     }
     const f = files;
@@ -434,11 +436,10 @@ function ComposerArea({ model, session, accent, mode, onRestSend, placeholder: p
     }
   };
   // A paused session's composer takes files too: they go with the resume.
-  const [notice, setNotice] = useState<string | null>(null);
   const [resuming, setResuming] = useState(false);
-  const resumeWithFiles = (words: string, f: File[]) => resumeFiles(words, f, {
+  const resumeWithFiles = (words: string, f: File[], onResuming: (on: boolean) => void = setResuming) => resumeFiles(words, f, {
     request: body => host.request<any>('POST', `/agent-sessions/${encodeURIComponent(session.id)}/resume`, body, { timeoutMs: 150_000, allowError: true }),
-    setText, setFiles, setNotice, setResuming, refreshSoon: () => host.refreshSoon(),
+    setText, setFiles, setNotice, setResuming: onResuming, refreshSoon: () => host.refreshSoon(),
   });
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!rows.length) return false;
@@ -574,7 +575,7 @@ export function ChatView({ session, accent, mode, parts = 'all', placeholder, re
   const wsName = useRemote(host, s => s.workspaces?.find(w => w.id === session.profileID)?.name) ?? 'workspace';
   const composer = (
     <ComposerArea model={model} session={session} accent={accent} mode={composerMode} placeholder={placeholder} restStatus={restStatus}
-                  onRestSend={t => sessionCommand(host, session.id, 'resume', { message: t })} onSent={() => setWhileAway(null)} />
+                  onSent={() => setWhileAway(null)} />
   );
   if (parts === 'composer') return <div className="chat chat-composer-only">{composer}</div>;
   return (

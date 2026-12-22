@@ -6395,17 +6395,21 @@ public final class ProfileStore {
                   return "";
                 }
               };
+              // One report at a time, in the order they happened: run at
+              // once, a turn that failed right away could end with its
+              // "working" written over its "done", and the tab stayed busy.
+              let last: Promise<unknown> = Promise.resolve();
+              const run = (cmd: string): void => {
+                // status reporting must never break a turn
+                last = last.then(() => pi.exec("sh", ["-c", cmd])).catch(() => {});
+              };
               const report = (state: string, ctx?: any): void => {
                 if (!pane) return;
                 const json = ctx ? sessionJSON(ctx) : "";
                 const feed = json ? "echo " + Buffer.from(json).toString("base64") + " | base64 -d | " : "";
                 const cmd = feed + "TMUX='" + tmux + "' TMUX_PANE='" + pane +
                   "' /home/ubuntu/.bromure/agent-status.sh '" + state + "'";
-                try {
-                  Promise.resolve(pi.exec("sh", ["-c", cmd])).catch(() => {});
-                } catch {
-                  /* status reporting must never break a turn */
-                }
+                run(cmd);
               };
               pi.on("session_start", (_event: any, ctx: any) => { report("start", ctx); });
               // agent_start / agent_end bracket the whole run of one prompt.
@@ -6427,14 +6431,11 @@ public final class ProfileStore {
                 const b64 = Buffer.from(payload).toString("base64");
                 const cmd = "echo " + b64 + " | base64 -d | TMUX='" + tmux + "' TMUX_PANE='" + pane +
                   "' /home/ubuntu/.bromure/agent-status.sh working";
-                try {
-                  Promise.resolve(pi.exec("sh", ["-c", cmd])).catch(() => {});
-                } catch {
-                  /* status reporting must never break a turn */
-                }
+                run(cmd);
               });
               pi.on("agent_end", () => { report("done"); });
-              pi.on("session_shutdown", () => { report("done"); });
+              // Waited for: omp exits once this returns.
+              pi.on("session_shutdown", async () => { report("done"); await last; });
             }
             """#
             let ompHookURL = ompHooksDir.appendingPathComponent("agent-status.ts")

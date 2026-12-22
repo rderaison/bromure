@@ -48,7 +48,7 @@ final class LinuxSessionHost: AgentSessionHost {
     /// when it isn't running.
     // @port-skip linux-only: Linux keeps TabsModel from the outbox roster (macOS: the session's live model)
     func updateRoster(_ id: UUID, _ roster: [GuestTab]?) {
-        guard let roster else { tabs[id] = nil; return }
+        guard let roster else { tabs[id] = nil; agentStatus[id] = nil; return }
         let model = tabs[id] ?? TabsModel()
         // Booting: agentd hasn't written its roster yet. macOS's session
         // model holds a placeholder shell pill then (window 0, not live), so
@@ -62,6 +62,10 @@ final class LinuxSessionHost: AgentSessionHost {
         // A tab keeps its id while its index lives (macOS's sessionEntries):
         // reconcile tells tabs apart by it.
         let ids = Dictionary(model.tabs.map { ($0.index, $0.id) }, uniquingKeysWith: { a, _ in a })
+        for index in Self.goneIndexes(was: model.tabs.map { ($0.index, $0.windowID) },
+                                      now: roster.map { ($0.index, $0.windowID) }) {
+            agentStatus[id]?[index] = nil
+        }
         model.tabs = roster.map {
             TabsModel.Tab(label: $0.label, index: $0.index, containerID: $0.containerID, cwd: $0.cwd,
                           worktreeBranch: $0.worktreeBranch, parentBranch: $0.parentBranch,
@@ -75,6 +79,19 @@ final class LinuxSessionHost: AgentSessionHost {
         // reports (macOS: SessionPane.rebootRequested).
         model.rosterLive = !rebootInProgress(for: id)
         tabs[id] = model
+    }
+
+    /// The tab indexes whose window closed between two rosters, reused since
+    /// or not: what its agent last said isn't the next tab's status. An index
+    /// no roster listed yet isn't one: a new tab's report can come first.
+    // @port-skip linux-only: macOS's status map goes with the tab's pane
+    nonisolated static func goneIndexes(was: [(Int, String?)], now: [(Int, String?)]) -> [Int] {
+        let windows = Dictionary(now, uniquingKeysWith: { a, _ in a })
+        return was.filter { index, window in
+            guard let current = windows[index] else { return true }
+            guard let window, let current else { return false }
+            return window != current
+        }.map(\.0)
     }
 
     /// The daemon's reboots under way now (a guest going down for one, or
@@ -217,16 +234,18 @@ final class LinuxSessionHost: AgentSessionHost {
     // @port UbuntuSandboxVM.static isAgentHookFile(_: String) h=e13963421f41cba6 @132bb730
     // @port ACAppDelegate.wireSandboxCallbacks(_: UbuntuSandboxVM) / sandbox.onAgentStatus h=45c2330337ef41e3 @3cef39a20
     func readAgentStatus() {
+        let running = Self.running.withLockedValue { $0 }
+        // A stopped VM's agents aren't working any more, nor in its next boot.
+        for id in agentStatus.keys where !running.contains(id) { agentStatus[id] = nil }
         guard let store = SessionStores.shared?.sessions else { return }
         let fm = FileManager.default
-        for id in Self.running.withLockedValue({ $0 }) {
+        for id in running {
             let outbox = stateDir + "/vms/" + id.uuidString.lowercased() + "/outbox/"
             let files = HomeSeed.outboxFolders(outbox, SessionDisk.outboxAgentFolder).flatMap { dir in
                 ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).map { (dir, $0) }
             }
             for (dir, name) in files where name.hasPrefix("agent-status-") && name.hasSuffix(".txt") {
-                let raw = GuestOutbox.read(dir + name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                try? fm.removeItem(atPath: dir + name)
+                let raw = GuestOutbox.take(dir, name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 // A hand-in's own file (agent-status-<win>-handin-<nonce>.txt) too.
                 guard let index = AgentStatus.reportWindow(fileName: name), !raw.isEmpty,
                       let status = AgentStatus(signal: raw) else { continue }
