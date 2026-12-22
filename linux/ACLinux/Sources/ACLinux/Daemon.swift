@@ -937,9 +937,43 @@ public actor Daemon {
     func hostFolders(_ requestPath: String) -> ControlResponse {
         // Bromure's own folders, and where their filesystem is mounted again (ShareRules.aliases).
         let mounts = ShareRules.mounts() ?? []
-        let excluded = hostFoldersExcluded().flatMap { ShareRules.aliases(of: ShareRules.resolved($0) ?? $0, in: mounts) }
-        let r = HostFolders.answer(requestPath, home: Self.hostFoldersHome(), confined: true, excluding: excluded)
+        let own = hostFoldersExcluded()
+        let excluded = own.flatMap { ShareRules.aliases(of: ShareRules.resolved($0) ?? $0, in: mounts) }
+        let r = Self.hostFoldersAnswer(requestPath, home: Self.hostFoldersHome(), excluding: excluded,
+                                       roots: ShareRoots.current(excluded: own, mounts: ShareRules.mounts()))
         return ControlResponse(r.status, JSONValue(foundation: r.body) ?? .object([:]))
+    }
+
+    /// HostFolders.answer from the home folder, with the folders the
+    /// server's admin listed (ShareRoots) as more places to start: a folder
+    /// in one of them is answered as from that one (confined to it); when
+    /// the home folder can't be listed (a multi-user account's), the start
+    /// is a listing of them, at "/" with no parent, in the same format; and
+    /// every listing names them in `roots` (a key older clients ignore).
+    // @port-skip linux-only: ShareRoots in GET /host-folders
+    static func hostFoldersAnswer(_ requestPath: String, home: String, excluding: [String],
+                                  roots: [String]) -> (status: Int, body: [String: Any]) {
+        var r = HostFolders.answer(requestPath, home: home, confined: true, excluding: excluding)
+        guard !roots.isEmpty else { return r }
+        let entries: [[String: Any]] = roots.map { ["name": $0, "path": $0] }
+        if r.status != 200 {
+            var asked: String?
+            if let query = requestPath.split(separator: "?", maxSplits: 1).dropFirst().first {
+                for pair in query.split(separator: "&") {
+                    let kv = pair.split(separator: "=", maxSplits: 1)
+                    if kv.first == "path" { asked = String(kv.count == 2 ? kv[1] : "").removingPercentEncoding }
+                }
+            }
+            let top = asked == nil || asked == "" || asked == "~" || asked == "/"
+            if top {
+                r = (200, ["path": "/", "home": "/", "confined": true, "folders": entries, "truncated": false])
+            } else if let asked, asked.hasPrefix("/"), let at = ShareRules.resolved(asked),
+                      let root = roots.first(where: { ShareRules.within($0, at) }) {
+                r = HostFolders.answer(requestPath, home: root, confined: true, excluding: excluding)
+            }
+        }
+        if r.status == 200 { r.body["roots"] = entries }
+        return r
     }
 
     /// `/state`: the macOS snapshot's always-present keys this host can fill

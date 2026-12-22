@@ -97,6 +97,8 @@ extension Daemon {
         var out = r
         out["name"] = name
         out["shortId"] = String(id.lowercased().prefix(8))
+        let notes = Self.shareNotices(r)
+        if !notes.isEmpty { out["notices"] = notes }
         return ControlResponse(201, JSONValue(foundation: out) ?? .object([:]))
     }
 
@@ -178,12 +180,17 @@ extension Daemon {
             }
         }
         let ok = r["ok"] as? Bool == true
+        var r2 = r
+        if ok, doc["folderPaths"] != nil {
+            let notes = Self.shareNotices(r)
+            if !notes.isEmpty { r2["notices"] = notes }
+        }
         if ok { Self.refreshSquelchSettings() }
         // A timed rule saved here gets its instant switch-off too (macOS:
         // firewallProfilesChanged re-arms the expiry timer).
         if ok { scheduleNextFirewallExpiry() }
         let status = ok ? 200 : ((r["error"] as? String)?.contains("not found") == true ? 404 : 400)
-        return ControlResponse(status, JSONValue(foundation: r) ?? .object([:]))
+        return ControlResponse(status, JSONValue(foundation: r2) ?? .object([:]))
     }
 
     /// The workspace's API key cleared and saved, applied to its running

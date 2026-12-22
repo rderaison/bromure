@@ -7,7 +7,8 @@ import Foundation
 /// 1. Bromure's own folders (Daemon.hostFoldersExcluded: its state, data,
 ///    runtime, image and secrets folders), anything in them, and any link
 ///    that leads there: never.
-/// 2. A new folder outside the user's passwd home: refused at save. One the
+/// 2. A new folder outside the user's passwd home and outside the folders
+///    the server's admin listed (ShareRoots): refused at save. One the
 ///    workspace already shares (or what it was made from: a duplicate's
 ///    source, the preferences template) is kept, and still starts.
 /// 3. A folder that holds one of Bromure's own: refused as 1 (the whole home
@@ -139,14 +140,14 @@ enum ShareRules {
     /// start: all of it). `mounts` nil: they can't be read, so nothing can
     /// be shared.
     // @port-skip linux-only: ShareRules
-    static func judge(_ path: String, home: String?, excluded: [String], alreadyShared: [String],
+    static func judge(_ path: String, home: String?, excluded: [String], alreadyShared: [String], roots: [String] = [],
                       mounts: [Mount]? = mounts(), id: (String) -> FileID? = fileID) -> Result<String, Refusal> {
         func no(_ why: String) -> Result<String, Refusal> { .failure(Refusal(folder: path, reason: why)) }
         guard path.hasPrefix("/") else { return no("“\(path)” can't be shared: a shared folder needs its full path.") }
         guard let at = resolved(path) else {
             // A home the daemon can't open (ProtectHome hides /home) is
             // usually why: said so, for a folder that isn't kept.
-            if home == nil, !alreadyShared.contains(where: { $0 == path || Profile.folderKey($0) == Profile.folderKey(path) }) {
+            if home == nil, roots.isEmpty, !alreadyShared.contains(where: { $0 == path || Profile.folderKey($0) == Profile.folderKey(path) }) {
                 return no("“\(path)” can't be shared: only folders in your home folder can be added, and this server can't open yours.")
             }
             return no("“\(path)” can't be shared: this server can't look at every folder on its way to tell where it leads.")
@@ -178,8 +179,17 @@ enum ShareRules {
             if p.isEmpty { p = "/" }
         }
         if let root = home.flatMap(resolved), within(root, at) { return .success(at) }
+        // One the server's admin listed (ShareRoots: already resolved).
+        if roots.contains(where: { within($0, at) }) { return .success(at) }
         let kept = alreadyShared.contains { $0 == path || Profile.folderKey($0) == Profile.folderKey(path) || resolved($0) == at }
         if kept { return .success(at) }
+        if !roots.isEmpty {
+            let listed = roots.joined(separator: ", ")
+            guard let home else {
+                return no("“\(path)” can't be shared: only folders in the ones this server's admin listed (\(listed)) can be added; this server can't open your home folder.")
+            }
+            return no("“\(path)” can't be shared: only folders in your home folder (\(home)) or in the ones this server's admin listed (\(listed)) can be added.")
+        }
         guard let home else {
             return no("“\(path)” can't be shared: only folders in your home folder can be added, and this server can't open yours.")
         }
@@ -189,9 +199,10 @@ enum ShareRules {
     /// Every folder of `paths` judged: their paths for virtiofsd, in order,
     /// or the first refusal.
     // @port-skip linux-only: ShareRules
-    static func check(_ paths: [String], home: String?, excluded: [String], alreadyShared: [String]) throws -> [String] {
+    static func check(_ paths: [String], home: String?, excluded: [String], alreadyShared: [String],
+                      roots: [String] = []) throws -> [String] {
         let now = mounts()
-        return try paths.map { try judge($0, home: home, excluded: excluded, alreadyShared: alreadyShared, mounts: now).get() }
+        return try paths.map { try judge($0, home: home, excluded: excluded, alreadyShared: alreadyShared, roots: roots, mounts: now).get() }
     }
 
     /// The save-side rule (ProfileStore.shareGuard): `profile`'s folders,
@@ -199,9 +210,10 @@ enum ShareRules {
     /// them alone: a token refresh, the last-used time, a rename; its start
     /// still judges them).
     // @port-skip linux-only: ShareRules
-    static func checkSave(_ profile: Profile, alreadyShared: [String], home: String?, excluded: [String]) throws {
+    static func checkSave(_ profile: Profile, alreadyShared: [String], home: String?, excluded: [String],
+                          roots: [String] = []) throws {
         guard profile.folderPaths != alreadyShared else { return }
-        _ = try check(profile.folderPaths, home: home, excluded: excluded, alreadyShared: alreadyShared)
+        _ = try check(profile.folderPaths, home: home, excluded: excluded, alreadyShared: alreadyShared, roots: roots)
     }
 }
 
@@ -214,8 +226,9 @@ extension Daemon {
         let state = ShareRules.resolved(config.stateDir) ?? config.stateDir
         ProfileStore.shareGuard = { store, profile, already in
             guard let root = ShareRules.resolved(store.rootDir.path), ShareRules.within(state, root) else { return }
+            let excluded = Daemon.hostFoldersExcluded(config)
             try ShareRules.checkSave(profile, alreadyShared: already, home: Daemon.shareHome(),
-                                     excluded: Daemon.hostFoldersExcluded(config))
+                                     excluded: excluded, roots: ShareRoots.current(excluded: excluded))
         }
     }
 
@@ -248,6 +261,37 @@ extension Daemon {
         guard !home.isEmpty, let dir = opendir(home) else { return nil }
         closedir(dir)
         return home
+    }
+
+    /// The folders of `folders` on a mount this daemon can't write (where
+    /// it is, after links): a multi-user daemon's ProtectSystem=strict makes
+    /// everything but its own state and runtime folders read-only, so a
+    /// workspace reads such a share but can't write to it.
+    // @port-skip linux-only: ShareRules notice at save
+    static func readOnlyHere(_ folders: [String]) -> [String] {
+        folders.filter { f in
+            var p = ShareRules.resolved(f) ?? f
+            var sv = statvfs()
+            // A folder not made yet: the mount it would be on.
+            while statvfs(p, &sv) != 0 {
+                guard errno == ENOENT, p != "/" else { return false }
+                p = (p as NSString).deletingLastPathComponent
+                if p.isEmpty { p = "/" }
+            }
+            return sv.f_flag & UInt(ST_RDONLY) != 0
+        }
+    }
+
+    /// What a save tells about the folders it accepted (`notices` beside
+    /// the saved workspace; also logged): those read-only here.
+    // @port-skip linux-only: ShareRules notice at save
+    static func shareNotices(_ saved: [String: Any]) -> [String] {
+        let folders = saved["folderPaths"] as? [String] ?? []
+        let notes = readOnlyHere(folders).map {
+            "“\($0)” is read-only on this server: the workspace can read it but not write to it."
+        }
+        for n in notes { FileHandle.standardError.write(Data(("bromure-ac daemon: \(saved["name"] as? String ?? "?"): " + n + "\n").utf8)) }
+        return notes
     }
 
     /// A VM taken back running (a daemon restarted or upgraded) whose
