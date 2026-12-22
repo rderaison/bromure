@@ -85,7 +85,7 @@ struct ShareRulesLinuxTests {
     func noHome() async throws {
         try await withShareTree { base, home, ex in
             let why = refusal(judge(home + "/proj", nil, ex))
-            #expect(why?.contains("can't read yours") == true, "\(why ?? "allowed")")
+            #expect(why?.contains("can't open yours") == true, "\(why ?? "allowed")")
             #expect(ok(judge(base + "/srv", nil, ex, kept: [base + "/srv"])) == base + "/srv")
             #expect(refusal(judge(home + "/own", nil, ex, kept: [home + "/own"])) != nil, "rule 1 still")
         }
@@ -299,6 +299,70 @@ extension DaemonGlobalSuites {
             }
         }
 
+        @Test("a home the daemon can't open counts as none: every new share is refused at save")
+        func unopenableHome() async throws {
+            try await Self.withWorld { w in
+                Daemon.installShareGuard(w.d.config)
+                let missing = w.dir + "/no-such-home"
+                Daemon.hostFoldersHome = { missing }
+                #expect(Daemon.shareHome() == nil)
+                var n = w.store.newProfileFromTemplate(name: "hidden-home")
+                n.folderPaths = [missing + "/proj"]
+                do { _ = try w.store.save(n); Issue.record("saved under a missing home") } catch let r as ShareRules.Refusal {
+                    #expect(r.reason.contains("can't open yours"), "\(r.reason)")
+                }
+                let shut = w.outside + "/../shut-home"
+                try FileManager.default.createDirectory(atPath: shut + "/proj", withIntermediateDirectories: true)
+                chmod(shut, 0)
+                defer { chmod(shut, 0o755) }
+                Daemon.hostFoldersHome = { shut }
+                if geteuid() != 0 {
+                    #expect(Daemon.shareHome() == nil)
+                    n.folderPaths = [shut + "/proj"]
+                    #expect(throws: ShareRules.Refusal.self) { try w.store.save(n) }
+                }
+                Daemon.hostFoldersHome = { "" }
+                #expect(Daemon.shareHome() == nil)
+                Daemon.hostFoldersHome = { w.home }
+                #expect(Daemon.shareHome() == w.home)
+            }
+        }
+
+        @Test("a share spelled through a link keeps its own name in the guest; virtiofsd gets the target")
+        func linkKeepsItsName() async throws {
+            try await Self.withWorld { w in
+                try FileManager.default.createSymbolicLink(atPath: w.home + "/lp", withDestinationPath: w.home + "/proj")
+                let p = try Self.existing(w, "named", [w.home + "/lp"])
+                var vm = RepairMarksTests.stopped(p.id.uuidString.lowercased())
+                vm.name = "named"
+                try await w.d.registerForTesting(vm)
+                let judged = try await w.d.judgedShareFolders(vm)
+                #expect(judged == [w.home + "/proj"])
+                let meta = w.dir + "/meta-named"
+                try FileManager.default.createDirectory(atPath: meta, withIntermediateDirectories: true)
+                try await w.d.writeSharesFile(vm, meta: meta)
+                #expect(try String(contentsOfFile: meta + "/shares.txt", encoding: .utf8) == "1 lp\n", "~/lp in the guest, not ~/proj")
+            }
+        }
+
+        @Test("a VM taken back running with a share the rules refuse: said by name, not stopped")
+        func adoptionWarns() async throws {
+            try await Self.withWorld { w in
+                let bad = try Self.existing(w, "adopted-mitm", [w.d.config.stateDir + "/mitm"])
+                var vm = RepairMarksTests.stopped(bad.id.uuidString.lowercased())
+                vm.name = "adopted-mitm"
+                try await w.d.registerForTesting(vm)
+                let warning = try #require(await w.d.adoptedShareWarning(vm))
+                #expect(warning.contains("'adopted-mitm'") && warning.contains("keeps it until it's restarted"), "\(warning)")
+                let fine = try Self.existing(w, "adopted-fine", [w.home + "/proj"])
+                var vm2 = RepairMarksTests.stopped(fine.id.uuidString.lowercased())
+                vm2.name = "adopted-fine"
+                vm2.cid = 5
+                try await w.d.registerForTesting(vm2)
+                #expect(await w.d.adoptedShareWarning(vm2) == nil)
+            }
+        }
+
         @Test("a managed machine shares only the daemon's own folders")
         func managedMachine() async throws {
             try await Self.withWorld { w in
@@ -310,6 +374,137 @@ extension DaemonGlobalSuites {
                 #expect(judged == [realState + "/vms/x"])
                 rec.folders = [w.outside]
                 await #expect(throws: ShareRules.Refusal.self) { try await w.d.judgedShareFolders(rec) }
+            }
+        }
+    }
+}
+
+/// The gaps found in review: a link past a "..", a dangling link, the same
+/// folder under another mount, a home that can't be opened.
+@Suite("ShareRules: links, mounts and homes that hide where a folder is")
+struct ShareRulesHidingLinuxTests {
+    private func refused(_ r: Result<String, ShareRules.Refusal>) -> String? {
+        if case .failure(let e) = r { return e.reason }
+        return nil
+    }
+    /// No component of `p` is a link.
+    private func linkFree(_ p: String) -> Bool {
+        var at = ""
+        for c in p.split(separator: "/") {
+            at += "/" + c
+            var st = stat()
+            if lstat(at, &st) == 0, st.st_mode & S_IFMT == S_IFLNK { return false }
+        }
+        return true
+    }
+
+    @Test("a link reached past a missing part and a '..' is followed; a dangling one is judged by its target")
+    func linksPastMissingParts() async throws {
+        try await withShareTree { base, home, _ in
+            let fm = FileManager.default
+            try fm.createDirectory(atPath: home + "/.local/mitm", withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: home + "/link", withDestinationPath: home + "/.local/mitm")
+            try fm.createSymbolicLink(atPath: home + "/dangling", withDestinationPath: home + "/.local/later")
+            try fm.createSymbolicLink(atPath: home + "/rel", withDestinationPath: "proj/../.local/mitm")
+            try fm.createSymbolicLink(atPath: home + "/loop", withDestinationPath: home + "/loop")
+            let own = [home + "/.local/mitm", home + "/.local/later"]
+            #expect(ShareRules.resolved(home + "/missing/../link") == home + "/.local/mitm")
+            #expect(ShareRules.resolved(home + "/missing/x/../../link/sub") == home + "/.local/mitm/sub")
+            #expect(ShareRules.resolved(home + "/dangling") == home + "/.local/later")
+            #expect(ShareRules.resolved(home + "/dangling/x") == home + "/.local/later/x")
+            #expect(ShareRules.resolved(home + "/rel") == home + "/.local/mitm")
+            #expect(ShareRules.resolved(home + "/loop") == nil)
+            for p in [home + "/missing/../link", home + "/missing/x/../../link/sub", home + "/dangling", home + "/rel",
+                      home + "/proj/../missing/../dangling/x"] {
+                let why = refused(ShareRules.judge(p, home: home, excluded: own, alreadyShared: [p]))
+                #expect(why?.contains("inside Bromure's own data") == true, "\(p): \(why ?? "allowed")")
+            }
+            #expect(refused(ShareRules.judge(home + "/loop", home: home, excluded: own, alreadyShared: [])) != nil)
+            // Whatever is allowed holds no link.
+            try fm.createSymbolicLink(atPath: home + "/pl", withDestinationPath: "proj")
+            for p in [home + "/pl/app", home + "/missing/../pl/app", home + "/to-proj/../to-proj/app", base + "/home/pl/new"] {
+                guard case .success(let at) = ShareRules.judge(p, home: home, excluded: own, alreadyShared: []) else {
+                    Issue.record("\(p) refused"); continue
+                }
+                #expect(linkFree(at) && at.hasPrefix(home + "/proj"), "\(p) -> \(at)")
+            }
+        }
+    }
+
+    @Test("a folder that can't be looked at on the way isn't judged")
+    func unreadableOnTheWay() async throws {
+        guard geteuid() != 0 else { return }
+        try await withShareTree { _, home, ex in
+            try FileManager.default.createDirectory(atPath: home + "/shut/in", withIntermediateDirectories: true)
+            chmod(home + "/shut", 0)
+            defer { chmod(home + "/shut", 0o755) }
+            let why = refused(ShareRules.judge(home + "/shut/in", home: home, excluded: ex, alreadyShared: []))
+            #expect(why?.contains("can't look at every folder") == true, "\(why ?? "allowed")")
+        }
+    }
+
+    /// This host's own layout (bromure-setup-environment): /opt/bromure is
+    /// the filesystem, /var/lib/bromure-ac/<user> its state/<user>.
+    static let mountinfo = """
+        43 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+        254 43 0:48 / /opt/bromure rw,noatime shared:219 - btrfs /dev/loop0 rw
+        253 43 0:48 /state/bob /var/lib/bromure-ac/bob rw,noatime shared:219 - btrfs /dev/loop0 rw
+        261 43 0:48 /image /var/lib/bromure-ac-image rw,noatime shared:219 - btrfs /dev/loop0 rw
+        270 43 0:48 /state/bob/bromure-ac/vms /srv/with\\040space rw - btrfs /dev/loop0 rw
+        """
+
+    @Test("Bromure's folder under another mount: inside it and above it are refused, kept or not")
+    func bindMounts() throws {
+        let mounts = try #require(ShareRules.mounts(Self.mountinfo))
+        #expect(mounts.contains { $0.point == "/srv/with space" }, "escapes undone")
+        let own = "/var/lib/bromure-ac/bob/bromure-ac"
+        #expect(Set(ShareRules.aliases(of: own, in: mounts)) == [own, "/opt/bromure/state/bob/bromure-ac", "/srv/with space"])
+        func judge(_ p: String) -> String? {
+            refused(ShareRules.judge(p, home: "/var/lib/bromure-ac/bob", excluded: [own], alreadyShared: [p], mounts: mounts, id: { _ in nil }))
+        }
+        for p in ["/opt/bromure/state/bob/bromure-ac/mitm", "/opt/bromure/state/bob/bromure-ac", "/srv/with space/x"] {
+            #expect(judge(p)?.contains("inside Bromure's own data") == true, "\(p)")
+        }
+        for p in ["/opt/bromure", "/opt/bromure/state", "/opt/bromure/state/bob", "/srv"] {
+            #expect(judge(p)?.contains("holds Bromure's own data") == true, "\(p)")
+        }
+        #expect(judge("/opt/bromure/state/alice") == nil, "another user's state is not this daemon's (and not readable to it)")
+        #expect(judge("/opt/other") == nil)
+        let none = refused(ShareRules.judge("/opt/x", home: nil, excluded: [own], alreadyShared: ["/opt/x"], mounts: nil))
+        #expect(none?.contains("can't read where its folders are mounted") == true, "no mount table: nothing shared")
+    }
+
+    @Test("the same folder by a path no mount line tells (device and inode): refused")
+    func sameIdentity() async throws {
+        try await withShareTree { base, home, ex in
+            let own = home + "/own", other = base + "/srv"
+            let ownID = try #require(ShareRules.fileID(own))
+            let id: (String) -> ShareRules.FileID? = { $0 == other ? ownID : ShareRules.fileID($0) }
+            let why = refused(ShareRules.judge(other + "/data", home: home, excluded: ex, alreadyShared: [other + "/data"],
+                                               mounts: [ShareRules.Mount(device: "0:1", root: "/", point: "/")], id: id))
+            #expect(why?.contains("inside Bromure's own data") == true, "\(why ?? "allowed")")
+        }
+    }
+
+    @Test("on this host, if it is set up as a shared server: /opt/bromure is refused, and so is the state under it")
+    func thisHostsMounts() throws {
+        let mounts = try #require(ShareRules.mounts())
+        guard let m = mounts.first(where: { $0.point.hasPrefix("/var/lib/bromure-ac/") }) else { return }
+        let own = m.point + "/bromure-ac"
+        let aliases = ShareRules.aliases(of: own, in: mounts)
+        #expect(aliases.count > 1, "\(own) is mounted elsewhere too: \(aliases)")
+        for p in ["/opt/bromure", "/opt/bromure/state"] where FileManager.default.fileExists(atPath: p) {
+            #expect(refused(ShareRules.judge(p, home: nil, excluded: [own], alreadyShared: [p])) != nil, "\(p)")
+        }
+    }
+
+    @Test("HostFolders: a link past a missing part, or dangling, lists and names nothing")
+    func hostFoldersPaths() async throws {
+        try await withShareTree { _, home, ex in
+            try FileManager.default.createSymbolicLink(atPath: home + "/dangling", withDestinationPath: home + "/own/later")
+            for p in [home + "/missing/../to-own", home + "/missing/../to-out", home + "/dangling", home + "/to-own", home + "/to-out"] {
+                let r = HostFolders.answer(HostFolders.requestPath(p), home: home, confined: true, excluding: ex)
+                #expect(r.status != 200 && r.body["folders"] == nil, "\(p): \(r.status)")
             }
         }
     }
