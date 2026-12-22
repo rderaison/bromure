@@ -362,6 +362,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
             let afterScheme = target[scheme.upperBound...]
             let authority = String(afterScheme.prefix { $0 != "/" })
             let (host, port) = parseHTTPHostPort(authority)   // default 80
+            // A port the policy would read modulo 65536 as another one.
+            guard (1...65535).contains(port) else { throw MitmError.malformedHTTPRequest }
             if clientSport != nil, let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
             let originPath = String(afterScheme.dropFirst(authority.count))
             let path = originPath.isEmpty ? "/" : originPath
@@ -395,6 +397,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
 
         let target = String(parts[1])
         let (host, port) = parseHostPort(target)
+        guard (1...65535).contains(port) else { throw MitmError.malformedHTTPRequest }
         if clientSport != nil, let claim { NetworkLineage.shared.noteProxied(profileID: profileID, claim: claim, host: host, port: port) }
 
         // Connection-layer egress verdict for the cooperative-proxy path. The
@@ -2013,6 +2016,20 @@ final class HTTPMitmConnection: @unchecked Sendable {
         return protocols[0] == "websocket" || protocols[0] == "spdy/3.1"
     }
 
+    /// How much of a response's body is still to be read, given what came with
+    /// its headers; nil when only the end of the connection tells.
+    static func bodyBytesStillToCome(after head: Data) -> Int? {
+        guard let end = head.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        for line in String(decoding: head[head.startIndex..<end.lowerBound], as: UTF8.self)
+            .components(separatedBy: "\r\n").dropFirst() {
+            guard let colon = line.firstIndex(of: ":"),
+                  line[..<colon].lowercased() == "content-length" else { continue }
+            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            return mitmContentLength(value).map { max(0, $0 - (head.endIndex - end.upperBound)) }
+        }
+        return nil
+    }
+
     /// Result of the WebSocket-upgrade fast-path. Populated whether
     /// or not the upstream actually switched protocols, so the
     /// caller can emit a meaningful trace for failed upgrades too.
@@ -2893,6 +2910,19 @@ private func readRawHTTPRequest(via tls: MitmServerStream, maxBytes: Int) throws
     }
 }
 
+/// The lenient reader's limits on what it buffers while looking for the end
+/// of a chunk-size line or of the trailers.
+let mitmMaxChunkLineBytes = 256 * 1024
+let mitmMaxTrailerBytes = 256 * 1024
+
+/// A request's Content-Length: digits only, up to 1 TiB (nil: refuse the
+/// request). The guest picks it, and offsets are computed from it.
+func mitmContentLength(_ value: String) -> Int? {
+    guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }),
+          let n = Int(value), n <= 1 << 40 else { return nil }
+    return n
+}
+
 /// Read a full HTTP request, spilling a large body to a temp file instead of
 /// buffering it in RAM or truncating it. The old fixed 8 MB read cap corrupted
 /// any upload bigger than that — a docker `PUT` of a layer blob got only its
@@ -2923,12 +2953,13 @@ func readRequestSpooling(via tls: MitmServerStream,
     // Spool an arbitrary body (already read in `initial`, more pulled via
     // `pull`) to a temp file, whole. Shared by the Content-Length and de-chunk
     // paths. Returns the temp URL; the header pipeline runs over `header` only.
-    func spillFile() -> (url: URL, fh: FileHandle)? {
+    // Throws when there's no file to spool to: the body never goes to RAM
+    // instead, whatever its size.
+    func spillFile() throws -> (url: URL, fh: FileHandle) {
         let t = FileManager.default.temporaryDirectory
             .appendingPathComponent("bromure-upload-\(UUID().uuidString).bin")
         FileManager.default.createFile(atPath: t.path, contents: nil)
-        guard let f = try? FileHandle(forWritingTo: t) else { return nil }
-        return (t, f)
+        return (t, try FileHandle(forWritingTo: t))
     }
 
     // De-chunk a `Transfer-Encoding: chunked` request body. `header` is the
@@ -2941,7 +2972,11 @@ func readRequestSpooling(via tls: MitmServerStream,
         var decoded = Data()
         var fh: FileHandle? = nil
         var tmpURL: URL? = nil
-        defer { try? fh?.close() }
+        var done = false
+        defer {
+            try? fh?.close()
+            if !done, let tmpURL { try? FileManager.default.removeItem(at: tmpURL) }
+        }
 
         func more() throws -> Bool {
             let got = try tls.read(maxBytes: chunk)
@@ -2951,7 +2986,7 @@ func readRequestSpooling(via tls: MitmServerStream,
         func crlf() throws -> Int? {   // index of next CRLF, reading as needed
             while true {
                 if let r = stream.range(of: Data("\r\n".utf8)) { return r.lowerBound }
-                if strict, stream.count > OpenShellHTTP.maxChunkLineBytes {
+                if stream.count > (strict ? OpenShellHTTP.maxChunkLineBytes : mitmMaxChunkLineBytes) {
                     throw reject("Chunk-size line exceeds limit")
                 }
                 if !(try more()) { return nil }
@@ -2961,9 +2996,11 @@ func readRequestSpooling(via tls: MitmServerStream,
         func emit(_ d: Data) throws {                 // append decoded bytes, spilling past the cap
             if let f = fh { try f.write(contentsOf: d); return }
             decoded.append(d)
-            if decoded.count > inlineCap, let s = spillFile() {
+            if decoded.count > inlineCap {
+                let s = try spillFile()
+                fh = s.fh; tmpURL = s.url
                 try s.fh.write(contentsOf: decoded)
-                decoded = Data(); fh = s.fh; tmpURL = s.url
+                decoded = Data()
             }
         }
 
@@ -2993,8 +3030,9 @@ func readRequestSpooling(via tls: MitmServerStream,
                     drop(e + 2)
                     if e == 0 { break parse }
                     fields += 1
-                    if strict, bytes > OpenShellHTTP.maxHeaderBytes {
-                        throw reject("Chunk trailers exceed \(OpenShellHTTP.maxHeaderBytes) bytes")
+                    let maxTrailers = strict ? OpenShellHTTP.maxHeaderBytes : mitmMaxTrailerBytes
+                    if bytes > maxTrailers {
+                        throw reject("Chunk trailers exceed \(maxTrailers) bytes")
                     }
                     if strict, fields > OpenShellHTTP.maxTrailerFields {
                         throw reject("Chunk trailers exceed \(OpenShellHTTP.maxTrailerFields) fields")
@@ -3025,7 +3063,8 @@ func readRequestSpooling(via tls: MitmServerStream,
             drop(2)
         }
 
-        if let t = tmpURL { try? fh?.close(); fh = nil; return (header, t) }
+        done = true
+        if let t = tmpURL { return (header, t) }
         return (header + decoded, nil)                        // small body → inline, de-chunked
     }
 
@@ -3045,7 +3084,9 @@ func readRequestSpooling(via tls: MitmServerStream,
                 do {
                     switch try OpenShellHTTP.parseHead(header).bodyLength {
                     case .none: break
-                    case .contentLength(let n): contentLength = n
+                    case .contentLength(let n):
+                        guard mitmContentLength(String(n)) != nil else { throw reject("Content-Length too large") }
+                        contentLength = n
                     case .chunked: chunked = true
                     }
                 } catch let e as OpenShellHTTP.Rejection {
@@ -3055,8 +3096,10 @@ func readRequestSpooling(via tls: MitmServerStream,
                 for line in headerStr.split(separator: "\r\n") {
                     let l = line.lowercased()
                     if l.hasPrefix("content-length:") {
-                        contentLength = Int(l.dropFirst("content-length:".count)
-                            .trimmingCharacters(in: .whitespaces))
+                        let v = l.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                        guard let n = mitmContentLength(v) else { throw reject("Invalid Content-Length: \"\(v.prefix(40))\"") }
+                        guard contentLength == nil || contentLength == n else { throw reject("Conflicting Content-Length headers") }
+                        contentLength = n
                     } else if l.hasPrefix("transfer-encoding:"), l.contains("chunked") {
                         chunked = true
                     }
@@ -3076,7 +3119,13 @@ func readRequestSpooling(via tls: MitmServerStream,
             guard let cl = contentLength else { return (header, nil) }
 
             // Large fixed-length body → spool the whole thing to a temp file.
-            if cl > inlineCap, let s = spillFile() {
+            if cl > inlineCap {
+                let s = try spillFile()
+                var done = false
+                defer {
+                    try? s.fh.close()
+                    if !done { try? FileManager.default.removeItem(at: s.url) }
+                }
                 var written = 0
                 if buffer.count > he {
                     let already = buffer.subdata(in: he..<min(buffer.count, he + cl))
@@ -3086,16 +3135,13 @@ func readRequestSpooling(via tls: MitmServerStream,
                 while written < cl {
                     let got = try tls.read(maxBytes: min(chunk, cl - written))
                     if got.isEmpty {
-                        if strict {
-                            try? s.fh.close(); try? FileManager.default.removeItem(at: s.url)
-                            throw reject("Request body ended before Content-Length bytes")
-                        }
+                        if strict { throw reject("Request body ended before Content-Length bytes") }
                         break   // client EOF: forward what we have
                     }
                     try s.fh.write(contentsOf: got)
                     written += got.count
                 }
-                try? s.fh.close()
+                done = true
                 // The pipeline runs over header + a bounded body prefix only;
                 // the binary body carries no tokens to swap.
                 let prefixEnd = min(buffer.count, he + min(cl, 64 * 1024))
@@ -3151,7 +3197,8 @@ private func readUntilCompleteHTTP(maxBytes: Int,
                     if lower.hasPrefix("content-length:") {
                         let v = lower.dropFirst("content-length:".count)
                             .trimmingCharacters(in: .whitespaces)
-                        contentLength = Int(v)
+                        guard let n = mitmContentLength(String(v)) else { throw MitmError.malformedHTTPRequest }
+                        contentLength = n
                     }
                 }
             }
