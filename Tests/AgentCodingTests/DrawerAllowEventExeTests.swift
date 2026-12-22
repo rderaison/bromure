@@ -89,8 +89,8 @@ struct DrawerAllowEventExeTests {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         func src(_ p: String) throws -> String { try String(contentsOf: root.appendingPathComponent(p), encoding: .utf8) }
         let mitm = try src("Sources/AgentCoding/Mitm/MitmEngine.swift")
-        #expect(mitm.components(separatedBy: "\"exe\": .of(identity?.exe)").count == 3)
-        #expect(mitm.components(separatedBy: "denied: true, exe: identity?.exe)").count == 3)
+        #expect(mitm.components(separatedBy: "\"exe\": .of(identity?.exe)").count == 4)
+        #expect(mitm.components(separatedBy: "denied: true, exe: identity?.exe)").count == 4)
         let sw = try src("Sources/SandboxEngine/VMNetSwitch.swift")
         #expect(sw.contains("verdict = .deny; deniedExe = d.exe"))
         #expect(sw.contains("key.exe = denied ? exe : nil"))
