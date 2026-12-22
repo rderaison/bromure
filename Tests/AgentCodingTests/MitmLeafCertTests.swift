@@ -10,7 +10,7 @@ import SwiftASN1
 @Suite("MITM leaf certificates")
 struct MitmLeafCertTests {
     private func leaf(for host: String) throws -> (Certificate, BromureCA) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-ca-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let ca = try BromureCA.loadOrCreate(at: dir)

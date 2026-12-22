@@ -68,7 +68,7 @@ struct FatClientMirrorFixTests {
 
     @Test("a resting cell whose transcript read failed tries again instead of pinning the opening message")
     func restingReadRetries() async {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         var s = AgentSession(profileID: UUID(), tool: .claude, title: "paused",

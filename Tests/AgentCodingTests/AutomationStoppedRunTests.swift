@@ -53,7 +53,7 @@ struct AutomationStoppedRunTests {
     }
 
     private func setup(_ host: Host, queuedAfter: TimeInterval = 0) -> (ScheduledAutomationStore, ScheduledAutomationEngine, AutomationRunRecord, UUID) {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("stopped-\(UUID().uuidString).json"))
         let pid = UUID()
         var a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
@@ -146,7 +146,7 @@ struct AutomationStoppedRunTests {
 
     @Test("the probe is valid shell for every agent; it reads a real file's age and tail")
     func probeRuns() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString)")
+        let home = testTemp.appendingPathComponent("stopped-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         for tool in Profile.Tool.allCases {
             for started in [nil, Date()] {
@@ -200,7 +200,7 @@ struct AutomationStoppedRunTests {
     /// the shared lookup reads the 48 newest rollouts only.
     @Test("a Codex run is found among its own day's rollouts, however many came after")
     func codexByDay() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString)")
+        let home = testTemp.appendingPathComponent("stopped-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         let slug = "bromure-commits-261219-0924-hphu-commit-5428937"
         let day = home.appendingPathComponent(".codex/sessions/2026/12/19")
@@ -243,7 +243,7 @@ struct AutomationStoppedRunTests {
     @Test("a run in a plain folder: its own rollout is found by its tab's folder, not another session's there")
     func codexPlainFolder() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
+        let home = testTemp.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
         let folder = home.appendingPathComponent("notes")
         let day = home.appendingPathComponent(".codex/sessions/2026/12/20")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -312,7 +312,7 @@ struct AutomationStoppedRunTests {
     @Test("a plain tab's folder shared with another session: only the run's own transcript fails it")
     func sharedFolder() throws {
         guard let tmux = Self.tmuxPath() else { return }
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
+        let home = testTemp.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
         let folder = home.appendingPathComponent("inbox")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
@@ -380,7 +380,7 @@ struct AutomationStoppedRunTests {
         let block = AgentSessionLocator.pinnedTranscriptBlock(window: "$w", into: "c")
         #expect(!block.contains("sed -n") && block.components(separatedBy: "< \"$pp\"").count == 2)
         guard let tmux = Self.tmuxPath() else { return }
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
+        let home = testTemp.appendingPathComponent("stopped-\(UUID().uuidString.prefix(8))")
         let folder = home.appendingPathComponent("inbox")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }

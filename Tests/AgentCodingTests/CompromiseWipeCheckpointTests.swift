@@ -11,7 +11,7 @@ import Testing
 @Suite("Compromise wipe: checkpoints go too, and the mark stays until everything is gone")
 struct CompromiseWipeCheckpointTests {
     private func workspace() throws -> (URL, ProfileStore, Profile, SessionDisk) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wipe-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("wipe-\(UUID().uuidString)")
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .claude, authMode: .token)
         let disk = SessionDisk(profile: p, store: store, baseDiskURL: root.appendingPathComponent("base.img"))

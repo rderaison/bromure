@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct TaskLandingTests {
     private func store() -> CodingTaskStore {
-        CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
     }
 
@@ -25,7 +25,7 @@ struct TaskLandingTests {
 
     @Test("an old in-flight merge (mergingAt) decodes as an agent landing into the parent")
     func migratesMergingAt() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("tasks-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("tasks-\(UUID().uuidString).json")
         let id = UUID()
         let json = """
         {"tasks":[{"id":"\(id.uuidString)","title":"Old","details":"","profileID":"\(UUID().uuidString)",
@@ -191,7 +191,7 @@ struct TaskLandingTests {
 
     @Test("the fast-path probe against a real repository", .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/git")))
     nonisolated func checkCommandLive() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("land-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("land-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         func sh(_ c: String) -> String {
@@ -258,7 +258,7 @@ struct TaskLandingTests {
 
     @Test("pushing the target after a local merge, against a real remote", .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/git")))
     nonisolated func pushLive() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("push-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("push-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         func sh(_ c: String) -> String {
@@ -765,7 +765,7 @@ struct TaskLandingTests {
     /// that second came back above the card just sent to the bottom.
     @Test("a card sent to the bottom stays below a task created later that second, saved and loaded")
     func bottomSurvivesReload() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let s = CodingTaskStore(fileURL: url)
@@ -1093,7 +1093,7 @@ struct TaskLandingTests {
         #expect(cmd.contains("merge-base --is-ancestor --end-of-options \"$_b\" 'main'"))
         #expect(cmd.contains("--quiet --end-of-options 'main' \"$_b\" --"))
         // In a real repository: a modify-only branch ahead of main is PENDING.
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("verify-\(UUID().uuidString)").path
+        let dir = testTemp.appendingPathComponent("verify-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -1142,7 +1142,7 @@ struct TaskLandingTests {
     @Test("agentd refuses a merge into a branch that isn't checked out (no wrong-branch fallback)",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     nonisolated func agentdElsewhereGuard() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agentd-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("agentd-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let src = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -1188,7 +1188,7 @@ struct LandingRemoteNameTests {
     /// A repo with one commit on main whose remotes are `remotes` (all
     /// pointing at a bare repo next to it), and a pwn.sh that leaves a marker.
     private func repo(remotes: [String]) throws -> (root: String, marker: String) {
-        let dir = NSTemporaryDirectory() + "bac-remote-\(UUID().uuidString.prefix(8))"
+        let dir = testTemp.path + "/bac-remote-\(UUID().uuidString.prefix(8))"
         let marker = dir + "/PWNED"
         var cmd = "set -e; mkdir -p \(dir); git init -q --bare \(dir)/bare.git; git init -q -b main \(dir)/w; cd \(dir)/w; "
             + "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init; "
@@ -1551,7 +1551,7 @@ struct LandingRemoteUncheckedTests {
     /// main with the task branch fast-forwarded into it; `origin` is a bare
     /// repo next to it, or an unreachable URL.
     private func repo(reachable: Bool) throws -> String {
-        let dir = NSTemporaryDirectory() + "bac-verify-\(UUID().uuidString.prefix(8))"
+        let dir = testTemp.path + "/bac-verify-\(UUID().uuidString.prefix(8))"
         let origin = reachable ? LoopbackSSH.url("\(dir)/bare.git") : "file:///nonexistent/\(UUID().uuidString).git"
         _ = try sh("set -e; mkdir -p \(dir); git init -q --bare \(dir)/bare.git; git init -q -b main \(dir)/w; cd \(dir)/w; "
                    + "g='git -c user.name=t -c user.email=t@t'; $g commit -q --allow-empty -m init; "
@@ -1593,7 +1593,7 @@ struct LandingRemoteUncheckedTests {
 /// runs the command here. (`file` remotes are off Bromure's allowlist.)
 enum LoopbackSSH {
     static let path: String = {
-        let p = FileManager.default.temporaryDirectory.appendingPathComponent("loopback-ssh-\(UUID().uuidString.prefix(8))").path
+        let p = testTemp.appendingPathComponent("loopback-ssh-\(UUID().uuidString.prefix(8))").path
         try? "#!/bin/sh\nexec /bin/sh -c \"$2\"\n".write(toFile: p, atomically: true, encoding: .utf8)
         try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: p)
         return p

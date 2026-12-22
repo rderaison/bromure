@@ -76,7 +76,7 @@ struct NousPortalTests {
     }
 
     private static func tempURL() -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("nous-\(UUID().uuidString)", isDirectory: true)
             .appendingPathComponent("s.enc")
     }
@@ -451,7 +451,7 @@ struct NousPortalTests {
 
     @Test("the guest merges the seeded Nous stand-ins into auth.json, keeping the rest")
     func guestMerge() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nous-merge-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("nous-merge-\(UUID().uuidString)")
         let store = ProfileStore(rootDir: root)
         let seedDir = root.appendingPathComponent("seed")
         try store.writeHomeSeedFiles(for: Profile(name: "ws", tool: .hermes, authMode: .subscription),
@@ -509,7 +509,7 @@ struct NousPortalTests {
 
     @Test("an ext4 seed carries the sidecar only while Hermes is on Nous, and deletes it after")
     func seedManifest() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nous-seed-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("nous-seed-\(UUID().uuidString)")
         let store = ProfileStore(rootDir: root)
         let seedDir = root.appendingPathComponent("seed")
         let p = Profile(name: "ws", tool: .hermes, authMode: .subscription)
@@ -529,7 +529,7 @@ struct NousPortalTests {
 
     @Test("a workspace made from a Hermes-on-Nous template stays on Nous; omp's still drops to a key")
     func templateKeepsNous() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nous-tpl-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("nous-tpl-\(UUID().uuidString)")
         let store = ProfileStore(rootDir: root)
         try store.saveTemplate(Profile(name: "t", tool: .hermes, authMode: .subscription))
         #expect(store.newProfileFromTemplate(name: "h").authMode == .subscription)
@@ -539,7 +539,7 @@ struct NousPortalTests {
 
     @Test("a sign-in machine for Hermes starts its Nous login, not a chat")
     func registrationAutoLaunch() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("nous-rc-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("nous-rc-\(UUID().uuidString)")
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .hermes, authMode: .subscription)
         let seedDir = root.appendingPathComponent("seed")

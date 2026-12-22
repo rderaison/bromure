@@ -163,7 +163,7 @@ struct Ext4FsckTests {
     }
 
     private func withImage(_ bytes: [UInt8], _ body: (String) throws -> Void) throws {
-        let path = NSTemporaryDirectory() + "ext4fsck-\(UUID().uuidString).img"
+        let path = testTemp.path + "/ext4fsck-\(UUID().uuidString).img"
         try Data(bytes).write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
         try body(path)
@@ -391,7 +391,7 @@ struct Ext4FsckTests {
         // The error flag up: only a check that finds nothing wrong clears it.
         putLE16(&img, sb + 58, le16(img, sb + 58) | 0x0002)
 
-        let path = NSTemporaryDirectory() + "ext4fsck-\(UUID().uuidString).img"
+        let path = testTemp.path + "/ext4fsck-\(UUID().uuidString).img"
         try Data(img).write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
         let h = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
@@ -456,7 +456,7 @@ struct Ext4FsckTests {
             #expect(head.count == 1 << 20)
             #expect(Array(head.prefix(Self.helloContent.count)) == Self.helloContent)
             #expect(throws: Ext4Error.self) { try vol.readData(node) }
-            let out = NSTemporaryDirectory() + "ext4-extract-\(UUID().uuidString)"
+            let out = testTemp.path + "/ext4-extract-\(UUID().uuidString)"
             FileManager.default.createFile(atPath: out, contents: nil)
             defer { try? FileManager.default.removeItem(atPath: out) }
             let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: out))
@@ -472,7 +472,7 @@ struct Ext4FsckTests {
     /// a valid name near the 255-byte limit made one too long to create.
     @Test("Extract saves and replaces a file whose name is at the 255-byte limit")
     func extractLongName() throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("extract-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("extract-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let dst = dir.appendingPathComponent(String(repeating: "n", count: 251) + ".txt")   // 255 bytes
@@ -490,7 +490,7 @@ struct Ext4FsckTests {
 
     @Test("a failed Extract leaves the file it would have replaced as it was")
     func extractKeepsDestination() throws {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("extract-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("extract-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let dst = dir.appendingPathComponent("notes.txt")
@@ -544,7 +544,7 @@ struct Ext4FsckTests {
             #expect(Array(whole.prefix(Self.helloContent.count)) == Self.helloContent)
             #expect(whole[Self.blockSize...].allSatisfy { $0 == 0 })
 
-            let out = NSTemporaryDirectory() + "ext4-extract-\(UUID().uuidString)"
+            let out = testTemp.path + "/ext4-extract-\(UUID().uuidString)"
             FileManager.default.createFile(atPath: out, contents: nil)
             defer { try? FileManager.default.removeItem(atPath: out) }
             let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: out))
@@ -566,7 +566,7 @@ struct Ext4FsckTests {
             var result: (UInt64?, TimeInterval, UInt64) = (nil, 0, 0)
             try withImage(img) { path in
                 let vol = try Ext4Volume(path: path)
-                let out = NSTemporaryDirectory() + "ext4-extract-\(UUID().uuidString)"
+                let out = testTemp.path + "/ext4-extract-\(UUID().uuidString)"
                 FileManager.default.createFile(atPath: out, contents: nil)
                 defer { try? FileManager.default.removeItem(atPath: out) }
                 let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: out))
@@ -660,7 +660,7 @@ struct Ext4FsckTests {
     func extractStreams() throws {
         try withImage(Self.buildImage()) { path in
             let vol = try Ext4Volume(path: path)
-            let out = NSTemporaryDirectory() + "ext4-extract-\(UUID().uuidString)"
+            let out = testTemp.path + "/ext4-extract-\(UUID().uuidString)"
             FileManager.default.createFile(atPath: out, contents: nil)
             defer { try? FileManager.default.removeItem(atPath: out) }
             let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: out))

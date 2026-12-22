@@ -74,7 +74,7 @@ struct ResumeDeliveryTests {
 
     @Test("A packed folder's archive is checked before it's read in")
     func folderCap() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fold-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("fold-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         // Random bytes: gzip can't shrink them below the cap.

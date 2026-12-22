@@ -12,7 +12,7 @@ import Testing
 @MainActor
 struct OutboxFloodTests {
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("flood-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("flood-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct TaskBoardStopTests {
     private func store() -> CodingTaskStore {
-        CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("kb-\(UUID().uuidString).json"))
     }
 
@@ -66,7 +66,7 @@ struct TaskBoardStopTests {
     @Test("an agent that died at launch reads Couldn't start, and the board counts it as needing you")
     func couldntStartIsCounted() {
         let tasks = store()
-        let sessions = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let sessions = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let model = SessionListModel()
         let ws = UUID()

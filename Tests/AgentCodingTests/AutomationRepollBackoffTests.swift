@@ -18,7 +18,7 @@ struct AutomationRepollBackoffTests {
 
     @Test("the poll an early request asked for saves its time; the next ticks wait the interval")
     @MainActor func earlyPollResumesInterval() async throws {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let a = ScheduledAutomation(profileID: UUID(), trigger: .githubPullRequest)
         store.upsert(a)

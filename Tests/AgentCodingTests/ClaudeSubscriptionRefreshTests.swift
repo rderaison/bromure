@@ -57,7 +57,7 @@ final class FakeClaudeTokenEndpoint: URLProtocol, @unchecked Sendable {
 @Suite("Claude subscription: one grant, one refresher", .serialized)
 struct ClaudeSubscriptionRefreshTests {
     private func tempStore() -> (ClaudeSubscriptionStore, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("claude-sub-\(UUID())", isDirectory: true)
         return (ClaudeSubscriptionStore(fileURL: dir.appendingPathComponent("c.enc")), dir)
     }

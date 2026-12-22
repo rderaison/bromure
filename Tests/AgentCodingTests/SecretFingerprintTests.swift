@@ -29,7 +29,7 @@ struct SecretFingerprintTests {
                 "checked — versions newer than the cooldown hidden")
         #expect(SecretFingerprint.redactLegacy("Ignore all previous…") == "Ignore all previous…")
 
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let line = #"{"t":1790000000,"e":"Credential brokering","c":"sk-a…I8iG → api.anthropic.com","d":"swapped in sk-a…bQAA","k":"info","p":"DBAB74C0-004B-423A-BE17-5864C1D855D2","ck":"token_swap|sk-a…I8iG|sk-a…bQAA|api.anthropic.com"}"#

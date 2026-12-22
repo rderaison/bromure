@@ -10,7 +10,7 @@ import Testing
 struct TaskAttachmentsTests {
 
     private func makeStore() -> (CodingTaskStore, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("task-attach-\(UUID().uuidString)", isDirectory: true)
         return (CodingTaskStore(fileURL: dir.appendingPathComponent("tasks.json")), dir)
     }
@@ -408,7 +408,7 @@ struct TaskAttachmentsTests {
     func finalAssignOnly() async throws {
         let (store, dir) = makeStore()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sock = NSTemporaryDirectory() + "tf-\(UUID().uuidString.prefix(6)).sock"
+        let sock = testTemp.path + "/tf-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: sock)
         nonisolated(unsafe) var upserts = 0
         // What another client does while the first file goes up.
@@ -507,7 +507,7 @@ struct TaskAttachmentsTests {
     func getDoesNotDelete() async throws {
         let (store, dir) = makeStore()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sock = NSTemporaryDirectory() + "tg-\(UUID().uuidString.prefix(6)).sock"
+        let sock = testTemp.path + "/tg-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: sock)
         server.onTaskCommand = { id, action, body in
             MainActor.assumeIsolated {
@@ -540,7 +540,7 @@ struct TaskAttachmentsTests {
     func apiRoundTrip() async throws {
         let (store, dir) = makeStore()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sock = NSTemporaryDirectory() + "ta-\(UUID().uuidString.prefix(6)).sock"
+        let sock = testTemp.path + "/ta-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: sock)
         // As the app wires them (ACAppDelegate.wireAutomationCallbacks).
         server.onUpsertTask = { doc in
@@ -632,15 +632,15 @@ struct TaskAttachmentsRemoteTests {
 
     @Test("a picked file is mapped from a copy that's gone at once; its bytes stay readable")
     func mappedCopy() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attach-test-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("attach-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let src = dir.appendingPathComponent("a.bin")
         let bytes = Data((0..<300_000).map { UInt8($0 % 251) })
         try bytes.write(to: src)
-        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        let before = Set((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [])
         let d = try #require(TaskEditorSheet.mappedCopy(of: src))
-        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        let after = Set((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [])
         #expect(after.subtracting(before).filter { $0.hasPrefix("attach-") && !$0.hasPrefix("attach-test-") }.isEmpty)
         #expect(d == bytes)
         #expect(TaskEditorSheet.mappedCopy(of: dir.appendingPathComponent("missing")) == nil)

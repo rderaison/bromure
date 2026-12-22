@@ -35,7 +35,7 @@ struct GuestNumberRangeTests {
                 default: return ["exit_code": 0]
                 }
             }
-            let src = FileManager.default.temporaryDirectory.appendingPathComponent("gn-\(UUID().uuidString)")
+            let src = testTemp.appendingPathComponent("gn-\(UUID().uuidString)")
             try Data("new".utf8).write(to: src)
             await #expect(throws: (any Error).self) {
                 try await FolderUpload.write(src, to: "/d/f", label: "f", op: op, progress: nil)

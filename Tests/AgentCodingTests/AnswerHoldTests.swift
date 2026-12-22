@@ -15,7 +15,7 @@ import Testing
 @Suite("An answered session isn't still waiting on the user")
 struct AnswerHoldTests {
     private func setup() -> (AgentSessionStore, SessionListModel, TabsModel.Tab, UUID) {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("answer-hold-\(UUID().uuidString).json"))
         let ws = UUID()
         var s = AgentSession(profileID: ws, tool: .claude, title: "Asks", cwd: "~/x", windowIndex: 1)

@@ -98,7 +98,7 @@ struct TaskDeliveryTests {
     // MARK: Undelivered review comments
 
     private func store() -> CodingTaskStore {
-        CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
     }
 

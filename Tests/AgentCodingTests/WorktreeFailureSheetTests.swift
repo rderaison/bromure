@@ -14,7 +14,7 @@ struct WorktreeFailureSheetTests {
 
     @Test("held, ignored and applied refusals, for automation runs and tasks")
     func outcomes() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID(), t0 = Date()
         let a = ScheduledAutomation(profileID: pid, trigger: .githubCommit)
@@ -29,7 +29,7 @@ struct WorktreeFailureSheetTests {
         #expect(engine.runRefused(profileID: pid, slug: "review-a", reason: "x", liveBranches: [],
                                   now: t0.addingTimeInterval(Self.grace + 1)) == .applied)
 
-        let tasks = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let tasks = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
         tasks.upsert(CodingTask(profileID: pid, stage: .inProgress, branchSlug: "task-a", startedAt: t0))
         let board = CodingTaskEngine(store: tasks, delegate: nil)

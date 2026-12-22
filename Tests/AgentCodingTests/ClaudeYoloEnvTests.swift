@@ -12,7 +12,7 @@ struct ClaudeYoloEnvTests {
     @Test("api_key.env exports it, whatever the workspace's agent", arguments: [Profile.Tool.claude, .codex, .omp])
     @MainActor
     func exported(tool: Profile.Tool) throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemp
             .appendingPathComponent("yolo-env-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -32,7 +32,7 @@ struct ClaudeYoloEnvTests {
     @Test("A workspace sharing a Mac folder keeps Claude Code's dangerous-rm check, even after a live refresh drops it")
     @MainActor
     func withheldWithSharedFolders() throws {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemp
             .appendingPathComponent("yolo-env-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

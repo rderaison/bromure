@@ -52,7 +52,7 @@ struct DBWireLiveTests {
              }) throws {
             self.routes = routes; self.secrets = secrets; self.pins = pins; self.dial = dial
             registry.setRoutes(routes, for: profileID)
-            let caDir = FileManager.default.temporaryDirectory.appendingPathComponent("dbwire-ca-\(UUID().uuidString)")
+            let caDir = testTemp.appendingPathComponent("dbwire-ca-\(UUID().uuidString)")
             certs = CertCache(ca: try BromureCA.loadOrCreate(at: caDir))
             let lfd = tcpSocket()
             var yes: Int32 = 1

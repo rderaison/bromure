@@ -10,7 +10,7 @@ import Testing
 @Suite("Guest outbox: nothing is read whole")
 struct OutboxBoundsTests {
     func tmp() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("outbox-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("outbox-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

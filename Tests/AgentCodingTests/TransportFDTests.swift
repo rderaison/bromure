@@ -167,7 +167,7 @@ struct TransportFDTests {
     }
 
     private static func script(_ body: String) throws -> String {
-        let path = NSTemporaryDirectory() + "menu-\(UUID().uuidString.prefix(8)).sh"
+        let path = testTemp.path + "/menu-\(UUID().uuidString.prefix(8)).sh"
         try "#!/bin/sh\n\(body)\n".write(toFile: path, atomically: true, encoding: .utf8)
         chmod(path, 0o755)
         return path

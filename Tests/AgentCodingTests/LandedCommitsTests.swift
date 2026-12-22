@@ -13,7 +13,7 @@ struct LandedCommitsTests {
     private final class Repo {
         let root: URL
         init() throws {
-            root = FileManager.default.temporaryDirectory
+            root = testTemp
                 .appendingPathComponent("landed-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             git("init", "-q", "-b", "main")

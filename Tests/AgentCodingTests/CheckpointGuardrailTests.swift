@@ -8,7 +8,7 @@ import Testing
 @Suite("Checkpoint guardrails", .serialized)
 struct CheckpointGuardrailTests {
     private func tempRoot() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("guard-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("guard-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

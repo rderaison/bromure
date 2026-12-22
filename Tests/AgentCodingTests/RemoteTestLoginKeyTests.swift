@@ -113,7 +113,7 @@ struct RemoteTestLoginKeyTests {
 
     @Test("POST /remote/keys over a test-login connection enrolls for the test login, never into authorized_keys")
     func controlSocketRoute() async throws {
-        let path = NSTemporaryDirectory() + "tl-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/tl-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         final class Added: @unchecked Sendable { var keys: [String] = [] }
         let added = Added()

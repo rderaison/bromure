@@ -9,7 +9,7 @@ import Testing
 @Suite("Bootable image versions")
 struct ImageBootableVersionTests {
     private func manager(stamp: String?, bootFiles: Bool = true) throws -> (LinuxImageManager, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("image-bootable-\(UUID().uuidString)")
         let m = LinuxImageManager(storageDir: dir)
         try FileManager.default.createDirectory(at: m.linuxDiskURL.deletingLastPathComponent(),

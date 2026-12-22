@@ -5,7 +5,7 @@ import Testing
 @Suite("Crash restore: the running-workspace journal")
 struct RunningJournalTests {
     func dir() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("running-journal-\(UUID().uuidString)")
+        testTemp.appendingPathComponent("running-journal-\(UUID().uuidString)")
     }
     let a = RunningJournal.Entry(profileID: UUID(), name: "alpha")
     let b = RunningJournal.Entry(profileID: UUID(), name: "beta")

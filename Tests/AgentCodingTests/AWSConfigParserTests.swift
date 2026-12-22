@@ -6,7 +6,7 @@ import Testing
 struct AWSConfigParserTests {
 
     private func writeTempConfig(_ contents: String) throws -> String {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let path = dir.appendingPathComponent("config").path

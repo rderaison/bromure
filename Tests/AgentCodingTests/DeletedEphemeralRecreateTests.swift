@@ -13,7 +13,7 @@ import Testing
 struct DeletedEphemeralRecreateTests {
     @Test("touch on a deleted workspace refuses and writes nothing")
     func touchDoesNotRecreate() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("gone-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("gone-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "rm-run", tool: .claude, authMode: .token)

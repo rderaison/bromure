@@ -102,7 +102,7 @@ struct GuestLivenessTests {
     func agentdBeat() async throws {
         let top = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let setup = top.appendingPathComponent("Sources/AgentCoding/Resources/vm-setup").path
-        let outbox = FileManager.default.temporaryDirectory.appendingPathComponent("beat-\(UUID().uuidString)")
+        let outbox = testTemp.appendingPathComponent("beat-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outbox) }
         let p = Process()

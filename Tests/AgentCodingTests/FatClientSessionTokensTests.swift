@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct FatClientSessionTokensTests {
     private func emptyIndex() throws -> (TranscriptSearchIndex, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("fcst-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("fcst-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("transcripts")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return (TranscriptSearchIndex(dir: dir, storeDir: root.appendingPathComponent("transcript-index")), root)

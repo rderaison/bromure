@@ -46,7 +46,7 @@ struct DisplayCardTests {
             return ["data": chunk.base64EncodedString(), "size": blob.count, "eof": off + len >= blob.count]
         })
         #expect(await reader.size("/x") == Int64(blob.count))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = testTemp.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         FileManager.default.createFile(atPath: dir.appendingPathComponent("out.zip").path, contents: Data())

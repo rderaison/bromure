@@ -7,7 +7,7 @@ struct GridLayoutTests {
 
     @MainActor
     private func freshStore() -> GridLayoutStore {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("grid-test-\(UUID().uuidString).json")
         return GridLayoutStore(saveURL: url)
     }
@@ -106,7 +106,7 @@ struct GridLayoutTests {
     @Test("Persistence round-trips membership")
     @MainActor
     func persistence() {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("grid-persist-\(UUID().uuidString).json")
         let pid = UUID()
         do {
@@ -176,7 +176,7 @@ struct GridLayoutTests {
     @Test("The auto-fill flag persists")
     @MainActor
     func autoFillPersists() {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("grid-test-\(UUID().uuidString).json")
         let a = GridLayoutStore(saveURL: url)
         a.setAutoFill(false)

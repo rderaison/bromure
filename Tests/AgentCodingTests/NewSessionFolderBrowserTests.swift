@@ -32,7 +32,7 @@ struct NewSessionFolderBrowserTests {
 
     @Test("host home dir listing: folders only, dotfolders out, case-insensitive order")
     func hostFolders() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("nsfb-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         for sub in ["beta", "Alpha", ".hidden", "gamma"] {

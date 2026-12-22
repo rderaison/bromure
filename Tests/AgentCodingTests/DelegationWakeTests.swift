@@ -55,7 +55,7 @@ struct DelegationWakeTests {
     /// An asker in one workspace, a peer in another: the peer as Memory
     /// saver leaves it (its old tab, liveness unknown) unless `rest` is off.
     private func setup(rest: Bool, peerUp: Bool?) -> Setup {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
         let host = WakeHost()
         let sessions = AgentSessionStore(fileURL: tmp.appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let store = DelegationStore(fileURL: tmp.appendingPathComponent("delegations-\(UUID().uuidString).json"))

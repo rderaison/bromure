@@ -127,7 +127,7 @@ struct ClaudePermissionModeTests {
 
     @Test("The host's settings writer seeds, switches and then leaves the user's mode alone")
     func hostWriter() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("perm-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("perm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "ws", tool: .claude, authMode: .local)
@@ -168,7 +168,7 @@ struct ClaudePermissionModeTests {
     @Test("A home from an earlier build: its auto seed follows the route; another mode is the user's")
     func legacyHome() throws {
         for (before, after) in [(M.auto, M.bypass), ("plan", "plan")] {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("perm-l-\(UUID().uuidString)")
+            let root = testTemp.appendingPathComponent("perm-l-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }
             let store = ProfileStore(rootDir: root)
             let p = Profile(name: "ws", tool: .claude, authMode: .local)
@@ -193,7 +193,7 @@ struct ClaudePermissionModeTests {
     }
 
     private func runGuest(spec: String, settingsJSON: String?, record: String?) throws -> URL {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("perm-g-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("perm-g-\(UUID().uuidString)")
         let guestHome = root.appendingPathComponent("guest-home"), seedIn = root.appendingPathComponent("guest-seed")
         let claudeDir = guestHome.appendingPathComponent(".claude")
         try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
@@ -274,7 +274,7 @@ struct ClaudePermissionModeTests {
 
     @Test("The seed spec carries the route's mode")
     func seedSpec() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("perm-s-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("perm-s-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         for (auth, want) in [(Profile.AuthMode.local, M.bypass), (.subscription, M.auto)] {

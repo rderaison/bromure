@@ -162,7 +162,7 @@ struct TaskTranscriptArchivePastCapTests {
         // Finding "Pinned transcript head is truncated when the chunk reader
         // selects a newer conversation": the re-read took the worktree's
         // newest file, failed the prefix check, and the archive kept the head.
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ttapin-\(UUID().uuidString)")
+        let home = testTemp.appendingPathComponent("ttapin-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
         let slug = "fix-thing-261110-1253-abcd"
         let dir = home.appendingPathComponent(".claude/projects/-home-ubuntu-repo-\(slug)")
@@ -218,7 +218,7 @@ struct TaskTranscriptArchivePastCapTests {
         #expect(TaskTranscriptArchive.chunkEmit(offset: 16, bytes: 8)
                 == #"if [ -n "$f" ]; then tail -c +17 "$f" | head -c 8 | base64 | tr -d '\n'; fi"#)
         // Run: chunks cut inside a character join back to the exact file.
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("ttapc-\(UUID().uuidString).jsonl")
+        let file = testTemp.appendingPathComponent("ttapc-\(UUID().uuidString).jsonl")
         let bytes = Data("héllo wörld — ✓ done\n".utf8)
         try bytes.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
@@ -256,7 +256,7 @@ struct TaskTranscriptArchiveOwnConversationTests {
 
     @Test("The pinned read takes the task's conversation by id, not the folder's newest")
     func pinnedReadTakesOwnFile() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ttao-\(UUID().uuidString)")
+        let home = testTemp.appendingPathComponent("ttao-\(UUID().uuidString)")
         let proj = home.appendingPathComponent(".claude/projects/-home-ubuntu-proj-wt-x")
         try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }

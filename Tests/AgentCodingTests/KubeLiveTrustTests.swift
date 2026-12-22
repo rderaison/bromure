@@ -13,7 +13,7 @@ import Testing
 struct KubeLiveTrustTests {
     private static func selfSignedPEM() throws -> String? {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/openssl") else { return nil }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kca-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("kca-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()
@@ -154,7 +154,7 @@ struct KubeLiveTrustTests {
     @Test("Only the current poller run writes its token; an unchanged context keeps its poller")
     func pollerLateRunWritesNothing() async throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("kube-exec-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("kube-exec-\(UUID().uuidString)")
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: dir) }
         func plugin(_ name: String, token: String, delay: String) throws -> String {
@@ -207,7 +207,7 @@ struct KubeLiveTrustTests {
 
     @Test("A duplicated workspace gets its own kubeconfig entry ids")
     func duplicateMintsEntryIDs() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("kube-dup-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("kube-dup-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)

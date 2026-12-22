@@ -31,7 +31,7 @@ struct BaseImageUpdateChooserTests {
     @MainActor
     @Test("Update resets the disk at the next boot without asking; Keep silences the drift prompt for this base")
     func answers() throws {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("chooser-\(UUID().uuidString)", isDirectory: true)
         let delegate = ACAppDelegate(
             imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp), headless: true)
@@ -81,7 +81,7 @@ struct BaseImageUpdateChooserTests {
     @MainActor
     @Test("a duplicate (or a workspace from the template) doesn't inherit the source's Update, No or Remind")
     func copiesAnswerForThemselves() throws {
-        let tmp = FileManager.default.temporaryDirectory
+        let tmp = testTemp
             .appendingPathComponent("chooser-dup-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
         let delegate = ACAppDelegate(
@@ -158,7 +158,7 @@ struct BaseImageUpdateChooserTests {
 
     @Test("peeking at the restore plan leaves it for the restore to take")
     func peek() throws {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("peek-\(UUID().uuidString)").appendingPathComponent("restore-at-launch.json")
         let plan = LaunchRestorePlan.make(running: [(UUID(), "w")], sessions: [])
         LaunchRestorePlan.save(plan, to: url)

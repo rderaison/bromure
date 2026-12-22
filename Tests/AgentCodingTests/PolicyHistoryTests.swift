@@ -5,7 +5,7 @@ import Testing
 @Suite("OpenShell policy revision history")
 struct PolicyHistoryTests {
     func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("policy-history-\(UUID())")
+        let dir = testTemp.appendingPathComponent("policy-history-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

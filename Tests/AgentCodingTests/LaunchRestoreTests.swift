@@ -8,7 +8,7 @@ import Testing
 @Suite("Restore at next start")
 struct LaunchRestoreTests {
     private static func tmpURL() -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("restore-\(UUID().uuidString)").appendingPathComponent("restore-at-launch.json")
     }
     private static func src(_ path: String) throws -> String {

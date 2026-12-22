@@ -60,7 +60,7 @@ struct SubscriptionReauthTests {
         // shipping an agent that can't report an expired sign-in.
         // Temp files: the default init is the USER'S real store, and flagging
         // an unknown id resolves to (and would flag) their shared login.
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("sub-reauth-\(UUID())", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let claude = ClaudeSubscriptionStore(fileURL: dir.appendingPathComponent("c.enc"))

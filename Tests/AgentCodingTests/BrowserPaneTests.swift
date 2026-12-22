@@ -193,7 +193,7 @@ struct BrowserPaneTests {
         #expect(BrowserImageInstaller.isOutdated(nil, current: 502))
         #expect(BrowserImageInstaller.currentVersion == Int(LinuxImageManager.imageVersion))
         // Stamp parsing tolerates the trailing newline.
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = testTemp.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         #expect(BrowserImageInstaller.stampedVersion(in: dir) == nil)

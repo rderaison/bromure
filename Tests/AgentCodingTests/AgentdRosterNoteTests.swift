@@ -12,7 +12,7 @@ struct AgentdRosterNoteTests {
     func rosterNotes() throws {
         let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py")
-        let outbox = FileManager.default.temporaryDirectory.appendingPathComponent("roster-\(UUID().uuidString)")
+        let outbox = testTemp.appendingPathComponent("roster-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: outbox, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outbox) }
         let py = Process()

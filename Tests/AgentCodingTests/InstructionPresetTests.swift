@@ -67,7 +67,7 @@ struct InstructionPresetTests {
 
     @Test("the store keeps usable presets and round-trips the wire form")
     func store() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("presets-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("presets-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = InstructionPresetStore(fileURL: url)
         // A first run offers the examples.

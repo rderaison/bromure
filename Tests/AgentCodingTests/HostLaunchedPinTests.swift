@@ -29,7 +29,7 @@ struct HostLaunchedPinTests {
 
     @Test("adopted guest tabs aren't host windows, whatever their options say; the launched one is")
     func adoptedArentSpared() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let ws = UUID()
         let l = launch(store, ws)
@@ -58,7 +58,7 @@ struct HostLaunchedPinTests {
     /// and adopt it as a new session; a mark kept on the session went with it.
     @Test("the launched tab stays the host's when the guest renames it and reconcile adopts it anew")
     func survivesGuestRename() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let ws = UUID()
         let l = launch(store, ws)
@@ -72,7 +72,7 @@ struct HostLaunchedPinTests {
 
     @Test("sealed by the probe: kept across a restart; another window, a closed tab, or a reboot drop it")
     func sealedByWindowID() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("sessions-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let store = AgentSessionStore(fileURL: url)
         let ws = UUID()
@@ -103,7 +103,7 @@ struct HostLaunchedPinTests {
         #expect(store.hostLaunchedWindows(profileID: ws).isEmpty)
 
         // A reboot drops every one in the workspace.
-        let again = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let again = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let l2 = launch(again, ws)
         again.reconcile(entries: [roster(ws, [shell, mine])])

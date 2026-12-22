@@ -64,7 +64,7 @@ struct AutomationServerRequestTests {
 
     @Test("over a socket: a cut or oversized body gets an error, a whole one its answer")
     func overASocket() async throws {
-        let path = NSTemporaryDirectory() + "ac-req-\(UUID().uuidString.prefix(8)).sock"
+        let path = testTemp.path + "/ac-req-\(UUID().uuidString.prefix(8)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         server.start()
         defer { server.stop(); unlink(path) }

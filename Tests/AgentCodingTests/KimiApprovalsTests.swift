@@ -109,7 +109,7 @@ struct KimiApprovalsTests {
         let lines = rc.split(separator: "\n").map(String.init)
         guard let i = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "_kimi_mode=--auto" })
         else { Issue.record("no _kimi_mode in the launcher"); return "" }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = testTemp.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("kimi-approvals")

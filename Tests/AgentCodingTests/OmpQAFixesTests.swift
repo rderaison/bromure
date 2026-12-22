@@ -81,7 +81,7 @@ struct OmpQAFixesTests {
     /// Runs `confirmedEnter` against a stub tmux whose screen changes on
     /// Enter unless it swallows the first `swallow` of them.
     nonisolated private func runConfirm(swallow: Int) throws -> (out: String, keys: Int) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("omp-confirm-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("omp-confirm-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let state = dir.appendingPathComponent("state").path

@@ -79,7 +79,7 @@ struct ProtocolFixtureTests {
         let q = BranchMergeCommands.q
         for c in try load("merge-landed.json", as: [Case].self) {
             for squash in [false, true] {
-                let home = NSTemporaryDirectory() + "landed-\(UUID().uuidString)"
+                let home = testTemp.path + "/landed-\(UUID().uuidString)"
                 defer { try? FileManager.default.removeItem(atPath: home) }
                 let root = home + "/repo", wt = home + "/wt"
                 _ = sh("set -e; mkdir -p \(q(root)); cd \(q(root)); git init -q -b main; echo a > a; git add a; git commit -qm a; git worktree add -q -b wt/x \(q(wt))")

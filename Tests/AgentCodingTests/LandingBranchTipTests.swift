@@ -9,7 +9,7 @@ import Testing
 @Suite("Task landing: a branch deleted once merged still verifies")
 struct LandingBranchTipTests {
     private func repo() throws -> (dir: URL, sh: (String) -> String) {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tip-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tip-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let sh: (String) -> String = { c in
             let p = Process()

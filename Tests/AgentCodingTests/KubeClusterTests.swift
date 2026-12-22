@@ -14,7 +14,7 @@ import X509
 @MainActor
 struct KubeClusterTests {
     private func tempStore() -> KubeClusterStore {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("kube-\(UUID().uuidString)")
             .appendingPathComponent("clusters.json")
         return KubeClusterStore(fileURL: url)
@@ -88,7 +88,7 @@ struct KubeClusterTests {
         // Mirror of KubeClusterStore's default path logic isn't needed: the
         // temp store was created with an explicit URL — reuse the snapshot
         // round-trip instead.
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("kube-reopen-\(UUID().uuidString).json")
         let enc = JSONEncoder(); enc.dateEncodingStrategy = .iso8601
         struct Payload: Codable { var version = 1; var clusters: [KubeCluster] }

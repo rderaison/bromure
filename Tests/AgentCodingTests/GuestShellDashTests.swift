@@ -48,7 +48,7 @@ struct GuestShellDashTests {
     @Test("the landing check fast-forwards under dash, the way ac-e2e 26.4 lands a task",
           .enabled(if: FileManager.default.isExecutableFile(atPath: dash)))
     func landsUnderDash() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("dash-\(UUID().uuidString.prefix(8))")
+        let dir = testTemp.appendingPathComponent("dash-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let wt = dir.path + "-wt"
         defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(atPath: wt) }

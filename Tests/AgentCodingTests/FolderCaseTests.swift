@@ -13,7 +13,7 @@ struct FolderCaseTests {
     @Test("marking Data read-only leaves a separate data writable, at launch and in describe")
     func distinctByCase() throws {
         let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent("ro-case-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("ro-case-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         let upper = dir.appendingPathComponent("Data"), lower = dir.appendingPathComponent("data")
         try fm.createDirectory(at: upper, withIntermediateDirectories: true)

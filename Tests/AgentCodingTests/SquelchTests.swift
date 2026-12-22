@@ -427,7 +427,7 @@ struct SquelchLedgerTests {
     /// the older in-flight rename. Flushes now run whole, one at a time.
     @Test("a flush in flight finishes before the next one writes, so the newest snapshot is the one on disk")
     func flushOrder() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("squelch-\(UUID().uuidString).json")
+        let file = testTemp.appendingPathComponent("squelch-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let ledger = SquelchLedger(file: file)
         let ws = UUID()
@@ -498,7 +498,7 @@ struct SquelchLedgerTests {
     func plainKeysMigrate() throws {
         // Finding: "Squelch savings are counted twice after the ledger key
         // change" — the first ledgers saved "conversation|callID" itself.
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("squelch-\(UUID())")
+        let dir = testTemp.appendingPathComponent("squelch-\(UUID())")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("ledger.json")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -537,7 +537,7 @@ struct SquelchLedgerTests {
 
     @Test("what was counted survives a restart, from the old format too, and is forgotten only once no request carried it for 90 days")
     func countedPersistsAndAges() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("squelch-\(UUID())")
+        let dir = testTemp.appendingPathComponent("squelch-\(UUID())")
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("ledger.json")
         let ws = UUID()

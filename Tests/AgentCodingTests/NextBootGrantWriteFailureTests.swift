@@ -18,7 +18,7 @@ struct NextBootGrantWriteFailureTests {
 
     /// A workspace directory nothing can be written to or removed from.
     private func readOnly(with grants: Set<String>) throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("nbgw-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("nbgw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         if !grants.isEmpty { #expect(NextBootGrants.write(grants, d)) }
         #expect(chmod(d.path, 0o555) == 0)
@@ -49,7 +49,7 @@ struct NextBootGrantWriteFailureTests {
 
     @Test("grants written fine: recorded, and the edit goes on")
     func writes() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("nbgw-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("nbgw-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { cleanup(dir) }
         #expect(NextBootGrants.record([Self.a], was: [], dir))

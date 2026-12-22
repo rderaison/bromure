@@ -154,7 +154,7 @@ struct StateFeedLiveTests {
 
     @Test("a delta subscriber starts whole, then gets only the VMs when a CPU figure moves; an older one gets it all")
     func live() async throws {
-        let path = NSTemporaryDirectory() + "sf-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/sf-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         let box = Box()
         server.onListVMs = { [["id": "vm1", "cpu": box.get(), "uptimeSeconds": 5]] }

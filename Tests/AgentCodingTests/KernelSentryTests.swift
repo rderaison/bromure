@@ -184,7 +184,7 @@ struct KernelSentryTests {
 
     @Test("Reconnect: a proof, never the secret; replay, reuse and wrong proofs are refused")
     func reconnectProof() {
-        let pin = FileManager.default.temporaryDirectory.appendingPathComponent("sentry-\(UUID()).pin")
+        let pin = testTemp.appendingPathComponent("sentry-\(UUID()).pin")
         defer { try? FileManager.default.removeItem(at: pin) }
         let id = UUID()
         let b = SentryBridge(profileID: id, requirement: .hard, restoring: false, pinFile: pin)

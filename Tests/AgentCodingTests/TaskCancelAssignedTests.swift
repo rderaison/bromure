@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct TaskCancelAssignedTests {
     private func store() -> (CodingTaskStore, URL) {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("cancel-assigned-\(UUID().uuidString).json")
         return (CodingTaskStore(fileURL: url), url)
     }

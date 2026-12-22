@@ -29,7 +29,7 @@ struct RoomFocusTests {
 
     @Test("a member missing from one or two refreshes keeps focus and zoom; gone for good, focus moves")
     func focusSurvivesFlicker() {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         let ws = UUID()
@@ -67,7 +67,7 @@ struct RoomFocusTests {
     /// the zoomed one), and the Switchboard while its chat is on show.
     @Test("a room's on-screen chats: the page, the zoomed cell, none behind the 1x1 Switchboard tab")
     func onScreen() async throws {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         let ws = UUID()
@@ -130,7 +130,7 @@ struct RoomFocusTests {
     /// controller already reads what the stage opens on.
     @Test("a room opens reading what it shows: the 1x1 Switchboard tab (not the cell), else the grid and the dock")
     func opensOnWhatItShows() async throws {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         let ws = UUID()
@@ -167,7 +167,7 @@ struct RoomFocusTests {
     /// transcript to show -- isn't reading anything.
     @Test("a member whose cell shows no conversation isn't on screen, here or on iOS")
     func placeholderIsNotRead() async throws {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         var a = AgentSession(profileID: UUID(), tool: .claude, title: "a"); a.roomID = room.id
@@ -192,7 +192,7 @@ struct RoomFocusTests {
     /// one more chat on it -- the owner is told.
     @Test("a session that joins the page on show (auto layout growing) is reported once")
     func pageGainsASession() async throws {
-        let store = AgentRoomStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentRoomStore(fileURL: testTemp
             .appendingPathComponent("rooms-\(UUID().uuidString).json"))
         let room = store.create(name: "R")
         let ws = UUID()

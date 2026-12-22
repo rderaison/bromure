@@ -38,7 +38,7 @@ struct HomeSizeBoundsTests {
     func matchesSessionDisk() {
         var p = Profile(name: "h", tool: .claude, authMode: .token)
         p.homeImageGB = ProfileEditorView.minHomeGB
-        let store = ProfileStore(rootDir: FileManager.default.temporaryDirectory.appendingPathComponent("hs-\(UUID().uuidString)"))
+        let store = ProfileStore(rootDir: testTemp.appendingPathComponent("hs-\(UUID().uuidString)"))
         let disk = SessionDisk(profile: p, store: store, baseDiskURL: URL(fileURLWithPath: "/dev/null"))
         #expect(disk.homeImageTargetBytes == 8 << 30)
     }
@@ -46,7 +46,7 @@ struct HomeSizeBoundsTests {
     @Test("a new home is at most 16 GB by default, scaled to free space; a legacy home's migration still gets 64 GB")
     func defaultSize() {
         #expect(SessionDisk.defaultHomeImageGB == 16)
-        let store = ProfileStore(rootDir: FileManager.default.temporaryDirectory.appendingPathComponent("hs-\(UUID().uuidString)"))
+        let store = ProfileStore(rootDir: testTemp.appendingPathComponent("hs-\(UUID().uuidString)"))
         var p = Profile(name: "h", tool: .claude, authMode: .token)
         var disk = SessionDisk(profile: p, store: store, baseDiskURL: URL(fileURLWithPath: "/dev/null"))
         let free = SessionDisk.freeBytes(near: disk.homeImageURL.deletingLastPathComponent())

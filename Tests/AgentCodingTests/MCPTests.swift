@@ -121,7 +121,7 @@ struct MCPOAuthRefreshPersistTests {
 
     @Test("only the refreshed server's state is written; edits saved since stay")
     func persistsOnlyThatServer() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-oauth-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("mcp-oauth-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Self.workspace()
@@ -153,7 +153,7 @@ struct MCPOAuthRefreshPersistTests {
 
     @Test("a re-authorization saved meanwhile wins over the refresh")
     func reauthorizationWins() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-oauth-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("mcp-oauth-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Self.workspace()

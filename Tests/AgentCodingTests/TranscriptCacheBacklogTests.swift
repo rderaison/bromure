@@ -20,7 +20,7 @@ struct TranscriptCacheBacklogTests {
     }
 
     private func tempCache() -> (SessionTranscriptCache, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-tests-\(UUID().uuidString)", isDirectory: true)
         return (SessionTranscriptCache(directory: dir), dir)
     }

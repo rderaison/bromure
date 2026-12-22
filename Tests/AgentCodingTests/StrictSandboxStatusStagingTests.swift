@@ -28,7 +28,7 @@ struct StrictSandboxStatusStagingTests {
     /// all: writeSandboxFiles throws, naming them, and writes nothing (no
     /// strict marker without its attestor, no spec without its launcher).
     @Test func aSandboxWithoutItsScriptsFailsClosed() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("strict-missing-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("strict-missing-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let setup = try Self.setupDir(root)
         let meta = root.appendingPathComponent("meta", isDirectory: true)
@@ -57,7 +57,7 @@ struct StrictSandboxStatusStagingTests {
     }
 
     @Test func aStrictOnlyWorkspaceGetsTheStatusModule() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("strict-status-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("strict-status-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let setup = try Self.setupDir(root)
         let meta = root.appendingPathComponent("meta", isDirectory: true)

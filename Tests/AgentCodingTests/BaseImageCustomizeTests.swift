@@ -23,7 +23,7 @@ struct BaseImageCustomizeTests {
     func loading() throws {
         let d = try #require(UserDefaults(suiteName: "customize-\(UUID().uuidString)"))
         #expect(BaseImageCustomize.load(defaults: d).script == nil)
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("customize-\(UUID().uuidString).sh")
+        let file = testTemp.appendingPathComponent("customize-\(UUID().uuidString).sh")
         try "echo hi\n".write(to: file, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: file) }
         d.set(file.path, forKey: BaseImageCustomize.pathKey)
@@ -43,7 +43,7 @@ struct BaseImageCustomizeTests {
         let lines = src.components(separatedBy: "\n")
         let start = try #require(lines.firstIndex { $0.hasPrefix("run_step() {") })
         let end = try #require(lines[start...].firstIndex { $0 == "}" })
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("steps-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("steps-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         for (name, body) in files { try body.write(to: dir.appendingPathComponent(name), atomically: true, encoding: .utf8) }

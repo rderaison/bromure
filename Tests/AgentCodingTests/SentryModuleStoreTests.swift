@@ -78,7 +78,7 @@ struct SentryModuleStoreTests {
     static let hash = String(repeating: "a", count: 64)
 
     func tempDir() -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("sentry-store-\(UUID())")
+        let d = testTemp.appendingPathComponent("sentry-store-\(UUID())")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

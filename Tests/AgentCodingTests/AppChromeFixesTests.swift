@@ -8,7 +8,7 @@ import Testing
 @Suite("App chrome fixes")
 struct AppChromeFixesTests {
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory
+        let d = testTemp
             .appendingPathComponent("bac-chrome-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d

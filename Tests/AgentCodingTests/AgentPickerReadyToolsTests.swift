@@ -56,7 +56,7 @@ struct AgentPickerReadyToolsTests {
         let ws = Profile(name: "codereview", tool: .claude, authMode: .subscription, apiKey: nil)
         var saved: [ScheduledAutomation] = []
         func server(_ ready: @escaping (Profile) -> [Profile.Tool]) -> AutomationMCPServer {
-            let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+            let store = ScheduledAutomationStore(fileURL: testTemp
                 .appendingPathComponent("picker-\(UUID().uuidString).json"))
             return AutomationMCPServer(profileID: ws.id, store: { store }, profile: { ws },
                                 save: { saved.append($0) }, remove: { _ in }, runNow: { _ in },

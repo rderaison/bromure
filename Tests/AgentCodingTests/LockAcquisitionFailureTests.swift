@@ -13,7 +13,7 @@ import Testing
 @Suite("Cross-process locks: no lock, no read-modify-write")
 struct LockAcquisitionFailureTests {
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("lockfail-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("lockfail-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

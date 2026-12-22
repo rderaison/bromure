@@ -17,7 +17,7 @@ struct SandboxAptRunTests {
     /// sandboxd with a fake `apt-get` first on PATH. The fake logs each call
     /// (and a SIGTERM) to `log`; `update` sleeps UPDATE_SLEEP seconds.
     private func run(_ script: String) throws -> String {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("apt-run-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("apt-run-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let fake = """

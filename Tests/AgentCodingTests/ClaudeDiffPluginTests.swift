@@ -18,7 +18,7 @@ struct ClaudeDiffPluginTests {
 
     @Test("the host's settings writer turns it off and keeps the user's other plugins")
     func hostWriter() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("diffplugin-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("diffplugin-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .claude, authMode: .token)
@@ -35,7 +35,7 @@ struct ClaudeDiffPluginTests {
     @Test("bromure-agentd's twin does the same in the guest",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func guestWriter() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("diffplugin-g-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("diffplugin-g-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let guestHome = root.appendingPathComponent("guest-home"), seedIn = root.appendingPathComponent("guest-seed")
         try FileManager.default.createDirectory(at: guestHome.appendingPathComponent(".claude"), withIntermediateDirectories: true)

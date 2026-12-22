@@ -35,7 +35,7 @@ struct TranscriptTitleAdoptionTests {
         let generated = #"{"type":"ai-title","aiTitle":"Login redirect loop fix","sessionId":"x"}"#
         let filler = (0..<400).map { #"{"type":"user","message":{"role":"user","content":"ask \#($0) padding padding padding"}}"# }
         let lines = [#"{"type":"user","message":{"role":"user","content":"fix the login loop"}}"#, rename] + filler + [generated]
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("title-\(UUID().uuidString).jsonl")
+        let url = testTemp.appendingPathComponent("title-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
         // Read as a start and an end (the cap well under the file's size).
@@ -61,7 +61,7 @@ struct TranscriptTitleAdoptionTests {
 
     @Test("placeholder names give way; the user's and the agent's never do")
     func adopt() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("titles-\(UUID().uuidString).json"))
         let ws = UUID()
         let generic = AgentSession(profileID: ws, tool: .claude,

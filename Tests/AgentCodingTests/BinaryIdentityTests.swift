@@ -99,7 +99,7 @@ struct BinaryIdentityTests {
 
     @Test("The attestor channel pins the first secret and refuses impostors")
     func secretPinning() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("attest-\(UUID())")
+        let dir = testTemp.appendingPathComponent("attest-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let secretFile = dir.appendingPathComponent("attestor.secret")

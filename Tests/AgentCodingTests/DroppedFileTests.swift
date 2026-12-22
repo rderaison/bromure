@@ -5,7 +5,7 @@ import Testing
 @Suite("Dropped files: host paths pasted by a text field become attachments")
 struct DroppedFileTests {
     private func tempFile(_ name: String, bytes: [UInt8]) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("dropped-file-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(name)

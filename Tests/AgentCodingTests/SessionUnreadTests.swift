@@ -10,7 +10,7 @@ import Testing
 @MainActor
 struct SessionUnreadTests {
     static func tempStore() -> AgentSessionStore {
-        AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
     }
 
@@ -35,7 +35,7 @@ struct SessionUnreadTests {
 
     @Test("the count goes up per reply; a read catches up to what was seen, never back, never past")
     func counting() {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("sessions-\(UUID().uuidString).json")
         let store = AgentSessionStore(fileURL: url)
         let s = AgentSession(profileID: UUID(), tool: .codex, title: "t", cwd: "~")
         store.upsert(s)

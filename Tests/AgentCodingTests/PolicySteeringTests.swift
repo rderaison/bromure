@@ -478,7 +478,7 @@ struct PolicyNoteDeliveryTests {
     @Test("Claude's Stop hook drains the tab's notes and keeps the turn going; PostToolUse still adds them as context",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func stopHookDrains() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("notes-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("notes-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .claude, authMode: .token)
@@ -590,7 +590,7 @@ struct PolicyNoteDeliveryTests {
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func plantedNoteIgnored() throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("plant-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("plant-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let seed = root.appendingPathComponent("seed")
@@ -644,7 +644,7 @@ struct PolicyNoteDeliveryTests {
     @Test("the host drops a note whole into the share and prunes the stale ones")
     func dropPrunes() throws {
         let fm = FileManager.default
-        let meta = fm.temporaryDirectory.appendingPathComponent("drop-\(UUID().uuidString)")
+        let meta = testTemp.appendingPathComponent("drop-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: meta) }
         let old = try ACAppDelegate.dropPolicyNote(in: meta, window: 2, text: "a")
         try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-ACAppDelegate.policyNoteLifetime - 60)],
@@ -664,7 +664,7 @@ struct PolicyNoteDeliveryTests {
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func stopBlockNotDone() throws {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("stop-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("stop-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: root) }
         let seed = root.appendingPathComponent("seed")
         try ProfileStore(rootDir: root).writeHomeSeedFiles(for: Profile(name: "ws", tool: .claude, authMode: .token),

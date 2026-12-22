@@ -14,7 +14,7 @@ struct CheckpointPurgeTests {
         try String(contentsOf: Self.top.appendingPathComponent(path), encoding: .utf8)
     }
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("purge-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("purge-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

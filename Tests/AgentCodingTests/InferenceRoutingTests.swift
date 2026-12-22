@@ -147,7 +147,7 @@ struct ModelCatalogTests {
     @Test("Effective catalog replaces baseline + keeps downloaded extras")
     func replaceAndExtras() throws {
         let fm = FileManager.default
-        let tmp = fm.temporaryDirectory.appendingPathComponent("bromure-cat-\(UUID().uuidString)")
+        let tmp = testTemp.appendingPathComponent("bromure-cat-\(UUID().uuidString)")
         let hub = tmp.appendingPathComponent("hub")
         // A fully-downloaded "retired" repo on disk, not in the catalog.
         // Installed weights now live in the flat per-repo layout under

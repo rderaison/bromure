@@ -7,7 +7,7 @@ import Testing
 struct TaskMarkDoneTests {
     @Test("a task in review goes Done as it stands — nothing merged, nothing removed")
     func markDone() {
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
         let engine = CodingTaskEngine(store: store, delegate: nil)
         var t = CodingTask(title: "Fix it", profileID: UUID(), tool: .claude)

@@ -59,7 +59,7 @@ struct SentryPublishGateTests {
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
         p.arguments = ["-c", script]
         p.currentDirectoryURL = cwd
-        p.environment = ["PATH": path, "HOME": NSTemporaryDirectory()]
+        p.environment = ["PATH": path, "HOME": testTemp.path]
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
         try p.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -73,7 +73,7 @@ struct SentryPublishGateTests {
         #expect(g.contains(#"sed -n 's/.*SENTRY_CATALOG_PUBLIC_KEY:-\([^}]*\)}.*/\1/p'"#))
         #expect(g.contains(#"require(\"fs\")"#))
         #expect(g.contains("--source-hash \"$h\" \\\n"))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("gate-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("gate-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let f = dir.appendingPathComponent("gate.sh")
@@ -86,7 +86,7 @@ struct SentryPublishGateTests {
     func verifies() throws {
         let node = try #require(Self.node)
         let fm = FileManager.default
-        let ws = fm.temporaryDirectory.appendingPathComponent("gate-ws-\(UUID().uuidString)")
+        let ws = testTemp.appendingPathComponent("gate-ws-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: ws) }
         for d in ["tools", "scripts", "bin", "mods", "sentry-ci/out-head", "sentry-ci/out-v1"] {
             try fm.createDirectory(at: ws.appendingPathComponent(d), withIntermediateDirectories: true)

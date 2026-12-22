@@ -211,7 +211,7 @@ struct ImageCatalogSignatureTests {
 struct ImageDownloadPlumbingTests {
 
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-imgtest-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir

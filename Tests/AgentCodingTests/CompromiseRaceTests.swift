@@ -40,7 +40,7 @@ struct CompromiseRaceTests {
 
     @Test("the disk records how the latest mark went; a new mark forgets it")
     func record() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("compromise-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("compromise-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .claude, authMode: .token)

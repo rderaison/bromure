@@ -76,7 +76,7 @@ struct EphemeralRebootTests {
     /// up) left the workspace on disk as an ordinary one.
     @Test("the --rm mark is on disk, with the workspace, and gone with it")
     func markIsDurable() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rm-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("rm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "scratch", tool: .claude, authMode: .token)
@@ -99,7 +99,7 @@ struct EphemeralRebootTests {
     /// another live process's workspace alone.
     @Test("only the owner sweeps at its quit; at launch, only a workspace whose owner is gone")
     func ownership() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rm-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("rm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let mine = Profile(name: "mine", tool: .claude, authMode: .token)

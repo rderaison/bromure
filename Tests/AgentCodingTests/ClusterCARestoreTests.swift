@@ -20,7 +20,7 @@ import Testing
 struct ClusterCARestoreTests {
     private static func selfSignedPEM(_ cn: String) throws -> String? {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/openssl") else { return nil }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kca-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("kca-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()
@@ -34,7 +34,7 @@ struct ClusterCARestoreTests {
 
     private static func keyPair(_ cn: String) throws -> (cert: String, key: String)? {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/openssl") else { return nil }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("kid-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("kid-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()

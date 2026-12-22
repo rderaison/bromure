@@ -13,7 +13,7 @@ import Testing
 @Suite("The other process's stale copy keeps minted credentials, and leaves an open workspace alone", .serialized)
 struct OtherProcessMintedTests {
     static func tempStore() -> (ProfileStore, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("minted-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("minted-\(UUID().uuidString)")
         return (ProfileStore(rootDir: root), root)
     }
 

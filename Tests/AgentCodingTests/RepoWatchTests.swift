@@ -18,7 +18,7 @@ struct RepoWatchTests {
     }
 
     private func tempStore() -> FindingStore {
-        FindingStore(fileURL: FileManager.default.temporaryDirectory
+        FindingStore(fileURL: testTemp
             .appendingPathComponent("findings-\(UUID().uuidString).json"), persists: false)
     }
 

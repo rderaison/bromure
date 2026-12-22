@@ -6,7 +6,7 @@ struct MacSidecarRecordFileTests {
     private struct Record: Codable, Equatable { var id: UUID; var title: String }
 
     private func folder() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("records-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("records-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

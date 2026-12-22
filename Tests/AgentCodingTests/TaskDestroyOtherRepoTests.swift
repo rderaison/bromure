@@ -52,7 +52,7 @@ struct TaskDestroyOtherRepoTests {
                                     windowIDs: Set<String>?, strict: Bool) {}
         func planStreamLive(profileID: Profile.ID, branch: String) -> Bool { false }
         func endPlanStream(profileID: Profile.ID, branch: String) {}
-        let agentSessionStore = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let agentSessionStore = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("destroy-sessions-\(UUID().uuidString).json"))
         func dispatcherSendBack(_ taskID: UUID, feedback: String) async -> Bool { false }
         func dispatcherSteerLanding(_ taskID: UUID, text: String) async -> Bool { false }
@@ -74,12 +74,12 @@ struct TaskDestroyOtherRepoTests {
     /// Destroys a card on `wt/same` with no recorded repository, its
     /// session folder `repoPath`; the removes it asked for.
     private func destroy(repoPath: (URL) -> String) async throws -> (removes: [[String]], home: URL) {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("destroy-\(UUID().uuidString)")
+        let home = testTemp.appendingPathComponent("destroy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         try WorktreeParentTests.twoRepos(home, aGone: true) { try run($0, home: home); return "" }
         let ws = Profile(name: "ws", tool: .claude, authMode: .token)
         let host = Host(ws: ws, home: home)
-        let store = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("destroy-\(UUID().uuidString).json"))
         let engine = CodingTaskEngine(store: store, delegate: host)
         var t = CodingTask(title: "Same", profileID: ws.id)

@@ -137,7 +137,7 @@ struct AutomationSidecarTests {
 
     @Test("a Sidecar run is followed to its end across polls and a restart, and stamped done once")
     @MainActor func followed() throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("auto-\(UUID().uuidString).json")
+        let file = testTemp.appendingPathComponent("auto-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }
         let machine = UUID(), sid = UUID()
         var store = ScheduledAutomationStore(fileURL: file)
@@ -179,7 +179,7 @@ struct AutomationSidecarTests {
     @Test("an agent without Sidecar hooks finishes when its process exits, or its session ends")
     @MainActor func unhooked() {
         func setup(_ tool: Profile.Tool) -> (ScheduledAutomationStore, ScheduledAutomationEngine, UUID) {
-            let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+            let store = ScheduledAutomationStore(fileURL: testTemp
                 .appendingPathComponent("auto-\(UUID().uuidString).json"))
             let machine = UUID()
             let a = ScheduledAutomation(profileID: machine)
@@ -282,7 +282,7 @@ struct AutomationSidecarTests {
 
     @Test("a short run that no poll saw working finishes after two polls with its agent gone, and only then")
     @MainActor func shortRun() {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let machine = UUID()
         let a = ScheduledAutomation(profileID: machine)

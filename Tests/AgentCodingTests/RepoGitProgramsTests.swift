@@ -17,6 +17,8 @@ struct RepoGitProgramsTests {
         env["GIT_COMMITTER_NAME"] = "t"; env["GIT_COMMITTER_EMAIL"] = "t@t"
         if let home { env["HOME"] = home }
         p.environment = env
+        // The planted program reads its input: it must not wait for the run's.
+        p.standardInput = FileHandle.nullDevice
         let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
         try? p.run()
         // Read before waiting: an output past the pipe's buffer would block
@@ -38,7 +40,7 @@ struct RepoGitProgramsTests {
 
     @Test("the review, the session list and the changes probe run no fsmonitor, diff program or filter")
     nonisolated func noRepoPrograms() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgp-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgp-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/.bromure/worktrees/repo/x"   // where the session list looks
         let marker = home + "/PWNED", pwn = home + "/pwn.sh"
@@ -68,7 +70,7 @@ struct RepoGitProgramsTests {
     /// which read as a clean tree, and the worktree was discarded as empty.
     @Test("a local required filter: the global one is kept, or cat; a failing status is never clean")
     func requiredFilterKeepsStatus() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgf-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgf-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", marker = home + "/PWNED", globalRan = home + "/GLOBAL"
         let pwn = home + "/pwn.sh", global = home + "/global.sh", gcfg = home + "/gitconfig"
@@ -105,7 +107,7 @@ struct RepoGitProgramsTests {
     /// command: git add ran it.
     @Test("a repository value holding a fake global line is never taken for the user's driver")
     func newlineSpoofIgnored() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgn-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgn-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", marker = home + "/PWNED", gcfg = home + "/gitconfig"
         let global = home + "/global.sh", seen = home + "/GLOBAL-RAN"
@@ -136,7 +138,7 @@ struct RepoGitProgramsTests {
     /// `required` failed every status — a clean checkout read as dirty.
     @Test("a local required process filter with no global driver: a clean tree reads clean")
     func requiredProcessFilterKeepsCleanTree() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgp-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgp-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", marker = home + "/PWNED", pwn = home + "/pwn.sh"
         let iso = "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; "
@@ -160,7 +162,7 @@ struct RepoGitProgramsTests {
     /// required filter fails loudly; the repository's program never runs.
     @Test("a blank process over a global clean/smudge driver fails a required filter, never passes raw bytes")
     func blankProcessOverGlobalDriverFails() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgq-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgq-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", marker = home + "/PWNED", pwn = home + "/pwn.sh"
         let global = home + "/global.sh", gcfg = home + "/gitconfig"
@@ -230,7 +232,7 @@ struct RepoGitProgramsTests {
     /// lost, and removing the worktree deleted that work.
     @Test("an edited submodule reads as a change, and its own programs still don't run")
     nonisolated func dirtySubmoduleCounts() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgs-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgs-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/.bromure/worktrees/repo/x"
         let marker = home + "/PWNED", pwn = home + "/pwn.sh"
@@ -260,7 +262,7 @@ struct RepoGitProgramsTests {
     /// the checkout read as clean and empty — and Mark done removed it.
     @Test("a submodule whose status fails reads as a change")
     nonisolated func failedSubmoduleStatusCounts() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgf-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgf-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/.bromure/worktrees/repo/x"
         _ = sh("set -e; mkdir -p \(home)/sub \(root); "
@@ -281,7 +283,7 @@ struct RepoGitProgramsTests {
 
     @Test("A branch whose work is all uncommitted hasn't landed; once its commit is in, it has", arguments: [false, true])
     nonisolated func landedNeedsMoreThanAnEmptyBranch(squash: Bool) throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgl-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgl-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", wt = home + "/wt"
         _ = sh("set -e; mkdir -p \(root); cd \(root); git init -q -b main; echo a > a; git add a; git commit -qm a; "
@@ -308,7 +310,7 @@ struct RepoGitProgramsTests {
     /// for on disk — an edit in such a submodule read as no change at all.
     @Test("an edited submodule whose path git quotes still reads as a change")
     nonisolated func quotedSubmodulePath() async throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgq-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgq-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/.bromure/worktrees/repo/x"
         _ = sh("set -e; mkdir -p \(home)/sub \(root); "
@@ -338,7 +340,7 @@ struct RepoGitProgramsTests {
     /// as if they were the change set, the unreadable file missing.
     @Test("a diff that fails partway keeps none of the files it wrote first")
     func failedDiffKeepsNoFiles() throws {
-        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("rgp-\(UUID().uuidString)").path
+        let repo = testTemp.appendingPathComponent("rgp-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: repo) }
         _ = sh("set -e; mkdir -p \(repo); cd \(repo); git init -q -b main; "
                + "for i in $(seq -w 1 15); do echo v1 > f$i.txt; done; git add .; git commit -qm a; "
@@ -358,7 +360,7 @@ struct RepoGitProgramsTests {
     /// first 600 KB read as the whole change set.
     @Test("a diff that fails past the 600 KB cap still says so; a big clean one doesn't")
     func failedDiffPastTheCap() throws {
-        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("rgd-\(UUID().uuidString)").path
+        let repo = testTemp.appendingPathComponent("rgd-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: repo) }
         // 30 files, ~45 KB of diff each: about 1.3 MB in all.
         _ = sh("set -e; mkdir -p \(repo); cd \(repo); git init -q -b main; "
@@ -382,7 +384,7 @@ struct RepoGitProgramsTests {
     /// submodule edit, uncommitted and not in the target, read as merged.
     @Test("a failed status that also lists work keeps the landing pending")
     func failedStatusWithDirtySubmoduleIsPending() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgs-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgs-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", wt = home + "/wt", subsrc = home + "/subsrc", gcfg = home + "/gitconfig"
         let iso = "export GIT_CONFIG_GLOBAL=\(gcfg) GIT_CONFIG_NOSYSTEM=1; "
@@ -437,7 +439,7 @@ struct RepoGitProgramsTests {
     /// file pane and the review showed no changes at all.
     @Test("a status that fails under the required blank process is told apart from a dirty checkout")
     func failedStatusIsNotDirty() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgf-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgf-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", wt = home + "/wt", marker = home + "/PWNED", pwn = home + "/pwn.sh"
         let global = home + "/global.sh", gcfg = home + "/gitconfig"
@@ -504,7 +506,7 @@ struct RepoGitProgramsTests {
     /// (a merged branch's worktree is removed) and Mark done's empty branch.
     @Test("a task worktree with an edited submodule is neither landed clean nor empty")
     func dirtySubmoduleBlocksRemoval() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent("rgw-\(UUID().uuidString)").path
+        let home = testTemp.appendingPathComponent("rgw-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: home) }
         let root = home + "/repo", wt = home + "/wt"
         _ = sh("set -e; mkdir -p \(home)/sub \(root); "

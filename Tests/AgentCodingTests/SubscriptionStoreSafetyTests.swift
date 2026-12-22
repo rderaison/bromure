@@ -57,7 +57,7 @@ final class FakeRotatingTokenEndpoint: URLProtocol, @unchecked Sendable {
 struct SubscriptionStoreSafetyTests {
 
     private static func tempDir() -> URL {
-        FileManager.default.temporaryDirectory
+        testTemp
             .appendingPathComponent("sub-safety-\(UUID().uuidString)", isDirectory: true)
     }
     private static func codex(_ tag: String, expiresIn: TimeInterval = 6 * 3600) -> CodexSubscriptionRecord {

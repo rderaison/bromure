@@ -12,7 +12,7 @@ struct CloneWaitsForProxyTests {
 
     /// A local repository to clone (no network: the wait is what's tested).
     private func sourceRepo() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("clone-src-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let p = Process()
@@ -25,7 +25,7 @@ struct CloneWaitsForProxyTests {
 
     /// Runs the clone command under bash with `env`; (exit status, seconds).
     private func runClone(from src: URL, env: [String: String]) throws -> (Int32, TimeInterval) {
-        let dest = FileManager.default.temporaryDirectory
+        let dest = testTemp
             .appendingPathComponent("clone-dst-\(UUID().uuidString)/repo").path
         let cmd = CodingTaskEngine.cloneRepoCommand(quotedPath: q(dest), quotedURL: q(src.path))
         let p = Process()

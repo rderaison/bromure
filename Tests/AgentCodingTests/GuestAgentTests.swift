@@ -37,7 +37,7 @@ struct GuestAgentTests {
     /// and where that can't be its own loop does the same job.
     @Test("a generated shim, through the relay and on its own", .enabled(if: python), arguments: [true, false])
     func shim(relay: Bool) throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("shim-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("shim-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         try SessionDisk.writeGuestMCPShims(into: dir)
@@ -55,7 +55,7 @@ struct GuestAgentTests {
     /// one before it, or a turn that failed at once ends on its "working".
     @Test("omp's status reports run one at a time")
     func ompReportsInOrder() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("omp-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("omp-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let seed = root.appendingPathComponent("seed")
         try ProfileStore(rootDir: root).writeHomeSeedFiles(for: Profile(name: "ws", tool: .omp, authMode: .token),
@@ -68,7 +68,7 @@ struct GuestAgentTests {
 
     @Test("a status written while the host collects the last one survives")
     func statusTaken() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("take-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("take-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("agent-status-1.txt")

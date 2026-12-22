@@ -8,7 +8,7 @@ import Testing
 @MainActor
 struct TaskLiveQAFixesTests {
     private func store() -> CodingTaskStore {
-        CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
     }
 

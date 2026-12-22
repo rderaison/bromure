@@ -17,7 +17,7 @@ struct DeliveryReceiptTests {
             let candidates = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux",
                               NSHomeDirectory() + "/Library/Application Support/BromureSidecar/bin/tmux"]
             guard let tmux = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
-            dir = FileManager.default.temporaryDirectory.appendingPathComponent("dr-\(UUID().uuidString.prefix(8))")
+            dir = testTemp.appendingPathComponent("dr-\(UUID().uuidString.prefix(8))")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             out = dir.appendingPathComponent("out")
             env = ["TMUX_TMPDIR": dir.path, "LC_ALL": "en_US.UTF-8",

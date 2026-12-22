@@ -5,7 +5,7 @@ import Testing
 @Suite("Profile disk encryption")
 struct ProfileDiskFormatTests {
     private func withDisk<T>(_ start: Data, _ body: (URL) throws -> T) throws -> T {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("profile-\(UUID()).img")
+        let url = testTemp.appendingPathComponent("profile-\(UUID()).img")
         defer { try? FileManager.default.removeItem(at: url) }
         try start.write(to: url)
         let handle = try FileHandle(forWritingTo: url)

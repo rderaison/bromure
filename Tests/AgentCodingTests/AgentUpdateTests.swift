@@ -19,7 +19,7 @@ struct AgentUpdateTests {
     /// A home whose stand-in tools log what they're asked, and whose
     /// installers change the version file the agent answers from.
     private func fakeHome(npmFails: Bool = false) throws -> (home: String, path: String) {
-        let home = NSTemporaryDirectory() + "agent-update-\(UUID().uuidString)"
+        let home = testTemp.path + "/agent-update-\(UUID().uuidString)"
         let bin = home + "/.local/bin"
         try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
         func tool(_ name: String, _ body: String) throws {

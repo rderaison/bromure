@@ -14,7 +14,7 @@ struct SecurityTimelineRepeatLogTests {
     let pid = UUID()
 
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-rep-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-rep-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

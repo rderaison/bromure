@@ -642,7 +642,7 @@ struct VMConfigTests {
 
     @Test("Static paths are consistent within a directory")
     func staticPaths() {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("test-bromure-\(UUID().uuidString)")
         #expect(VMConfig.baseImageURL(in: dir).lastPathComponent == "base.img")
         #expect(VMConfig.baseAuxURL(in: dir).lastPathComponent == "base-aux.img")
@@ -659,7 +659,7 @@ struct VMConfigTests {
 
     @Test("savedStateURL includes guest OS name")
     func savedStateURL() {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
         #expect(VMConfig.savedStateURL(in: dir, guestOS: .linux).lastPathComponent == "linux-vm.state")
         #expect(VMConfig.savedStateURL(in: dir, guestOS: .macOS).lastPathComponent == "macOS-vm.state")
     }
@@ -817,7 +817,7 @@ struct GuestOSTests {
 @Suite("EphemeralDisk")
 struct EphemeralDiskTests {
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -924,7 +924,7 @@ struct EphemeralDiskTests {
 @Suite("BaseImageManager")
 struct BaseImageManagerTests {
     private func makeTempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
@@ -996,7 +996,7 @@ struct BaseImageManagerTests {
 struct SandboxVMStateTests {
     @Test("Initial state is .created")
     func initialState() {
-        let vm = SandboxVM(config: VMConfig(), storageDir: FileManager.default.temporaryDirectory)
+        let vm = SandboxVM(config: VMConfig(), storageDir: testTemp)
         #expect(vm.state == .created)
         #expect(vm.vm == nil)
     }
@@ -1013,7 +1013,7 @@ struct SandboxVMStateTests {
     @Test("statusDescription includes config info")
     func statusDescription() {
         let config = VMConfig(cpuCount: 4, memorySize: 8 * 1024 * 1024 * 1024, enableAudio: false)
-        let vm = SandboxVM(config: config, storageDir: FileManager.default.temporaryDirectory)
+        let vm = SandboxVM(config: config, storageDir: testTemp)
         let desc = vm.statusDescription
         #expect(desc.contains("created"))
         #expect(desc.contains("cpus=4"))
@@ -1022,7 +1022,7 @@ struct SandboxVMStateTests {
 
     @Test("Persist mode passes through to EphemeralDisk")
     func persistMode() {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
         let persistURL = dir.appendingPathComponent("my-session.img")
         let vm = SandboxVM(config: VMConfig(), storageDir: dir, persistAt: persistURL)
         #expect(vm.ephemeralDisk.persist == true)
@@ -1284,7 +1284,7 @@ struct VirusTotalClientTests {
         ("hello", "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"),
     ])
     func sha256Known(content: String, hash: String) throws {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("vt-\(UUID().uuidString)")
+        let file = testTemp.appendingPathComponent("vt-\(UUID().uuidString)")
         try Data(content.utf8).write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         #expect(try VirusTotalClient.sha256(ofFileAt: file) == hash)
@@ -1354,7 +1354,7 @@ struct ScanStatusTests {
 @Suite("ProfileManager")
 struct ProfileManagerTests {
     private func makeTempManager() throws -> (ProfileManager, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-pm-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let pm = ProfileManager(storageDir: dir, managedProfiles: false)
@@ -1529,7 +1529,7 @@ struct E2ETests {
 
     @Test("run without base image fails with helpful message")
     func runNoBaseImage() throws {
-        let tmpDir = FileManager.default.temporaryDirectory
+        let tmpDir = testTemp
             .appendingPathComponent("bromure-e2e-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmpDir) }

@@ -33,7 +33,7 @@ struct SentryVerifyFailureTests {
         let dir: URL, out: URL, modules: URL, keyFile: URL, publicKey: String, otherPublicKey: String
         init() throws {
             let fm = FileManager.default
-            dir = fm.temporaryDirectory.appendingPathComponent("sentry-verify-\(UUID().uuidString)")
+            dir = testTemp.appendingPathComponent("sentry-verify-\(UUID().uuidString)")
             out = dir.appendingPathComponent("out"); modules = out.appendingPathComponent("modules")
             try fm.createDirectory(at: modules, withIntermediateDirectories: true)
             try #"{"sourceHash":"\#(SentryVerifyFailureTests.hash)","built":["6.8.0-1"]}"#

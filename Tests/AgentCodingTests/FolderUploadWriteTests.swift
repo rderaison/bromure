@@ -62,7 +62,7 @@ struct FolderUploadWriteTests {
     }
 
     func source(_ s: String) throws -> URL {
-        let u = FileManager.default.temporaryDirectory.appendingPathComponent("fu-\(UUID().uuidString)")
+        let u = testTemp.appendingPathComponent("fu-\(UUID().uuidString)")
         try Data(s.utf8).write(to: u)
         return u
     }

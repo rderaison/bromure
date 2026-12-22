@@ -18,7 +18,7 @@ struct HostAgentKeysTests {
         let other: String
 
         init() throws {
-            dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            dir = testTemp
                 .appendingPathComponent("hak-\(UUID().uuidString.prefix(8))")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             socket = dir.appendingPathComponent("a.sock").path

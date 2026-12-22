@@ -19,7 +19,7 @@ struct APFSCalmTests {
         return rest[..<end]
     }
     private func tempDir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("calm-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("calm-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

@@ -32,7 +32,7 @@ struct HostSessionActivityTests {
 
     @Test("a hook-less agent's ended turn stamps the session; a mirror never does")
     func noteActive() throws {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("sessions-\(UUID().uuidString).json"))
         let s = AgentSession(profileID: UUID(), tool: .claude, title: "t",
                              createdAt: Date().addingTimeInterval(-86400), windowIndex: 1)

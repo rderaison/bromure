@@ -13,7 +13,7 @@ import Testing
 struct SocketOwnershipTests {
     private func tempDir() throws -> URL {
         // /tmp, short: a Unix socket path has 104 bytes.
-        let d = URL(fileURLWithPath: "/tmp/so-\(UUID().uuidString.prefix(8))")
+        let d = testTemp.appendingPathComponent("so-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

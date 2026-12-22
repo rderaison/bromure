@@ -31,7 +31,7 @@ struct TaskMergeFollowUpTests {
     /// A repository with a task worktree on `wt/fix` at `<tmp>/wt fix` (a
     /// space in the path on purpose), its commit merged into main.
     private func repo() -> (root: String, wt: String) {
-        let base = FileManager.default.temporaryDirectory
+        let base = testTemp
             .appendingPathComponent("merge-followup-\(UUID().uuidString)").path
         let root = base + "/repo", wt = base + "/wt fix"
         _ = sh("mkdir -p '\(root)' && cd '\(root)' && git init -q -b main && echo a > a && git add a "
@@ -112,7 +112,7 @@ struct TaskMergeFollowUpTests {
     func removesIgnoredLitter() {
         let (root, wt) = repo()
         ignoring(root, wt, "'.build/' 'node_modules/' 'vendor' '__pycache__/' '*.pyc'")
-        let keep = FileManager.default.temporaryDirectory.appendingPathComponent("vendor-\(UUID().uuidString)").path
+        let keep = testTemp.appendingPathComponent("vendor-\(UUID().uuidString)").path
         _ = sh("mkdir -p '\(keep)' && touch '\(keep)/precious' && ln -s '\(keep)' '\(wt)/vendor' "
                + "&& mkdir -p '\(wt)/.build/debug' '\(wt)/web/node_modules/x' '\(wt)/py/__pycache__' "
                + "&& touch '\(wt)/.build/debug/o' '\(wt)/web/node_modules/x/i.js' '\(wt)/py/__pycache__/m.pyc'")

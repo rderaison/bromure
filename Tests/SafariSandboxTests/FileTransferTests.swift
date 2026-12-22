@@ -5,7 +5,7 @@ import Testing
 
 @Suite("File transfer")
 struct FileTransferTests {
-    private let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ft-\(UUID().uuidString)")
+    private let dir = testTemp.appendingPathComponent("ft-\(UUID().uuidString)")
 
     private func meta(_ name: String, _ size: Int) -> Data {
         var meta = Data(name.utf8) + [0]

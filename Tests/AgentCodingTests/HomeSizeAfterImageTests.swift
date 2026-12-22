@@ -13,7 +13,7 @@ import Testing
 @Suite("Home size can't be saved below an image created after the editor opened")
 struct HomeSizeAfterImageTests {
     static func tempStore() -> (ProfileStore, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hsi-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("hsi-\(UUID().uuidString)")
         return (ProfileStore(rootDir: root), root)
     }
 

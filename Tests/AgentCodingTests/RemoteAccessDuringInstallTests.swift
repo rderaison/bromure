@@ -46,7 +46,7 @@ struct RemoteAccessDuringInstallTests {
     func swapRefusesBoots() throws {
         let vm = try Self.src("Sources/AgentCoding/UbuntuSandboxVM.swift")
         #expect(vm.contains("public func prepare() throws {\n        guard imageManager.hasBaseImage else {"))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swap-\(UUID().uuidString)", isDirectory: true)
+        let dir = testTemp.appendingPathComponent("swap-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let im = UbuntuImageManager(storageDir: dir, setupDir: dir)

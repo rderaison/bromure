@@ -22,7 +22,7 @@ struct UploadBackupFlushTests {
         .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py")
 
     private func dir() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("bkflush-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("bkflush-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }

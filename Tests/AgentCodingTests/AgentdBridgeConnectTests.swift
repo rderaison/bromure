@@ -22,7 +22,7 @@ struct AgentdBridgeConnectTests {
 
     /// Runs `body` after the helpers; nil when this host has no python3.
     private func run(_ body: String) throws -> [String: Any]? {
-        let log = FileManager.default.temporaryDirectory
+        let log = testTemp
             .appendingPathComponent("bridge-\(UUID().uuidString).log").path
         defer { try? FileManager.default.removeItem(atPath: log) }
         let py = """

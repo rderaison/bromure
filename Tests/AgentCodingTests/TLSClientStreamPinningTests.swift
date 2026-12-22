@@ -58,7 +58,7 @@ struct TLSClientStreamPinningTests {
     }
 
     private static func makePKI() throws -> PKI {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = testTemp
             .appendingPathComponent("bromure-pki-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 

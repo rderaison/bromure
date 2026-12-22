@@ -50,7 +50,7 @@ struct ScratchTerminalTests {
         let cmd = VMAttachWindow.scratchCommand(session: name, cwd: "~/it's a dir")
         #expect(cmd.contains("new-session -A -s 'scratch-ab12cd34w3'"))
         // The folder part, run for real: an existing dir is kept, a missing one → $HOME.
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("st-\(UUID().uuidString.prefix(6))")
+        let tmp = testTemp.appendingPathComponent("st-\(UUID().uuidString.prefix(6))")
         let odd = tmp.appendingPathComponent("it's a dir")
         try FileManager.default.createDirectory(at: odd, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }

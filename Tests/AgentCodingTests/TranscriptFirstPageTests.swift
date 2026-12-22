@@ -83,7 +83,7 @@ struct TranscriptFirstPageTests {
 
     @Test("GET …/transcript-tail sends the last page and the whole size; …/transcript the whole")
     func route() async throws {
-        let path = NSTemporaryDirectory() + "tt-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/tt-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         let whole = Self.lines(3_000, size: 100)   // 300 KB, past one page
         let sid = UUID()

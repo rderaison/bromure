@@ -63,7 +63,7 @@ struct HermesSessionTests {
     /// so no agent's turn status or transcript record was ever written.
     @Test("the staged hook scripts and .bashrc parse (bash -n)")
     func scriptsParse() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-sh-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("hermes-sh-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .hermes, authMode: .token)
@@ -94,7 +94,7 @@ struct HermesSessionTests {
     /// session-only `/model` for the workspace's model.
     @Test("a bare resume opens on the workspace's model; anything else is left alone")
     func resumeModel() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-rm-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("hermes-rm-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .hermes, authMode: .token)
@@ -138,7 +138,7 @@ struct HermesSessionTests {
 
     /// The .bashrc's functions `names`, lifted out as they are written.
     private static func bashrcFunctions(_ names: [String]) throws -> (String, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("hermes-type-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("hermes-type-\(UUID().uuidString)")
         let store = ProfileStore(rootDir: root)
         let p = Profile(name: "ws", tool: .hermes, authMode: .token)
         let seed = root.appendingPathComponent("seed")

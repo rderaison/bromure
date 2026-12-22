@@ -25,7 +25,7 @@ struct TranscriptIndexMemoryTests {
 
     @Test("reading from a file gives the same entry, and nothing for a missing one")
     func entryFromFile() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("index-\(UUID().uuidString).jsonl")
+        let url = testTemp.appendingPathComponent("index-\(UUID().uuidString).jsonl")
         defer { try? FileManager.default.removeItem(at: url) }
         let data = Data(#"""
             {"type":"user","message":{"role":"user","content":"fix the parser"}}
@@ -69,7 +69,7 @@ struct TranscriptIndexMemoryTests {
 @Suite("A transcript past the cap is read for its start and its end")
 struct TranscriptIndexCapTests {
     private func file(_ lines: [String]) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cap-\(UUID().uuidString).jsonl")
+        let url = testTemp.appendingPathComponent("cap-\(UUID().uuidString).jsonl")
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
         return url
     }

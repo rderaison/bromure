@@ -10,7 +10,7 @@ import Testing
 @Suite("Coding tasks: a held refusal never overwrites a later reason")
 struct TaskHeldRefusalTests {
     @MainActor private func board() -> (CodingTaskStore, CodingTaskEngine, UUID, Date) {
-        let tasks = CodingTaskStore(fileURL: FileManager.default.temporaryDirectory
+        let tasks = CodingTaskStore(fileURL: testTemp
             .appendingPathComponent("tasks-\(UUID().uuidString).json"))
         return (tasks, CodingTaskEngine(store: tasks, delegate: nil), UUID(), Date())
     }

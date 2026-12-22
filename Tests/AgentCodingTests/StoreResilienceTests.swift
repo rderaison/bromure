@@ -5,7 +5,7 @@ import Testing
 @Suite("Stores survive an entry they can't read")
 struct StoreResilienceTests {
     private func temp() throws -> URL {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("sr-\(UUID().uuidString.prefix(8))")
+        let d = testTemp.appendingPathComponent("sr-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d.appendingPathComponent("store.json")
     }
@@ -83,7 +83,7 @@ struct StoreResilienceTests {
 @Suite("Automations: which events are done with")
 struct AutomationHandledKeysTests {
     @MainActor private func setup(_ repo: String = "me/one") -> (ScheduledAutomationStore, ScheduledAutomation) {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("hk-\(UUID().uuidString).json"))
         var a = ScheduledAutomation(profileID: UUID(), trigger: .githubPullRequest)
         a.githubRepo = repo
@@ -144,7 +144,7 @@ struct AutomationHandledKeysTests {
 
     @Test("The plan reviewer's folder may hold spaces and quotes")
     func reviewer() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("my pro'ject \(UUID().uuidString.prefix(6))")
+        let dir = testTemp.appendingPathComponent("my pro'ject \(UUID().uuidString.prefix(6))")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let cmd = CodingTaskEngine.reviewerCommand(folder: dir.path, prompt: "it's \"fine\"")

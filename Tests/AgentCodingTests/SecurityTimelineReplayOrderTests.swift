@@ -27,7 +27,7 @@ struct SecurityTimelineReplayOrderTests {
 
     @Test("an older replayed repeat line after a newer event: rows in time order, counted right")
     func replayedAfterNewer() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-order-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-order-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let t0 = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 3600).rounded(.down))   // whole seconds: exact through the log

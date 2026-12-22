@@ -68,7 +68,7 @@ struct TrustedUpstreamCertificateTests {
     /// isn't there.
     private static func selfSignedDER() throws -> Data? {
         guard FileManager.default.isExecutableFile(atPath: "/usr/bin/openssl") else { return nil }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pin-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("pin-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()

@@ -15,7 +15,7 @@ struct HardSentryBootTests {
         .appendingPathComponent("Sources/AgentCoding/Resources/vm-setup")
 
     private func run(_ script: String) throws -> String {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hard-sentry-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("hard-sentry-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let p = Process()

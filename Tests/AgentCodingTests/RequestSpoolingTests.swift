@@ -122,7 +122,7 @@ struct RequestSpoolingTests {
             }
         }
         func spools() -> Set<String> {
-            Set(((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+            Set(((try? FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [])
                 .filter { $0.hasPrefix("bromure-upload-") })
         }
         // Another test may be spooling at the same time: only a file that

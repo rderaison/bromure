@@ -41,7 +41,7 @@ struct CodexStandInTests {
 
     @Test("a stand-in is recognised after a restart emptied the registry — for its own workspace only")
     func recognisedWithoutRegistry() throws {
-        let store = CodexSubscriptionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = CodexSubscriptionStore(fileURL: testTemp
             .appendingPathComponent("codex-\(UUID().uuidString).enc"))
         let withLogin = UUID(), without = UUID()
         try store.setOverride(Self.record(), for: withLogin)

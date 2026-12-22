@@ -19,7 +19,7 @@ struct TranscriptIndexForgetTests {
             .write(to: dir.appendingPathComponent("\(id.uuidString).jsonl"), options: .atomic)
     }
     private func fixture() throws -> (URL, URL, URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tif-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("tif-\(UUID().uuidString)")
         let dir = root.appendingPathComponent("transcripts"), store = root.appendingPathComponent("transcript-index")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return (root, dir, store)

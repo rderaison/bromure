@@ -89,7 +89,7 @@ struct ClaudeShipTests {
 
     @Test("The host's settings writer leaves a user's own \"off\" alone, and takes back only its own")
     func hostWriterKeepsUserOff() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("shipoff-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("shipoff-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "ws", tool: .claude, authMode: .token)
@@ -161,7 +161,7 @@ struct ClaudeShipTests {
 
     @Test("The host's settings writer keeps an ambiguous \"off\" until the user asks, then applies that once")
     func hostWriterReclaim() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("shipreclaim-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("shipreclaim-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "ws", tool: .claude, authMode: .token)
@@ -190,7 +190,7 @@ struct ClaudeShipTests {
     @Test("bromure-agentd's twin does the same",
           .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
     func guestWriterReclaim() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("shipreclaim-g-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("shipreclaim-g-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let guestHome = root.appendingPathComponent("guest-home"), seedIn = root.appendingPathComponent("guest-seed")
         let settingsURL = guestHome.appendingPathComponent(".claude/settings.json")
@@ -257,7 +257,7 @@ struct ClaudeShipTests {
     @MainActor
     @Test("The session says what it watches; a stale or unbound watch says nothing and holds nothing")
     func sessionWatch() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("ship-sessions-\(UUID().uuidString).json"))
         let pid = UUID()
         let s = AgentSession(profileID: pid, tool: .claude, title: "t", cwd: "~/app", windowIndex: 3)
@@ -313,7 +313,7 @@ struct ClaudeShipTests {
 
     @Test("The host's settings writer: allowed by default, off when the workspace says so, the user's overrides kept; the scanner is staged")
     func hostWriter() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ship-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("ship-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProfileStore(rootDir: root)
         var p = Profile(name: "ws", tool: .claude, authMode: .token)
@@ -360,7 +360,7 @@ struct ClaudeShipTests {
           .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
     func guestWriter() throws {
         for allowed in [false, true] {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("ship-g-\(UUID().uuidString)")
+            let root = testTemp.appendingPathComponent("ship-g-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }
             let guestHome = root.appendingPathComponent("guest-home"), seedIn = root.appendingPathComponent("guest-seed")
             try FileManager.default.createDirectory(at: guestHome.appendingPathComponent(".claude"), withIntermediateDirectories: true)
@@ -399,7 +399,7 @@ struct ClaudeShipTests {
     // MARK: The scanner, on Claude Code's own records
 
     private func scan(_ records: [[String: Any]]) throws -> String {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ship-scan-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("ship-scan-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("ship-watch.py")
@@ -440,7 +440,7 @@ struct ClaudeShipTests {
     /// agent-status.sh as staged, run for one hook event; the tab's status file.
     private func runStatusHook(arg: String, event: String, transcript: URL?, scanner: Bool = true) throws -> String {
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("ship-hook-\(UUID().uuidString)")
+        let root = testTemp.appendingPathComponent("ship-hook-\(UUID().uuidString)")
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
         let seed = root.appendingPathComponent("seed")
@@ -479,7 +479,7 @@ struct ClaudeShipTests {
     @Test("agent-status.sh reports the watch on a turn's end, and only then",
           .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
     func statusHook() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ship-tp-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("ship-tp-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let watching = dir.appendingPathComponent("w.jsonl"), idle = dir.appendingPathComponent("i.jsonl")

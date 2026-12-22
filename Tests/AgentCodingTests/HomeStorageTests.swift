@@ -9,7 +9,7 @@ import Testing
 struct HomeStorageTests {
 
     private func tempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("home-storage-tests-\(UUID().uuidString)",
                                     isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

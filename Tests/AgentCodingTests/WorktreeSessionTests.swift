@@ -11,7 +11,7 @@ import Testing
 @MainActor
 struct WorktreeSessionTests {
     private func tempStore() -> AgentSessionStore {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("sessions-wt-\(UUID().uuidString).json")
         return AgentSessionStore(fileURL: url)
     }

@@ -9,7 +9,7 @@ import Testing
 struct AutoModeServerEnvTests {
     @MainActor
     private func env(pii: Bool, refreshTo after: Bool? = nil) throws -> (before: [Substring], after: [Substring]?) {
-        let root = FileManager.default.temporaryDirectory
+        let root = testTemp
             .appendingPathComponent("automode-env-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }

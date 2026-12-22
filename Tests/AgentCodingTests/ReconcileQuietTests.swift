@@ -12,7 +12,7 @@ import Testing
 @MainActor
 struct ReconcileQuietTests {
     private func tempURL() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("sessions-\(UUID().uuidString).json")
+        testTemp.appendingPathComponent("sessions-\(UUID().uuidString).json")
     }
     func entry(_ id: UUID, tabs: [TabsModel.Tab]) -> SessionListModel.VMEntry {
         let m = TabsModel()

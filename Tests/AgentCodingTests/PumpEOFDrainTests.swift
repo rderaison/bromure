@@ -35,7 +35,7 @@ struct PumpEOFDrainTests {
     /// A Unix socket that answers its one connection with a few bytes, then
     /// closes it (EOF on the bridge's side).
     private func controlSocket() throws -> (path: String, listener: Int32) {
-        let path = NSTemporaryDirectory() + "pump-eof-\(UUID().uuidString.prefix(8)).sock"
+        let path = testTemp.path + "/pump-eof-\(UUID().uuidString.prefix(8)).sock"
         let l = socket(AF_UNIX, SOCK_STREAM, 0)
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

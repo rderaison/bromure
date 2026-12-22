@@ -47,7 +47,7 @@ struct GrokSessionTests {
 
     @Test("Two Grok sessions on a machine never claim each other's conversation")
     @MainActor func claims() {
-        let store = AgentSessionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = AgentSessionStore(fileURL: testTemp
             .appendingPathComponent("grok-claims-\(UUID().uuidString).json"))
         let ws = UUID()
         var a = AgentSession(profileID: ws, tool: .grok, title: "a")
@@ -316,7 +316,7 @@ struct GrokAgentdTests {
     }
 
     private func tempDir() throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("grok-agentd-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("grok-agentd-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

@@ -224,7 +224,7 @@ struct AgentTranscriptLocatorTests {
     /// Every generated command must at least be valid sh — the quoting in
     /// these lines is dense enough that a syntax check is worth a process.
     private func shSyntaxOK(_ cmd: String) throws -> Bool {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("loc-\(UUID().uuidString).sh")
         try cmd.write(to: url, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -362,7 +362,7 @@ struct OmpLocatorExecutionTests {
 
     @Test("home-relative, /tmp, and bracketed-absolute cwds all locate their store")
     func scopedEncodings() throws {
-        let home = URL(fileURLWithPath: NSTemporaryDirectory())
+        let home = testTemp
             .appendingPathComponent("omp-locator-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: home) }
 

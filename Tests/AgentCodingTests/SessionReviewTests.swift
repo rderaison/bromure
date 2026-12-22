@@ -94,7 +94,7 @@ struct SessionReviewFocusTests {
 
     @Test("a turn's edit in a worktree is reviewed there, not in the session's folder")
     func worktreeFocus() throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("rv-\(UUID().uuidString.prefix(6))")
+        let tmp = testTemp.appendingPathComponent("rv-\(UUID().uuidString.prefix(6))")
         let repo = tmp.appendingPathComponent("repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -119,7 +119,7 @@ struct SessionReviewFocusTests {
 
     @Test("a turn the agent already committed still shows, under \"This turn\" — its memory note first doesn't mislead")
     func committedTurn() throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("rt-\(UUID().uuidString.prefix(6))")
+        let tmp = testTemp.appendingPathComponent("rt-\(UUID().uuidString.prefix(6))")
         let repo = tmp.appendingPathComponent("repo")
         try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }

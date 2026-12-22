@@ -60,7 +60,7 @@ struct TranscriptChunkReaderTests {
     }
 
     private static func temp(_ data: Data) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = testTemp
             .appendingPathComponent("reader-\(UUID().uuidString).jsonl")
         try data.write(to: url)
         return url
@@ -216,7 +216,7 @@ struct TranscriptChunkReaderTests {
     @Test("a resumed session on a Sidecar west of Greenwich finds its pinned transcript")
     func resumedSidecarFindsPinned() throws {
         let fm = FileManager.default
-        let home = fm.temporaryDirectory.appendingPathComponent("sidecar-\(UUID().uuidString)", isDirectory: true)
+        let home = testTemp.appendingPathComponent("sidecar-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: home) }
         let bin = home.appendingPathComponent("bin", isDirectory: true)
         let proj = home.appendingPathComponent(".claude/projects/-Users-me-proj", isDirectory: true)

@@ -46,7 +46,7 @@ struct CodexMCPConfigTests {
 
     @Test("Bare tables an older build left outside the markers are dropped; the user's own stay")
     func dropsStrayTables() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-mcp-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("codex-mcp-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let meta = dir.appendingPathComponent("meta"), home = dir.appendingPathComponent("home")
         try FileManager.default.createDirectory(at: meta.appendingPathComponent("mcp"), withIntermediateDirectories: true)
@@ -104,7 +104,7 @@ struct CodexMCPConfigTests {
     /// with them, and Codex couldn't parse its config. Strings are text now.
     @Test("A header-shaped line inside the user's strings is text: kept, with everything around it")
     func headersInsideStringsStay() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codex-mcp-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("codex-mcp-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let meta = dir.appendingPathComponent("meta"), home = dir.appendingPathComponent("home")
         try FileManager.default.createDirectory(at: meta.appendingPathComponent("mcp"), withIntermediateDirectories: true)

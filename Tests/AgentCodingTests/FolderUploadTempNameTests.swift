@@ -16,7 +16,7 @@ struct FolderUploadTempNameTests {
 
     @Test("A long valid name gets a temp name within the 255-byte limit")
     func longName() async throws {
-        let src = FileManager.default.temporaryDirectory.appendingPathComponent("tmpname-\(UUID().uuidString)")
+        let src = testTemp.appendingPathComponent("tmpname-\(UUID().uuidString)")
         try Data("hi".utf8).write(to: src)
         defer { try? FileManager.default.removeItem(at: src) }
         let log = Log()

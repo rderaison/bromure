@@ -42,7 +42,7 @@ struct CompromiseRemedyRouteTests {
 
     @Test("POST /profiles/{id}/compromised reaches the handler, with the action; a refusal is a 409 with its reason")
     func route() async throws {
-        let path = NSTemporaryDirectory() + "cr-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/cr-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         let seen = NSMutableArray()
         server.onCompromise = { key, action in

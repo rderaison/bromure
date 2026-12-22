@@ -307,7 +307,7 @@ struct FatClientSecurityCountsTests {
     @Test("a legacy row keeps its id across reloads, and its repeat after a host restart counts once")
     func legacyRowsAcrossRestart() throws {
         let pid = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tl-legacy-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("tl-legacy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let now = Date()

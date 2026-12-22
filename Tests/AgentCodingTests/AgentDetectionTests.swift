@@ -10,7 +10,7 @@ import Testing
 @Suite("Sidecar agent scan: a scan that didn't finish calls nothing missing")
 struct AgentDetectionTests {
     private func fakeBin(_ agents: [String: String]) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agents-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("agents-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (name, body) in agents {
             let f = dir.appendingPathComponent(name)

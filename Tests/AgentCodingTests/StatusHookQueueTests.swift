@@ -18,7 +18,7 @@ struct StatusHookQueueTests {
         /// `worktree`: the reporting window's `@worktree` tag, per the fake tmux.
         init(worktree: String = "") throws {
             let fm = FileManager.default
-            root = fm.temporaryDirectory.appendingPathComponent("hookq-\(UUID().uuidString)")
+            root = testTemp.appendingPathComponent("hookq-\(UUID().uuidString)")
             let store = ProfileStore(rootDir: root)
             let seed = root.appendingPathComponent("seed")
             try store.writeHomeSeedFiles(for: Profile(name: "ws", tool: .claude, authMode: .token),

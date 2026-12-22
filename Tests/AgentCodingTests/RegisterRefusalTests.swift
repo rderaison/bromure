@@ -47,7 +47,7 @@ struct RegisterRefusalTests {
 
     @Test("POST /subscriptions/register: a refusal is a 409 carrying the host's reason; a start is a 202 with the run id")
     func route() async throws {
-        let path = NSTemporaryDirectory() + "rr-\(UUID().uuidString.prefix(6)).sock"
+        let path = testTemp.path + "/rr-\(UUID().uuidString.prefix(6)).sock"
         let server = ACAutomationServer(unixSocketPath: path)
         let proxyDown = "The Bromure proxy isn't running, so the sign-in can't be captured."
         server.onBeginRegistration = { provider, _ in

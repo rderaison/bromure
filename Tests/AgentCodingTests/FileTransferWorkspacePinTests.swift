@@ -24,7 +24,7 @@ struct FileTransferWorkspacePinTests {
                 log.ops.append((pid, op["op"] as? String ?? "?")); return [:]
             }
             m.setLocation(profileID: a, cwd: "/home/ubuntu", repoRoot: nil)
-            let src = FileManager.default.temporaryDirectory.appendingPathComponent("pin-\(UUID().uuidString).txt")
+            let src = testTemp.appendingPathComponent("pin-\(UUID().uuidString).txt")
             try Data("hello".utf8).write(to: src)
             defer { try? FileManager.default.removeItem(at: src) }
             m.receive([src])

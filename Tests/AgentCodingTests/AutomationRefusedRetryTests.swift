@@ -18,7 +18,7 @@ struct AutomationRefusedRetryTests {
 
     @MainActor private func setup(_ trigger: ScheduledAutomation.TriggerKind)
         -> (ScheduledAutomationStore, ScheduledAutomationEngine, ScheduledAutomation, UUID) {
-        let store = ScheduledAutomationStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ScheduledAutomationStore(fileURL: testTemp
             .appendingPathComponent("auto-\(UUID().uuidString).json"))
         let pid = UUID()
         let a = ScheduledAutomation(profileID: pid, trigger: trigger)

@@ -3,7 +3,7 @@ import Testing
 @testable import SandboxEngine
 
 private func temporaryDirectory() throws -> URL {
-    let dir = FileManager.default.temporaryDirectory
+    let dir = testTemp
         .appendingPathComponent("bromure-test-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     return dir

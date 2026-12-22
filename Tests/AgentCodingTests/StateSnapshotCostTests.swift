@@ -80,7 +80,7 @@ struct StateSnapshotCostTests {
 
     @Test("the models: one walk of each folder, off the main thread, and the same answer")
     func localModels() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("models-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("models-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = CatalogStore(supportDir: dir, hubCacheDir: dir.appendingPathComponent("hub"))
         let curated = try #require(ModelCatalog.baseline.models.first?.repo)

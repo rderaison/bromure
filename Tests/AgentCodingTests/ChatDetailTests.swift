@@ -36,7 +36,7 @@ struct ChatDetailTests {
 
     @Test("Taking a file out of a draft leaves its paragraphs and indentation alone")
     func absorbKeepsLayout() throws {
-        let f = FileManager.default.temporaryDirectory.appendingPathComponent("cd-\(UUID().uuidString.prefix(8)).txt")
+        let f = testTemp.appendingPathComponent("cd-\(UUID().uuidString.prefix(8)).txt")
         try "x".write(to: f, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: f) }
         let draft = "First.\n\n    indented  code\n\nsee \(f.path) here\n\(f.path)\nlast"

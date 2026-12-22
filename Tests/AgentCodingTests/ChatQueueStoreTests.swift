@@ -227,7 +227,7 @@ struct ChatQueueStoreTests {
 
     @Test("the queue persists across a relaunch: held kept, stale native and mid-send reset")
     func persists() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cq-\(UUID().uuidString).json")
+        let url = testTemp.appendingPathComponent("cq-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: url) }
         let a = ChatQueueStore(fileURL: url)
         var sending = held("mid-send")

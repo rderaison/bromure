@@ -16,7 +16,7 @@ struct FileFactsTests {
 
     @Test("nothing known at first, without waiting; then what was read")
     func firstReadIsInTheBackground() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("facts-\(UUID().uuidString)")
+        let dir = testTemp.appendingPathComponent("facts-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("home.img")

@@ -18,7 +18,7 @@ struct StagedUploadModeTests {
     @Test("bromure-agentd: staged write 0600, final mode at the rename, links refused",
           .enabled(if: FileManager.default.isExecutableFile(atPath: python)))
     func guest() throws {
-        let d = FileManager.default.temporaryDirectory.appendingPathComponent("stagedmode-\(UUID().uuidString)")
+        let d = testTemp.appendingPathComponent("stagedmode-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: d) }
         let py = Process()

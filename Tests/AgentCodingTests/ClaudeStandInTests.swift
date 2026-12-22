@@ -37,7 +37,7 @@ struct ClaudeStandInTests {
 
     @Test("the proxy takes it for its own workspace's login only, on Claude's hosts")
     func recognised() throws {
-        let store = ClaudeSubscriptionStore(fileURL: FileManager.default.temporaryDirectory
+        let store = ClaudeSubscriptionStore(fileURL: testTemp
             .appendingPathComponent("claude-\(UUID().uuidString).enc"))
         let withLogin = UUID(), without = UUID()
         try store.setOverride(ClaudeSubscriptionRecord(accessToken: "sk-ant-oat01-real", refreshToken: "sk-ant-ort01-real",

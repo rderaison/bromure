@@ -42,7 +42,7 @@ struct BromureApplicationTests {
 
     @Test("a sandbox that was never started doesn't count as a live VM")
     @MainActor func idleSandboxIsNotLive() {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let tmp = testTemp.appendingPathComponent(UUID().uuidString)
         let sandbox = UbuntuSandboxVM(imageManager: UbuntuImageManager(storageDir: tmp, setupDir: tmp))
         #expect(sandbox.state == .created)
         #expect(!UbuntuSandboxVM.anyLive)
