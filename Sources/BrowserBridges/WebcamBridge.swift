@@ -53,16 +53,18 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
 
 
 
+    /// The camera with this ID, else the Mac's own, else whichever there is
+    /// (a Mac without one still has its USB camera).
+    public static func camera(id: String?) -> AVCaptureDevice? {
+        id.flatMap(AVCaptureDevice.init(uniqueID:))
+            ?? .default(.builtInWideAngleCamera, for: .video, position: .unspecified)
+            ?? .default(for: .video)
+    }
+
     /// Query the capture resolution by briefly configuring a session with the
     /// given quality preset, matching what startCapture will actually produce.
     public static func queryCameraResolution(cameraID: String?, quality: WebcamQuality = .high) -> (width: Int, height: Int) {
-        let camera: AVCaptureDevice?
-        if let cameraID, let specific = AVCaptureDevice(uniqueID: cameraID) {
-            camera = specific
-        } else {
-            camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
-        }
-        guard let camera else { return (defaultWidth, defaultHeight) }
+        guard let camera = camera(id: cameraID) else { return (defaultWidth, defaultHeight) }
 
         let session = AVCaptureSession()
         session.sessionPreset = preset(for: quality)
@@ -78,13 +80,7 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
 
     /// Returns the quality levels supported by the given camera.
     public static func supportedQualities(cameraID: String?) -> [WebcamQuality] {
-        let camera: AVCaptureDevice?
-        if let cameraID, let specific = AVCaptureDevice(uniqueID: cameraID) {
-            camera = specific
-        } else {
-            camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
-        }
-        guard let camera else { return [.high] }
+        guard let camera = camera(id: cameraID) else { return [.high] }
 
         return WebcamQuality.allCases.filter { quality in
             camera.supportsSessionPreset(preset(for: quality))
@@ -152,7 +148,8 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 let renderer = OverlayRenderer(effects: effects)
                 DispatchQueue.main.async {
-                    guard let self else { return }
+                    // Changed again while the model loaded.
+                    guard let self, self.effects == effects else { return }
                     self.overlayRenderer = renderer
                     self.captureDelegate?.setOverlayRenderer(renderer)
                     print("[Webcam] effects updated (face swap rebuilt)")
@@ -178,8 +175,7 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
         connection = conn
         headerSent = false
 
-        startCapture(fd: conn.fileDescriptor)
-        onStreamingChanged?(true)
+        onStreamingChanged?(startCapture(conn))
     }
 
     private static func sendHeader(fd: Int32, width: Int, height: Int, fps: Int) {
@@ -194,26 +190,22 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
         }
     }
 
-    private func startCapture(fd: Int32) {
+    /// False when no camera could be started.
+    private func startCapture(_ conn: VZVirtioSocketConnection) -> Bool {
+        let fd = conn.fileDescriptor
         let session = AVCaptureSession()
         let capturePreset = Self.preset(for: quality)
         print("[Webcam] startCapture: quality=\(quality) preset=\(capturePreset.rawValue)")
         session.sessionPreset = capturePreset
 
-        let camera: AVCaptureDevice?
-        if let cameraID, let specific = AVCaptureDevice(uniqueID: cameraID) {
-            camera = specific
-        } else {
-            camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .unspecified)
-        }
-        guard let camera, let input = try? AVCaptureDeviceInput(device: camera) else {
+        guard let camera = Self.camera(id: cameraID), let input = try? AVCaptureDeviceInput(device: camera) else {
             print("[Webcam] no camera available")
-            return
+            return false
         }
 
         guard session.canAddInput(input) else {
             print("[Webcam] cannot add camera input")
-            return
+            return false
         }
         session.addInput(input)
 
@@ -229,7 +221,9 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
         let queue = DispatchQueue(label: "io.bromure.webcam-capture", qos: .userInteractive)
         let delegate = CaptureDelegate(fd: fd, overlayRenderer: overlayRenderer) { [weak self] in
             DispatchQueue.main.async {
-                self?.handleDisconnect()
+                // The guest may have reconnected since: that capture goes on.
+                guard let self, self.connection === conn else { return }
+                self.handleDisconnect()
             }
         }
         output.setSampleBufferDelegate(delegate, queue: queue)
@@ -237,7 +231,7 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
 
         guard session.canAddOutput(output) else {
             print("[Webcam] cannot add video output")
-            return
+            return false
         }
         session.addOutput(output)
 
@@ -268,6 +262,7 @@ public final class WebcamBridge: NSObject, @unchecked Sendable {
 
         session.startRunning()
         self.captureSession = session
+        return session.isRunning
     }
 
     private func handleDisconnect() {
@@ -331,6 +326,10 @@ final class OverlayRenderer: @unchecked Sendable {
         }
     }
 
+    /// The face to show could not be loaded: showing the real one instead is
+    /// the one thing the user asked us not to do.
+    var isFaceUnavailable: Bool { effects.faceSwapActive && faceSwapEngine == nil }
+
     /// Whether this renderer includes face swap processing.
     var hasFaceSwap: Bool { faceSwapEngine != nil }
 
@@ -359,6 +358,11 @@ final class OverlayRenderer: @unchecked Sendable {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else {
             return bgraToYUYV(pixelBuffer: pixelBuffer, width: width, height: height)
+        }
+
+        if isFaceUnavailable {
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         }
 
         // CoreGraphics has origin at bottom-left, flip for top-left origin

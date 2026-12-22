@@ -3624,6 +3624,7 @@ final class BrowserSession {
                 bridge.onStreamingChanged = { [weak self] streaming in
                     MainActor.assumeIsolated {
                         self?.setEffectsButtonVisible(streaming)
+                        self?.autoSuspend?.setWebcamStreaming(streaming)
                     }
                 }
             }
