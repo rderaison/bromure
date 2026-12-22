@@ -2,7 +2,7 @@
  * rendered identically in the hosted app and Electron.
  *
  * Sources: PlatformShims.swift (acCanvas/acSidebar/acTitlebar/acHairline/
- * acSelection — claude.ai's light "paper"), AppKit system colors (label,
+ * acSelection — light "paper", dark "ink"), AppKit system colors (label,
  * separator, control accent, system* hues) in their light/dark values, and
  * SwiftUI's macOS text styles (body 13pt, callout 12, subheadline 11,
  * footnote/caption 10, headline 13 semibold, title3 15, title2 17, title 22,
@@ -54,10 +54,10 @@
   --shadow-window: 0 0 0 0.5px rgba(0,0,0,.18), 0 22px 70px 4px rgba(0,0,0,.28);
   --shadow-popover: 0 0 0 0.5px rgba(0,0,0,.15), 0 8px 30px rgba(0,0,0,.18);
 
-  --accent: #007AFF;
-  --accent-hover: #0068DA;
+  --accent: #5866FE;
+  --accent-hover: #4451E0;
   --accent-fg: #FFFFFF;
-  --link: #0068DA;
+  --link: #4451E0;
 
   --red: #FF3B30; --orange: #FF9500; --yellow: #FFCC00; --green: #28CD41;
   --mint: #00C7BE; --teal: #59ADC4; --cyan: #55BEF0; --blue: #007AFF;
@@ -65,31 +65,30 @@
   --gray: #8E8E93;
 
   --radius-control: 5px;
-  --radius-card: 10px;
+  --radius-card: 8px;
   color-scheme: light;
 }
 
 /* Dark values — applied by [data-theme=dark] (the app sets it from the
  * appearance preference / the OS). */
 :root[data-theme="dark"] {
-  /* windowBackgroundColor on macOS 26 dark, measured from the native renders
-     (.reference-dark): canvas, sidebar and titlebar are all the same. */
-  --ac-canvas: #1E1E1E;
-  --ac-sidebar: #1E1E1E;
-  --ac-titlebar: #1E1E1E;
-  --ac-hairline: rgba(255, 255, 255, 0.10);
-  --ac-selection: rgba(10, 132, 255, 0.16);
+  /* Bromure ink (dark) */
+  --ac-canvas: #101319;
+  --ac-sidebar: #0C0E13;
+  --ac-titlebar: #101319;
+  --ac-hairline: rgba(154, 165, 196, 0.18);
+  --ac-selection: rgba(147, 174, 255, 0.13);
 
   --label: rgba(255, 255, 255, 0.85);
   --label-secondary: rgba(255, 255, 255, 0.55);
   --label-tertiary: rgba(255, 255, 255, 0.25);
   --label-quaternary: rgba(255, 255, 255, 0.10);
   --separator: rgba(255, 255, 255, 0.10);
-  --grid: #1A1A1A;
-  --window-bg: #1E1E1E;
-  --control-bg: #1E1E1E;
-  --text-bg: #1E1E1E;
-  --under-page: #282828;
+  --grid: #151922;
+  --window-bg: #101319;
+  --control-bg: #191D26;
+  --text-bg: #191D26;
+  --under-page: #0C0E13;
   --control: rgba(255, 255, 255, 0.25);
   --control-text: rgba(255, 255, 255, 0.85);
   --placeholder: rgba(255, 255, 255, 0.25);
@@ -102,9 +101,9 @@
   --shadow-window: 0 0 0 0.5px rgba(255,255,255,.14), 0 22px 70px 4px rgba(0,0,0,.56);
   --shadow-popover: 0 0 0 0.5px rgba(255,255,255,.12), 0 8px 30px rgba(0,0,0,.45);
 
-  --accent: #0A84FF;
-  --accent-hover: #3395FF;
-  --link: #419CFF;
+  --accent: #6B7BFF;
+  --accent-hover: #8391FF;
+  --link: #8FA0FF;
 
   --red: #FF453A; --orange: #FF9F0A; --yellow: #FFD60A; --green: #32D74B;
   --mint: #66D4CF; --teal: #6AC4DC; --cyan: #5AC8F5; --blue: #0A84FF;

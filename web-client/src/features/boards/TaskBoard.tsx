@@ -19,7 +19,7 @@ import {
   relShort, relNamed, dateTimeLong, workspaceOf, accentOf, backlogRank, NEW_AGENT, SWITCHBOARD, taskSession,
   cancelStillMeant, recallBody,
 } from './model';
-import { BoardBackdrop, KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
+import { KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
 import { attachmentsOf, handOverSteps } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
@@ -80,7 +80,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
   };
   useEffect(() => { if (newTaskToken) setEditing({ task: newDraft(), isNew: true }); }, [newTaskToken]); // eslint-disable-line
 
-  if (!st) return <BoardBackdrop tints={['var(--blue)', 'var(--purple)', 'var(--indigo)']} className="bd-board" />;
+  if (!st) return <div className="bd-ground bd-board" />;
 
   const wsName = (id: string) => workspaceOf(st, id)?.name ?? 'Deleted workspace';
   const accent = (id: string) => accentOf(st, id);
@@ -227,9 +227,9 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
   const selectedReview = testing.filter(t => selReview.has(t.id) && batchable(t));
 
   return (
-    <BoardBackdrop tints={['var(--blue)', 'var(--purple)', 'var(--indigo)']} className="bd-board">
+    <div className="bd-ground bd-board">
       <div className="bd-header-wrap bx-tb">
-        <div className="bd-header bd-glass" data-drag>
+        <div className="bd-header bd-panel" data-drag>
           <SF name="checklist" size={16} weight={500} color="var(--accent)" />
           <span className="bd-title">Coding Tasks</span>
           <span className="bd-header-pills">
@@ -403,7 +403,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                            setBatchMerge(null); setSelReview(new Set());
                          }} />
       )}
-    </BoardBackdrop>
+    </div>
   );
 }
 
