@@ -260,7 +260,7 @@ extension VM {
                 help: "Mount a host folder into the VM at ~/<basename>. Repeatable (max 8). e.g. -v ~/project")
         var volume: [String] = []
         @Option(help: "Name for an on-the-fly workspace (default: cli-XXXX).") var name: String?
-        @Option(help: "Tool for an on-the-fly workspace: claude | codex | grok | kimi | omp.") var tool: String?
+        @Option(help: "Tool for an on-the-fly workspace: claude | codex | grok | kimi | omp | hermes | muse.") var tool: String?
         @Option(help: "Auth mode for an on-the-fly workspace: token | subscription | bedrock | local.") var auth: String?
         @Option(name: .customLong("api-key"),
                 help: "API key (for --auth token); '-' reads it from stdin. Default: $BROMURE_AC_API_KEY. On the command line, other users of this server can see it.")

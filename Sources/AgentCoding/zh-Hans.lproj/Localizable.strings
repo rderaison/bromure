@@ -2002,6 +2002,7 @@
 "Delete session" = "删除会话";
 "Model id" = "模型 ID";
 "Kimi Code (Moonshot AI)" = "Kimi Code (Moonshot AI)";
+"Muse Code (Meta)" = "Muse Code (Meta)";
 "Oh My Pi" = "Oh My Pi";
 "Connected — %d model(s) available" = "已连接 — %d 个模型可用";
 "Sign-in expired" = "登录已过期";
@@ -2874,6 +2875,7 @@
 
 /* Added 2026-09-26: manual + bug-fix pass */
 "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model." = "%1$@ 无法使用 %2$@ 的模型，因此改用它自己的提供方。请选择其他模型。";
+"%@ runs only its own provider’s models, so it runs its own default instead. Pick another model." = "%@ 只能使用其自身提供商的模型，因此改用其默认模型。请选择其他模型。";
 "%d sessions whose machine or folder is gone" = "%d 个会话的机器或文件夹已不存在";
 "(empty)" = "（空）";
 "The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it." = "代理打开的登录页面指向这台 Mac 或其本地网络，因此 Bromure 没有打开它。";

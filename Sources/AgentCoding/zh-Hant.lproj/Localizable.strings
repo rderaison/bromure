@@ -2005,6 +2005,7 @@
 "Delete session" = "刪除工作階段";
 "Model id" = "模型 ID";
 "Kimi Code (Moonshot AI)" = "Kimi Code (Moonshot AI)";
+"Muse Code (Meta)" = "Muse Code (Meta)";
 "Oh My Pi" = "Oh My Pi";
 "Connected — %d model(s) available" = "已連線 — %d 個模型可用";
 "Sign-in expired" = "登入已過期";
@@ -2877,6 +2878,7 @@
 
 /* Added 2026-09-26: manual + bug-fix pass */
 "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model." = "%1$@ 無法使用 %2$@ 的模型，因此改用它自己的供應商。請選擇其他模型。";
+"%@ runs only its own provider’s models, so it runs its own default instead. Pick another model." = "%@ 只能使用其自身供應商的模型，因此改用其預設模型。請選擇其他模型。";
 "%d sessions whose machine or folder is gone" = "%d 個工作階段的機器或檔案夾已不存在";
 "(empty)" = "（空白）";
 "The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it." = "代理程式開啟的登入頁面指向這台 Mac 或其區域網路，因此 Bromure 沒有開啟它。";

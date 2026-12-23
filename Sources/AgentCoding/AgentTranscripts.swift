@@ -670,9 +670,10 @@ enum AgentTranscript {
     /// `/clear`): what came before isn't part of it.
     static func parseNotingClear(_ data: Data, agent: String? = nil) -> (items: [TranscriptItem], cleared: Bool) {
         let kind: String
-        if agent == "hermes" {
-            // Hermes's hook mirrors its SQLite sessions in Claude Code's
-            // JSONL shape (`Profile.hermesHookScript`).
+        if agent == "hermes" || agent == "muse" {
+            // Hermes's and Muse Code's hooks mirror their sessions in Claude
+            // Code's JSONL shape (`Profile.hermesHookScript`,
+            // `Profile.museHookScript`).
             kind = "claude"
         } else if let agent, ["claude", "codex", "grok", "kimi", "omp"].contains(agent) {
             kind = agent

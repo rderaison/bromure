@@ -40,6 +40,12 @@
       "min_version": "5.4.5"
     },
     {
+      "uuid": "d2663066-3f03-4ca5-92a4-4c2c60dbeb6b",
+      "seq": 39,
+      "description": "Muse Code (Meta) in /opt/muse",
+      "command": "# Muse Code (Meta): Meta's installer puts its launcher and the binary it\n# downloads (sha256-checked against the release manifest) in /opt/muse,\n# root-owned; /usr/local/bin/muse is the launcher. The workspace user can't\n# write there, so guests run it with MUSE_NO_AUTO_UPDATE=1 (.bashrc) and a\n# new image picks up new releases. Best effort, like Hermes: a failed\n# install leaves nothing behind, and `muse` installs itself per user on\n# first use (~/.local/bin).\nok=\nfor i in 1 2; do\n    if curl -fsSL https://dev.meta.ai/install.sh \\\n            | MUSE_INSTALL_DIR=/opt/muse MUSE_UPGRADE_MODE=1 bash \\\n            && [ -x /opt/muse/muse ]; then\n        ok=1; break\n    fi\ndone\nif [ -n \"$ok\" ]; then\n    chmod -R a+rX /opt/muse\n    ln -sf /opt/muse/muse /usr/local/bin/muse\nelse\n    rm -rf /opt/muse\nfi\ncommand -v muse >/dev/null 2>&1 || echo 'WARNING: muse not on PATH after install'\n"
+    },
+    {
       "uuid": "9d3e5f7a-1b2c-4d6e-b8f9-3a4b5c6d7e8f",
       "seq": 40,
       "description": "Google Cloud SDK (gcloud)",

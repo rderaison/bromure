@@ -4573,6 +4573,8 @@ _YOLO_FLAGS = {
     # global flag, before the `chat` subcommand the launcher adds). Its
     # hardline blocklist still applies.
     "hermes": "--yolo",
+    # muse: --yolo = no approvals, no OS sandbox, a trusted folder.
+    "muse": "--yolo",
 }
 
 
@@ -5860,6 +5862,8 @@ _RESUME_FLAGS = {
     "kimi": "-c",
     "omp": "--continue",
     "hermes": "-c",
+    # Root flags may follow the subcommand (`muse resume --last --yolo`).
+    "muse": "resume --last",
 }
 
 
@@ -6834,7 +6838,7 @@ def _agent_title(pane_title, agent):
 # Mirrors the shell case: node|node[0-9]*|deno|bun|python|python[0-9.]*|ruby|uv|tsx
 _INTERP_RE = re.compile(
     r"^(node|node[0-9].*|deno|bun|python|python[0-9.].*|ruby|uv|tsx)$")
-_AGENTS = ("claude", "codex", "grok", "kimi", "kimi-code", "kimi-co", "omp", "hermes",
+_AGENTS = ("claude", "codex", "grok", "kimi", "kimi-code", "kimi-co", "omp", "hermes", "muse",
            "aider", "goose", "amp", "opencode",
            "gemini", "cursor")
 _AGENTS_SET = frozenset(_AGENTS)
@@ -6896,7 +6900,11 @@ def _resolve_tab_name(label, cmd, tty, pane_title=""):
     resolved_agent = ""
     if not name:
         name = cmd
-        if _INTERP_RE.match(cmd):
+        # Muse Code's launcher execs its versioned binary
+        # (`muse-bin-<version>`, cut to 15 characters by the kernel).
+        if cmd.startswith("muse-bin-"):
+            name = "muse"
+        elif _INTERP_RE.match(cmd):
             script = _foreground_script(tty)
             prog = script.rsplit("/", 1)[-1]
             prog = prog.split(".", 1)[0]

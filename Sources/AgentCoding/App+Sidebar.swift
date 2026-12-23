@@ -276,7 +276,7 @@ extension ACAppDelegate {
     ///   - omp:    the --hook module ~/.omp/agent/hooks/agent-status.ts
     ///   - hermes: shell hooks in ~/.hermes/config.yaml calling
     ///             ~/.bromure/hermes-hook.py (Profile.hermesHookScript)
-    static let hookDrivenAgents: Set<String> = ["claude", "kimi", "codex", "grok", "omp", "hermes"]
+    static let hookDrivenAgents: Set<String> = ["claude", "kimi", "codex", "grok", "omp", "hermes", "muse"]
 
     func noteAgentActivity(_ id: Profile.ID) {
         setNonClaudeAgentTabs(id, .working)

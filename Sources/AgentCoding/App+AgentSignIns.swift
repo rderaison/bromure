@@ -298,7 +298,7 @@ extension ModelProvider {
         case .xai:       return "grok"
         case .moonshot:  return "kimi"
         case .nous:      return "hermes"
-        case .zai, .bedrock, .openrouter, .custom: return nil
+        case .zai, .bedrock, .openrouter, .custom, .meta: return nil
         }
     }
 }
@@ -321,7 +321,7 @@ extension ACAppDelegate {
         case .xai:       return e.grokSubscriptionStore.health(for: profileID)
         case .moonshot:  return e.kimiSubscriptionStore.health(for: profileID)
         case .nous:      return e.nousSubscriptionStore.health(for: profileID)
-        case .zai, .bedrock, .openrouter, .custom: return nil
+        case .zai, .bedrock, .openrouter, .custom, .meta: return nil
         }
     }
 }

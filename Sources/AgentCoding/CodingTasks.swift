@@ -1707,6 +1707,7 @@ enum AgentSessionLocator {
                                          exclude: kimiExclude, into: "f")
         case "omp": cmd += ompFragment(since: since, into: "f")
         case "hermes": cmd += hermesFragment(since: since, into: "f")
+        case "muse": cmd += museFragment(since: since, into: "f")
         default:
             cmd += claudeFragment(path: path, since: since, into: "tc")
             cmd += codexFragment(since: since, into: "tx")
@@ -1714,7 +1715,8 @@ enum AgentSessionLocator {
             cmd += kimiFragment(since: since, into: "tk")
             cmd += ompFragment(since: since, into: "to")
             cmd += hermesFragment(since: since, into: "th")
-            cmd += "set --; for c in \"$tc\" \"$tx\" \"$tg\" \"$tk\" \"$to\" \"$th\"; do "
+            cmd += museFragment(since: since, into: "tm")
+            cmd += "set --; for c in \"$tc\" \"$tx\" \"$tg\" \"$tk\" \"$to\" \"$th\" \"$tm\"; do "
                 + "[ -n \"$c\" ] && set -- \"$@\" \"$c\"; done; "
                 + "f=\"\"; [ $# -gt 0 ] && f=$(ls -t \"$@\" 2>/dev/null | head -1); "
         }
@@ -1756,6 +1758,22 @@ enum AgentSessionLocator {
             + "-maxdepth 1 -name '*.jsonl' -newermt @\(AgentSessionLocator.findEpoch(since)) "
             + "2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null | head -1); "
     }
+
+    /// Muse Code: its own session.jsonl is an internal event log; the hook
+    /// Bromure installs (`Profile.museHookScript`) mirrors each session to
+    /// ~/.bromure/muse-transcripts/<cwd, non-alphanumerics as '-'>/<id>.jsonl
+    /// in Claude Code's JSONL shape, found like Hermes's.
+    nonisolated static func museFragment(since: Int, into varName: String) -> String {
+        "m1=$(printf %s \"$d\" | tr -c 'a-zA-Z0-9' '-'); "
+            + "m2=$(printf %s \"$r\" | tr -c 'a-zA-Z0-9' '-'); "
+            + "\(varName)=$(find \"\(museTranscriptRoot)/$m1\" \"\(museTranscriptRoot)/$m2\" "
+            + "-maxdepth 1 -name '*.jsonl' -newermt @\(AgentSessionLocator.findEpoch(since)) "
+            + "2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null | head -1); "
+    }
+
+    /// Where `Profile.museHookScript` mirrors Muse Code's sessions (a shell
+    /// word, `$HOME`-relative).
+    nonisolated static let museTranscriptRoot = "$HOME/.bromure/muse-transcripts"
 
     /// Where `Profile.hermesHookScript` mirrors Hermes's sessions (a shell
     /// word, `$HOME`-relative).
@@ -2184,7 +2202,7 @@ enum AgentPaneProbe {
     /// Agent names as they show in a process's arguments (path or
     /// interpreter script), whole words only — "omp" inside "compile" is no
     /// agent.
-    nonisolated static let agentNames = "claude|codex|kimi|grok|omp|hermes|aider|goose|opencode|gemini"
+    nonisolated static let agentNames = "claude|codex|kimi|grok|omp|hermes|muse|aider|goose|opencode|gemini"
     nonisolated static let shellLines = "^-?([^ ]*/)?(bash|sh|zsh|dash|fish|login|tmux)( |$)"
 
     /// One line: `pane gone`, `pane none`, or `pane <agent>`.
@@ -5174,6 +5192,21 @@ final class CodingTaskEngine {
                 + "[ -n \"$d\" ] && f=$(find \"$d\" -maxdepth 1 -name '*.jsonl' 2>/dev/null "
                 + "| xargs -r ls -t 2>/dev/null | head -1); "
                 + emit
+        case .muse:
+            // The mirror its hook keeps (`museFragment`), found like Hermes's:
+            // the folder named after the tab's cwd while the tab exists, else
+            // the one named after the worktree.
+            let root = AgentSessionLocator.museTranscriptRoot
+            return markerCwd
+                + "d=\"\"; f=\"\"; if [ -n \"$cwd\" ]; then "
+                + "rc=$(readlink -f \"$cwd\" 2>/dev/null || printf %s \"$cwd\"); "
+                + "h1=$(printf %s \"$cwd\" | tr -c 'a-zA-Z0-9' '-'); "
+                + "h2=$(printf %s \"$rc\" | tr -c 'a-zA-Z0-9' '-'); "
+                + "d=$(ls -td \"\(root)/$h1\" \"\(root)/$h2\" 2>/dev/null | head -1); fi; "
+                + "[ -z \"$d\" ] && d=$(ls -td \"\(root)\"/*-\(slug) \"\(root)\"/*-\(slug)-[0-9]* 2>/dev/null | head -1); "
+                + "[ -n \"$d\" ] && f=$(find \"$d\" -maxdepth 1 -name '*.jsonl' 2>/dev/null "
+                + "| xargs -r ls -t 2>/dev/null | head -1); "
+                + emit
         }
     }
 
@@ -5204,7 +5237,7 @@ final class CodingTaskEngine {
               slug.allSatisfy({ $0.isLowercase || $0.isNumber || $0 == "-" })
         else { return nil }
         switch agent {
-        case .codex?, .grok?, .omp?, .hermes?:
+        case .codex?, .grok?, .omp?, .hermes?, .muse?:
             return transcriptCommand(
                 branch: "wt/" + slug, agent: agent!,
                 emit: "if [ -n \"$f\" ]; then m=$(date -r \"$f\" +%s 2>/dev/null); "

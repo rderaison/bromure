@@ -49,6 +49,10 @@ public struct SessionTokenPlan: Sendable {
         /// kimi.toml block writes — Kimi Code (open-platform auth) sends it
         /// as `Authorization: Bearer` to api.moonshot.ai.
         case moonshotAPIKey
+        /// META_API_KEY env var — Muse Code reads it first, ahead of any
+        /// stored key or sign-in, and sends it as `Authorization: Bearer` to
+        /// api.meta.ai, the only host it's swapped on.
+        case metaAPIKey
         /// omp's provider API key. omp is provider-agnostic, so the swap host
         /// is carried on the purpose (the selected `ompProvider`'s host, or a
         /// `custom` OpenAI-compatible base URL's host). Distinct from the
@@ -209,6 +213,13 @@ public struct SessionTokenPlan: Sendable {
         return nil
     }
 
+    public func fakeForMeta() -> String? {
+        for e in entries {
+            if case .metaAPIKey = e.purpose { return e.fakeValue }
+        }
+        return nil
+    }
+
     public func fakeForOmp() -> String? {
         for e in entries {
             if case .ompAPIKey = e.purpose { return e.fakeValue }
@@ -269,6 +280,7 @@ public struct SessionTokenPlan: Sendable {
         case .openaiAPIKey:           return "openai.com"
         case .xaiAPIKey:              return "x.ai"
         case .moonshotAPIKey:         return "moonshot.ai"
+        case .metaAPIKey:             return MuseCode.apiHost
         case .ompAPIKey(let host):    return host.isEmpty ? nil : host
         case .hermesAPIKey(let host): return host.isEmpty ? nil : host
         case .bedrockAPIKey(let region): return Bedrock.runtimeHost(region: region)
@@ -495,6 +507,17 @@ public extension Profile {
                     fakeValue: SessionTokenPlan.deriveFake(prefix: "sk-kimi-brm-",
                                                            real: real, salt: salt),
                     purpose: .moonshotAPIKey,
+                    consentCredentialID: consentID,
+                    consentDisplayName: displayName))
+            case .muse:
+                // Muse Code takes any non-empty key. Swapped on requests to
+                // api.meta.ai only (purpose .metaAPIKey), so the VM only
+                // ever holds the fake.
+                entries.append(.init(
+                    realValue: real,
+                    fakeValue: SessionTokenPlan.deriveFake(prefix: "meta-brm-",
+                                                           real: real, salt: salt),
+                    purpose: .metaAPIKey,
                     consentCredentialID: consentID,
                     consentDisplayName: displayName))
             case .omp, .hermes:
@@ -910,6 +933,7 @@ extension SessionTokenPlan {
         case .openaiAPIKey: return "OPENAI_API_KEY"
         case .xaiAPIKey: return "XAI_API_KEY"
         case .moonshotAPIKey: return "MOONSHOT_API_KEY"
+        case .metaAPIKey: return MuseCode.apiKeyVariable
         case .bedrockAPIKey: return "AWS_BEARER_TOKEN_BEDROCK"
         case .cloudAPIKey: return "ANTHROPIC_AUTH_TOKEN"
         case .digitalOcean: return "DIGITALOCEAN_ACCESS_TOKEN"

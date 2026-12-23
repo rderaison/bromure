@@ -75,9 +75,7 @@ public extension Profile {
                         ompModel: inout String?,
                         authMode: inout AuthMode, apiKey: inout String?) -> String? {
             let agent = ModelAgent.from(tool)
-            let ref = settings.ref(for: agent, tier: .medium)
-                ?? settings.ref(for: agent, tier: .large)
-                ?? settings.ref(for: agent, tier: .small)
+            let ref = Self.modelRef(for: agent, in: settings)
             // omp assigned one of its own providers (z.ai, OpenAI, xAI,
             // Anthropic, a custom server): switch it there natively, on the
             // model chosen — its auth then comes from that provider's key
@@ -326,14 +324,25 @@ public extension Profile {
             .allToolSpecs.filter { ready.contains($0.tool) }
     }
 
+    /// The model `agent` runs on: its medium tier, else large, else small.
+    /// An agent tied to its own provider (Muse Code) ignores any other
+    /// model it would inherit — a Default on another provider, a custom
+    /// server, an on-device model — and runs its own default instead.
+    static func modelRef(for agent: ModelAgent, in settings: ModelSettings) -> ModelRef? {
+        let ref = settings.ref(for: agent, tier: .medium)
+            ?? settings.ref(for: agent, tier: .large)
+            ?? settings.ref(for: agent, tier: .small)
+        if !agent.runsOtherProviders, let r = ref,
+           r.source != .provider(agent.defaultNativeProvider) { return nil }
+        return ref
+    }
+
     func agentsReadyToStart(_ settings: ModelSettings,
                             subscribed: Set<ModelProvider> = []) -> Set<Tool> {
         var ready = Set(allToolSpecs.map(\.tool))
         for tool in Tool.allCases where !ready.contains(tool) {
             let agent = ModelAgent.from(tool)
-            let ref = settings.ref(for: agent, tier: .medium)
-                ?? settings.ref(for: agent, tier: .large)
-                ?? settings.ref(for: agent, tier: .small)
+            let ref = Self.modelRef(for: agent, in: settings)
             // Hermes assigned a Nous Portal model: the launch overlay switches
             // it to Nous, its own provider, whose sign-in it runs on -- judged
             // like any agent on its own provider, not as a gateway that takes
@@ -504,6 +513,7 @@ public extension ModelAgent {
         case .kimi:   return .kimi
         case .omp:    return .omp
         case .hermes: return .hermes
+        case .muse:   return .muse
         }
     }
 
@@ -524,6 +534,7 @@ public extension ModelProvider {
         case .openai:    return .codex
         case .xai:       return .grok
         case .moonshot:  return .kimi
+        case .meta:      return .muse
         case .zai, .bedrock, .openrouter, .custom, .nous: return nil
         }
     }
@@ -540,6 +551,7 @@ public extension ModelProvider {
         case .moonshot:  return .kimi
         // Signing in to Nous pre-fills Hermes, its only agent.
         case .nous:      return .hermes
+        case .meta:      return .muse
         case .zai, .openrouter, .custom: return nil
         }
     }

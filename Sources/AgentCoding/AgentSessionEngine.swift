@@ -21,6 +21,8 @@ extension Profile.Tool {
         case .omp:    return "--continue"
         case .grok:   return "-c"
         case .hermes: return "-c"
+        // `muse resume --last`: its root flags may follow the subcommand.
+        case .muse:   return "resume --last"
         }
     }
 }
@@ -106,10 +108,12 @@ final class AgentSessionEngine {
         store.upsert(s)
         BACDebug.log("sessions", "start “\(title)” (\(req.tool.rawValue) in \(cwd))"
                      + (s.instructions == nil ? "" : " with instructions"))
-        // Grok has no way to take them for an interactive session: they open
-        // its first message instead (the session's own message stays clean).
+        // Grok, Hermes and Muse Code have no way to take them for an
+        // interactive session (no system-prompt flag: `instructionFlags`):
+        // they open its first message instead (the session's own message
+        // stays clean).
         var prompt = message ?? ""
-        if req.tool == .grok, let text = s.instructions {
+        if [.grok, .hermes, .muse].contains(req.tool), let text = s.instructions {
             prompt = Self.openingWithInstructions(text, message: prompt)
         }
         launch(s.id, prompt: prompt, flags: "", attachments: req.attachments, remotely: remotely)
@@ -1306,7 +1310,7 @@ final class AgentSessionEngine {
 
     /// The tty process probe, one window: is an agent in its foreground?
     /// nil when the guest can't be asked.
-    static let agentNames = "(claude|codex|kimi|grok|omp|hermes|aider|goose|amp|opencode|gemini|cursor)"
+    static let agentNames = "(claude|codex|kimi|grok|omp|hermes|muse|aider|goose|amp|opencode|gemini|cursor)"
     private static let shellNames = "^-?(bash|sh|zsh|dash|login|tmux)( |$)"
     /// `shellNames` on a `pid args` line.
     private static let procShellNames = "^[0-9]+ -?(bash|sh|zsh|dash|login|tmux)( |$)"
@@ -1668,7 +1672,8 @@ final class AgentSessionEngine {
         case .kimi:   return resuming ? "" : "--agent-file \(path)"
         // Hermes: no system-prompt flag -- like Grok, the instructions ride
         // on the opening message.
-        case .grok, .hermes: return ""
+        // Muse Code: no system-prompt flag either.
+        case .grok, .hermes, .muse: return ""
         }
     }
 
@@ -1776,6 +1781,11 @@ final class AgentSessionEngine {
         // Hermes home (outside a git repo), whichever tab or folder began it.
         if s.tool == .hermes, let id = s.agentTranscriptID, AgentSessionLocator.isHermesSessionID(id) {
             return "--resume \(id)"
+        }
+        // Muse: likewise — `resume --last` takes the folder's latest. Its
+        // hook names the mirrored transcript after Muse's session UUID.
+        if s.tool == .muse, let id = s.agentTranscriptID, isTranscriptID(id) {
+            return "resume \(id)"
         }
         return sharedFolder ? "" : s.tool.resumeFlags
     }

@@ -63,6 +63,10 @@ extension Profile {
             // Provider-switchable too; nousresearch.com serves its installer,
             // model catalog and assets.
             case .hermes: domains = ["nousresearch.com"]
+            // Meta's model API and the CLI's release channel on meta.ai, its
+            // binaries on lookaside.facebook.com, its sign-in on
+            // auth.meta.com — not all of meta.com or facebook.com.
+            case .muse:   domains = ["meta.ai", MuseCode.authHost, MuseCode.downloadHost]
             }
             groups.append((spec.tool.rawValue, domains.flatMap(Self.domainEndpoints)))
         }

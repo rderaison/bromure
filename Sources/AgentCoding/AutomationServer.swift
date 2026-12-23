@@ -2793,6 +2793,12 @@ final class ACAutomationServer {
                 "version": FatClient.protocolVersion,
                 "build": BuildInfo.dictionary,
                 "supportsPush": true,
+                // What this host can run and configure, by raw value: a
+                // client offers an agent or a Models provider only when its
+                // host lists it. An older host has neither list, and its
+                // profile and model settings refuse a value they don't know.
+                "agents": Profile.Tool.allCases.map(\.rawValue),
+                "modelProviders": ModelProvider.allCases.map(\.rawValue),
                 "workspaces": self.onListWorkspaces?() ?? [],
                 // Not yet wired: the empty list above isn't the host's — a
                 // client keeps the rows it has (an empty listed one is real).

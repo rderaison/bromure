@@ -81,6 +81,15 @@ enum AgentConfigScan {
             "shell-hooks-allowlist.json", "backups",
             "installs", "runtime", "tools", "bin", "shared", "vault", "install_id",
         ]),
+        // Muse Code keeps its config in ~/.config/muse. auth.json holds the
+        // API key or Meta sign-in. settings.json is Bromure's to write in a
+        // workspace: its MCP servers may carry headers and env with secrets,
+        // and its hooks and plugin paths name this Mac's folders. What
+        // carries is the rest: instructions, skills, commands.
+        Source(tool: .muse, dir: ".config/muse", deny: [
+            "auth.json", "settings.json", ".env", ".bromure-applied", "plugins", "sessions",
+            "logs", "log", "cache", "history", "history.jsonl",
+        ]),
     ]
 
     /// Extensions worth carrying. Everything an agent treats as configuration

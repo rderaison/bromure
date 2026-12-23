@@ -1264,6 +1264,9 @@ public actor Daemon {
             "vms": .array(vms), "workspaces": .array(workspaceRows),
             "workspacesListed": true,
             "supportsPush": true,
+            // What this host can run and configure (macOS's /state too).
+            "agents": .array(Profile.Tool.allCases.map { .string($0.rawValue) }),
+            "modelProviders": .array(ModelProvider.allCases.map { .string($0.rawValue) }),
             "vmnetSubnet": .string(Self.workspaceSubnet.withLockedValue { $0 }),
             "vmnetGateway": .string(passt.config.gateway),
             "uplink": ["kind": "passt", "mtu": .number(Double(passt.mtu))],

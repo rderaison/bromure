@@ -34,6 +34,7 @@ extension Profile.Tool {
         case .kimi:   "moon.stars.fill"
         case .omp:    "option"   // ⌥ — Oh My Pi's brand mark
         case .hermes: "paperplane"   // the messenger
+        case .muse:   "sparkle"      // Muse Spark
         }
     }
 }
@@ -1366,7 +1367,7 @@ struct ProfileEditorView: View {
                 case .xai:       return grokAccountSavedAt?()
                 case .moonshot:  return kimiAccountSavedAt?()
                 case .nous:      return nousAccountSavedAt?()
-                case .zai, .bedrock, .openrouter, .custom: return nil
+                case .zai, .bedrock, .openrouter, .custom, .meta: return nil
                 }
             },
             register: { provider in
@@ -1376,7 +1377,7 @@ struct ProfileEditorView: View {
                 case .xai:       onRegisterGrok?()
                 case .moonshot:  onRegisterKimi?()
                 case .nous:      onRegisterNous?()
-                case .zai, .bedrock, .openrouter, .custom: break
+                case .zai, .bedrock, .openrouter, .custom, .meta: break
                 }
             },
             forget: { provider in
@@ -1386,7 +1387,7 @@ struct ProfileEditorView: View {
                 case .xai:       onForgetGrok?()
                 case .moonshot:  onForgetKimi?()
                 case .nous:      onForgetNous?()
-                case .zai, .bedrock, .openrouter, .custom: break
+                case .zai, .bedrock, .openrouter, .custom, .meta: break
                 }
             },
             fetchModels: { provider, useSubscription, apiKey, completion in
@@ -1407,7 +1408,7 @@ struct ProfileEditorView: View {
                 case .xai:       return grokReauthRequiredAt?()
                 case .moonshot:  return kimiReauthRequiredAt?()
                 case .nous:      return nousReauthRequiredAt?()
-                case .zai, .bedrock, .openrouter, .custom: return nil
+                case .zai, .bedrock, .openrouter, .custom, .meta: return nil
                 }
             },
             canRegister: { provider in
@@ -1417,7 +1418,7 @@ struct ProfileEditorView: View {
                 case .xai:       return onRegisterGrok != nil
                 case .moonshot:  return onRegisterKimi != nil
                 case .nous:      return onRegisterNous != nil
-                case .zai, .bedrock, .openrouter, .custom: return false
+                case .zai, .bedrock, .openrouter, .custom, .meta: return false
                 }
             },
             canForget: { provider in
@@ -1427,7 +1428,7 @@ struct ProfileEditorView: View {
                 case .xai:       return onForgetGrok != nil
                 case .moonshot:  return onForgetKimi != nil
                 case .nous:      return onForgetNous != nil
-                case .zai, .bedrock, .openrouter, .custom: return false
+                case .zai, .bedrock, .openrouter, .custom, .meta: return false
                 }
             },
             health: { provider in subscriptionHealth?(provider) },
@@ -1782,7 +1783,8 @@ struct ProfileEditorView: View {
         case .hermes: return (nousAccountSavedAt?(), nousReauthRequiredAt?(),
                               onRegisterNous, onForgetNous)
         // omp is API-key only (no OAuth subscription) — nothing to register.
-        case .omp: return (nil, nil, nil, nil)
+        // Muse Code: API key only until its Meta sign-in is kept on the host.
+        case .omp, .muse: return (nil, nil, nil, nil)
         }
     }
 
@@ -1947,6 +1949,7 @@ struct ProfileEditorView: View {
         case .kimi:   return NSLocalizedString("Kimi Code (Moonshot AI)", comment: "Fusion cloud leg label")
         case .omp:    return NSLocalizedString("Oh My Pi", comment: "Fusion cloud leg label")
         case .hermes: return NSLocalizedString("Hermes Agent", comment: "Fusion cloud leg label")
+        case .muse:   return NSLocalizedString("Muse Code (Meta)", comment: "Fusion cloud leg label")
         }
     }
 
@@ -6937,6 +6940,8 @@ private struct ToolConfigCard: View {
         case .kimi:   return "KIMI_MODEL_BASE_URL"
         case .omp:    return "ANTHROPIC_BASE_URL"
         case .hermes: return "OPENAI_BASE_URL"
+        // Never local (ModelAgent.runsOtherProviders); the picker hides it.
+        case .muse:   return ""
         }
     }
 
@@ -6974,6 +6979,10 @@ private struct ToolConfigCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Profile.AuthMode.allCases, id: \.self) { m in
                         if m == .bedrock && tool != .claude {
+                            EmptyView()
+                        } else if (m == .subscription || m == .local) && tool == .muse {
+                            // Muse Code: Meta's API by key only (its sign-in
+                            // isn't kept on the host yet), never a local model.
                             EmptyView()
                         } else if m == .subscription && tool == .omp {
                             // omp is API-key only (no OAuth subscription);
@@ -7088,6 +7097,7 @@ private struct ToolConfigCard: View {
         case .codex:  return "OpenAI API key"
         case .grok:   return "xAI API key"
         case .kimi:   return "Moonshot API key"
+        case .muse:   return "Meta API key"
         // Provider-agnostic; the adjacent provider selector clarifies which
         // key this is. Neutral placeholder avoids implying a specific vendor.
         case .omp, .hermes: return "API key"

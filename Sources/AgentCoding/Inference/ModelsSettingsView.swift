@@ -552,7 +552,7 @@ struct ModelsSettingsView: View {
                         Button("Custom id…") { beginCustomID(agent, tier, source: .provider(p)) }
                     }
                 }
-                if resolved.localServer != nil {
+                if resolved.localServer != nil, agent?.runsOtherProviders != false {
                     Menu("Custom server") {
                         if localServerModels.isEmpty {
                             Text("Test the connection to list models").foregroundStyle(.secondary)
@@ -564,7 +564,7 @@ struct ModelsSettingsView: View {
                         Button("Custom id…") { beginCustomID(agent, tier, source: .localServer) }
                     }
                 }
-                let installed = installedOnDevice
+                let installed = agent?.runsOtherProviders == false ? [] : installedOnDevice
                 if !installed.isEmpty {
                     Menu("On-device") {
                         ForEach(installed) { m in
@@ -573,7 +573,8 @@ struct ModelsSettingsView: View {
                     }
                 }
                 let allowed = usableProviders.filter { providerAllowed($0, for: agent) }
-                if allowed.isEmpty, resolved.localServer == nil, installedOnDevice.isEmpty {
+                if allowed.isEmpty, resolved.localServer == nil || agent?.runsOtherProviders == false,
+                   installed.isEmpty {
                     // Distinguish "nothing registered" from "registered, but a
                     // subscription can't power this agent" (EULA).
                     if usableProviders.isEmpty {
@@ -661,7 +662,15 @@ struct ModelsSettingsView: View {
     /// can't route that provider for it and falls back to the agent's own
     /// provider — or nil when it routes fine.
     private func unroutableProvider(_ agent: ModelAgent?, _ ref: ModelRef?) -> String? {
-        guard let agent, let ref, case .provider(let p) = ref.source,
+        guard let agent, let ref else { return nil }
+        // An agent tied to its own provider (Muse Code) ignores a custom
+        // server or on-device model too (`Profile.modelRef(for:in:)`).
+        if ref.isLocal, !agent.runsOtherProviders {
+            return String(format: NSLocalizedString("%@ runs only its own provider’s models, so it runs its own default instead. Pick another model.",
+                                                    comment: "model chip tooltip: agent"),
+                          agent.displayName)
+        }
+        guard case .provider(let p) = ref.source,
               !p.canRoute(agent, native: agent.defaultNativeProvider) else { return nil }
         return String(format: NSLocalizedString("%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model.",
                                                 comment: "model chip tooltip: agent, provider"),

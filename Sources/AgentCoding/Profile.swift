@@ -1206,6 +1206,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         /// switchable like omp -- it reuses omp's provider fields
         /// (`ompProvider`/`ompBaseURL`/`ompModel`) -- and API-key only.
         case hermes
+        /// Muse Code (Meta, the `muse` CLI): Muse Spark models on
+        /// api.meta.ai, by API key (`META_API_KEY`) or a Meta sign-in.
+        case muse
         public var displayName: String {
             switch self {
             case .claude: return "Claude Code"
@@ -1214,6 +1217,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .kimi:   return "Kimi Code"
             case .omp:    return "Oh My Pi"
             case .hermes: return "Hermes Agent"
+            case .muse:   return "Muse Code"
             }
         }
 
@@ -1246,7 +1250,8 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         /// (`ACAppDelegate.hookDrivenAgents`, the UI-side twin).
         public var hasReliableDoneSignal: Bool {
             switch self {
-            case .claude, .kimi, .codex, .grok: return true
+            // Muse Code: its own `Stop` hook in ~/.config/muse/settings.json.
+            case .claude, .kimi, .codex, .grok, .muse: return true
             // omp drives its per-tab sidebar dot via a turn hook (loaded with
             // --hook; see Profile bashrc), but its "done" isn't yet trusted for
             // automation teardown/chaining — automation uses the worktree-exit
@@ -1276,6 +1281,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
             case .kimi:   return "MOONSHOT_API_KEY"
             case .omp:    return "ANTHROPIC_API_KEY"
             case .hermes: return "ANTHROPIC_API_KEY"
+            case .muse:   return MuseCode.apiKeyVariable
             }
         }
 
@@ -1371,6 +1377,11 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
                 // Hermes's own variable (see SessionDisk.hermesKeyVariable).
                 _ = (model, base)
                 return [(Self.hermesKeyVariable, key)]
+            case .muse:
+                // Muse Code runs on Meta's models only (ModelAgent
+                // .runsOtherProviders): never pointed at a local engine.
+                _ = (model, base, key)
+                return []
             }
         }
     }
@@ -3329,6 +3340,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case .codex:  return ["openai.com", "chatgpt.com"]
         case .grok:   return ["x.ai", "grok.com"]
         case .kimi:   return ["moonshot.ai", "kimi.com", "kimi.ai"]
+        case .muse:   return [MuseCode.apiHost]
         case .omp, .hermes:
             switch spec.effectiveOmpProvider {
             case .anthropic: return ["anthropic.com"]
@@ -6276,7 +6288,7 @@ public final class ProfileStore {
                 pid = int(stat.rsplit(")", 1)[-1].split()[1]) if ")" in stat else 0
             raw = proc(pid, "cmdline").split(b"\0")
             argv = b" ".join(raw).decode(errors="replace").lower()
-            names = ("claude", "codex", "kimi", "grok", "omp", "hermes")
+            names = ("claude", "codex", "kimi", "grok", "omp", "hermes", "muse")
             # The program first (bun /usr/bin/omp …): anywhere in argv, the
             # model of omp (--model anthropic/claude-…) read as Claude.
             progs = [os.path.basename(w.decode(errors="replace").lower()) for w in raw[:2]]
@@ -6498,6 +6510,25 @@ public final class ProfileStore {
             try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: url.path)
         }
         do {
+            // Muse Code's status hooks + transcript mirror (`Profile
+            // .museHookScript`), as the plugin the bashrc's `muse` wrapper
+            // installs and approves. Written for every profile, inert where
+            // Muse never runs.
+            let bromureDir = home.appendingPathComponent(".bromure", isDirectory: true)
+            let url = bromureDir.appendingPathComponent("muse-hook.py")
+            try? Profile.museHookScript.write(to: url, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: url.path)
+            let plugin = bromureDir.appendingPathComponent("muse-plugin", isDirectory: true)
+            for (rel, text) in Profile.musePluginFiles {
+                let f = plugin.appendingPathComponent(rel)
+                try? fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                        attributes: [.posixPermissions: NSNumber(value: 0o755)])
+                try? text.write(to: f, atomically: true, encoding: .utf8)
+                try? fm.setAttributes([.posixPermissions: NSNumber(value: rel.hasSuffix(".sh") ? 0o755 : 0o644)],
+                                      ofItemAtPath: f.path)
+            }
+        }
+        do {
             // Grok's turn-end hooks it has and Claude Code doesn't. A turn
             // the user cancels (Ctrl+C / Esc) fires `StopCancelled` INSTEAD
             // of `Stop` (Grok ≥ 1.0.46), so the tab read "working" until
@@ -6623,7 +6654,7 @@ public final class ProfileStore {
     ]
     /// Relpaths chmod 755 (scripts).
     private static let seed755: Set<String> = [".bromure/agent-status.sh", ".bromure/hermes-hook.py",
-                                                     ".bromure/ship-watch.py"]
+                                                     ".bromure/muse-hook.py", ".bromure/ship-watch.py"]
     /// Directories created 0700 (everything else 0755).
     private static let seedDir700: Set<String> = [
         ".kube", ".aws", ".claude", ".docker", ".ssh", ".codex", ".grok",
@@ -7488,6 +7519,22 @@ public final class ProfileStore {
                 echo "[bromure-ac] install failed (see /tmp/bromure-tool-install.log)"
                 return 1
                 ;;
+            muse)
+                # Muse Code (Meta) for this user, when the image has none in
+                # /opt/muse (an older image): Meta's installer puts its
+                # launcher in ~/.local/bin (first on PATH), where its own
+                # updates then land.
+                echo "[bromure-ac] muse not found — installing Muse Code (Meta)…"
+                if curl -fsSL https://dev.meta.ai/install.sh | MUSE_UPGRADE_MODE=1 bash \\
+                        >>/tmp/bromure-tool-install.log 2>&1 \\
+                        && [ -x "$HOME/.local/bin/muse" ]; then
+                    hash -r 2>/dev/null || true
+                    echo "[bromure-ac] installed Muse Code"
+                    return 0
+                fi
+                echo "[bromure-ac] install failed (see /tmp/bromure-tool-install.log)"
+                return 1
+                ;;
             hermes)
                 # Hermes Agent (Nous Research) for this user alone, when the
                 # image has none in /opt (an older image) or on `hermes
@@ -7595,6 +7642,72 @@ public final class ProfileStore {
             ask|default) command grok --permission-mode default "$@" ;;
             *) command grok "$@" ;;
         esac
+    }
+
+    #  • muse (Muse Code, Meta): Bromure's status hooks and MCP servers are
+    #    applied with Muse's own CLI, and only when they changed (a stamp of
+    #    the plugin, the staged servers and the binary): the hooks as a
+    #    user-scope plugin (~/.bromure/muse-plugin), installed and approved --
+    #    Muse runs no hook it hasn't been told to trust -- and each server
+    #    with `muse mcp add-json`. Then every session runs without Muse's own
+    #    OS sandbox and in a trusted folder: the VM is the sandbox (the same
+    #    call Bromure makes for Grok's and Kimi's folder trust); its tool
+    #    approvals stay as the user sets them. A root install (the image's
+    #    /opt/muse) can't update itself: `muse update` installs this user's
+    #    own in ~/.local/bin (first on PATH), which then updates itself.
+    # The stamp covers what Bromure applies from AND the settings.json it
+    # left: an edit there (an MCP server removed, by hand or by an agent)
+    # re-applies at the next launch.
+    _bromure_muse_stamp() {
+        local bin="$1"
+        { cat "$HOME/.bromure/muse-plugin/.muse-plugin/plugin.json" "$HOME"/.bromure/muse-plugin/hooks/*.sh \\
+              /mnt/bromure-meta/mcp/claude.json "${XDG_CONFIG_HOME:-$HOME/.config}/muse/settings.json" 2>/dev/null
+          readlink -f "$bin"; cat "$(dirname "$(readlink -f "$bin")")/.muse-version" 2>/dev/null
+        } | sha256sum | cut -c1-32
+    }
+    _bromure_muse_apply() {
+        local stamp="$HOME/.config/muse/.bromure-applied" bin
+        bin=$(command -v muse) || return 0
+        [ "$(_bromure_muse_stamp "$bin")" = "$(cat "$stamp" 2>/dev/null)" ] && return 0
+        mkdir -p "$HOME/.config/muse"
+        {
+            if [ -r "$HOME/.bromure/muse-plugin/.muse-plugin/plugin.json" ]; then
+                command muse plugins install "$HOME/.bromure/muse-plugin" --scope user \\
+                    || command muse plugins install "$HOME/.bromure/muse-plugin" --scope user --force
+                command muse plugins approve bromure
+            fi
+            if [ -r /mnt/bromure-meta/mcp/claude.json ]; then
+                python3 -I -c 'if 1:
+                    import json, sys
+                    for name, spec in (json.load(open(sys.argv[1])).get("mcpServers") or {}).items():
+                        if isinstance(spec, dict):
+                            print(name + "\\t" + json.dumps(spec, separators=(",", ":")))
+                ' /mnt/bromure-meta/mcp/claude.json | while IFS="$(printf '\\t')" read -r _mn _mj; do
+                    command muse mcp remove "$_mn" >/dev/null 2>&1 || true
+                    command muse mcp add-json "$_mn" "$_mj"
+                done
+            fi
+        } >>/tmp/bromure-muse-apply.log 2>&1 && _bromure_muse_stamp "$bin" > "$stamp"
+    }
+    muse() {
+        case "${1:-}" in
+            update|upgrade)
+                curl -fsSL https://dev.meta.ai/install.sh | MUSE_UPGRADE_MODE=1 bash
+                hash -r 2>/dev/null || true
+                return ;;
+            acp|attach|auth|export|help|inspect|login|logout|mcp|messages|models|plugins|remote|sandbox|schema|serve|skills|supervisor|trace|transcribe|validate|-h|--help|-V|--version)
+                command muse "$@"; return ;;
+        esac
+        _bromure_muse_apply
+        local _mu=
+        case "$(readlink -f "$(command -v muse)" 2>/dev/null)" in /opt/*) _mu=1 ;; esac
+        # In front: after a `-- <prompt>` they'd be read as the prompt.
+        # `exec` takes them after its name.
+        local _mf=
+        case " $* " in *" --disable-sandbox "*|*" --yolo "*) ;; *) _mf="--disable-sandbox" ;; esac
+        case " $* " in *" --trust-workspace "*|*" --yolo "*) ;; *) _mf="$_mf --trust-workspace" ;; esac
+        if [ "${1:-}" = exec ]; then shift; set -- exec $_mf "$@"; else set -- $_mf "$@"; fi
+        if [ -n "$_mu" ]; then MUSE_NO_AUTO_UPDATE=1 command muse "$@"; else command muse "$@"; fi
     }
 
     #  • hermes (Hermes Agent, Nous Research): from the image's /opt/hermes,
@@ -9167,6 +9280,7 @@ public extension Profile {
             case .codex:  return ["openai.com"]
             case .grok:   return ["x.ai"]
             case .kimi:   return ["moonshot.ai", "kimi.ai", "kimi.com"]
+            case .muse:   return [MuseCode.apiHost]
             // omp is multi-provider and this accessor only sees the Tool, not
             // the profile's `ompProvider` — return every supported provider
             // host so the credential stays valid whichever the user picks.

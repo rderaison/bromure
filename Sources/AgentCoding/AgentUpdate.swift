@@ -46,6 +46,11 @@ enum AgentUpdate {
             esac
             """
             undo = ":"
+        case .muse:
+            // As the shell's `muse update`: Meta's installer, for this user
+            // alone (the image's /opt/muse is root's).
+            install = "curl -fsSL https://dev.meta.ai/install.sh | MUSE_UPGRADE_MODE=1 bash"
+            undo = "if [ -n \"$link\" ]; then ln -sfn \"$link\" ~/.local/bin/muse; elif [ -x /opt/muse/muse ]; then rm -f ~/.local/bin/muse; fi"
         }
         // npm's cache is the run's own: the home's may hold files cut short
         // by a power-off, and npm then fails on every try.

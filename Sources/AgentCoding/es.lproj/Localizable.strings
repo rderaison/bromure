@@ -2004,6 +2004,7 @@
 "Delete session" = "Eliminar sesión";
 "Model id" = "Id. del modelo";
 "Kimi Code (Moonshot AI)" = "Kimi Code (Moonshot AI)";
+"Muse Code (Meta)" = "Muse Code (Meta)";
 "Oh My Pi" = "Oh My Pi";
 "Connected — %d model(s) available" = "Conectado — %d modelo(s) disponible(s)";
 "Sign-in expired" = "Inicio de sesión caducado";
@@ -2876,6 +2877,7 @@
 
 /* Added 2026-09-26: manual + bug-fix pass */
 "%1$@ can’t use %2$@ models, so it runs on its own provider instead. Pick another model." = "%1$@ no puede usar modelos de %2$@, así que usa su propio proveedor. Elige otro modelo.";
+"%@ runs only its own provider’s models, so it runs its own default instead. Pick another model." = "%@ solo usa modelos de su propio proveedor, así que usa su modelo predeterminado. Elige otro modelo.";
 "%d sessions whose machine or folder is gone" = "%d sesiones cuya máquina o carpeta ya no existe";
 "(empty)" = "(vacío)";
 "The sign-in page the agent opened points at this Mac or its local network, so Bromure didn't open it." = "La página de inicio de sesión que abrió el agente apunta a este Mac o a su red local, así que Bromure no la abrió.";

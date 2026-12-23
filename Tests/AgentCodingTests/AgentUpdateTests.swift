@@ -75,6 +75,29 @@ struct AgentUpdateTests {
             .contains("npm install -g --before=2026-12-21T00:00:00Z @openai/codex"))
     }
 
+    @Test("Muse Code updates with Meta's installer, and one that doesn't start is put back")
+    func muse() throws {
+        for breaks in [false, true] {
+            let f = try fakeHome(); defer { try? FileManager.default.removeItem(atPath: f.home) }
+            let bin = f.home + "/.local/bin/"
+            func tool(_ path: String, _ body: String) throws {
+                try ("#!/bin/bash\n" + body).write(toFile: path, atomically: true, encoding: .utf8)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+            }
+            try tool(f.home + "/muse-1.5.0", "echo 'muse 1.5.0'\n")
+            try tool(f.home + "/muse-1.6.0", breaks ? "echo 'error: bad build' >&2; exit 1\n" : "echo 'muse 1.6.0'\n")
+            try FileManager.default.createSymbolicLink(atPath: bin + "muse", withDestinationPath: f.home + "/muse-1.5.0")
+            // Meta's installer, as `curl … | bash` runs it.
+            try tool(bin + "curl", "echo \"curl $*\" >> \"$HOME/calls\"; echo '[ \"$MUSE_UPGRADE_MODE\" = 1 ] && ln -sfn \"$HOME/muse-1.6.0\" ~/.local/bin/muse'\n")
+            let r = try sh(AgentUpdate.command(for: .muse), path: f.path, home: f.home)
+            #expect(try String(contentsOfFile: f.home + "/calls", encoding: .utf8).contains("https://dev.meta.ai/install.sh"))
+            #expect((r.code == 0) == !breaks, "\(r.err)")
+            #expect(AgentUpdate.versions(in: r.out)?.after == (breaks ? nil : "1.6.0"))
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: bin + "muse")
+                .hasSuffix(breaks ? "muse-1.5.0" : "muse-1.6.0"))
+        }
+    }
+
     @Test("A failed install says why, and reports no version")
     func failure() throws {
         let f = try fakeHome(npmFails: true); defer { try? FileManager.default.removeItem(atPath: f.home) }
