@@ -74,6 +74,12 @@ extension FatForward {
     }
 
     private static func handleSocks(_ cfd: Int32, host: RemoteHost) {
+        handleSocks(cfd) { RemoteTransport.forwardDial(host: host, ip: $0, port: $1) }
+    }
+
+    /// One SOCKS5 connection; `connect` gives the stream to the address asked
+    /// for, or nil to refuse it.
+    static func handleSocks(_ cfd: Int32, connect: (_ host: String, _ port: Int) -> Int32?) {
         func readN(_ n: Int) -> [UInt8]? {
             var out = [UInt8](); out.reserveCapacity(n)
             var buf = [UInt8](repeating: 0, count: n)
@@ -109,13 +115,18 @@ extension FatForward {
         case 3:   // domain
             guard let l = readN(1), let d = readN(Int(l[0])) else { return fail() }
             dstHost = String(decoding: d, as: UTF8.self)
+        case 4:   // IPv6
+            guard let a = readN(16) else { return fail() }
+            var text = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            guard inet_ntop(AF_INET6, a, &text, socklen_t(text.count)) != nil else { return fail() }
+            dstHost = String(cString: text)
         default:
             writeAll([5, 8, 0, 1, 0, 0, 0, 0, 0, 0]); return fail()   // address type not supported
         }
         guard let pb = readN(2) else { return fail() }
         let dstPort = (Int(pb[0]) << 8) | Int(pb[1])
 
-        guard let rfd = RemoteTransport.forwardDial(host: host, ip: dstHost, port: dstPort) else {
+        guard let rfd = connect(dstHost, dstPort) else {
             writeAll([5, 5, 0, 1, 0, 0, 0, 0, 0, 0]); return fail()   // connection refused
         }
         writeAll([5, 0, 0, 1, 0, 0, 0, 0, 0, 0])   // success (BND.ADDR/PORT ignored)

@@ -304,7 +304,7 @@ The browser, automations, infrastructure and delegation servers are written into
 
 The browser server drives the machine's embedded Chromium, which runs in its own disposable VM. Its 23 tools cover navigation and inspection — `browser_navigate`, `browser_new_tab`, `browser_list_tabs`, `browser_activate_tab`, `browser_close_tab`, `browser_back`, `browser_forward`, `browser_reload`, `browser_screenshot` (with a full-page option), `browser_evaluate`, `browser_get_text`, `browser_get_html`, `browser_get_links`, `browser_click`, `browser_fill`, `browser_type`, `browser_press_key`, `browser_wait_for`, `browser_network`, `browser_network_summary`, `browser_clear_network`, `browser_console`, and `browser_pick_element` (an interactive 60-second element picker).
 
-A tool call against a closed browser opens it and waits for the cold boot. Because the browser is a *separate* VM, the server's instructions tell agents to reach a dev server on their machine by the machine's LAN IP (`hostname -I`), never `localhost`. The full story is in [The Embedded Browser](06g-browser.mdx).
+A tool call against a closed browser opens it and waits for the cold boot. Because the browser is a *separate* VM, the server's instructions tell agents to reach a dev server on their machine by the machine's LAN IP (`hostname -I`), never `localhost`. (On This Mac or a Bromure Sidecar `localhost` works, and `browser_navigate` and `browser_new_tab` take a `ports` list for the other local ports a page calls.) The full story is in [The Embedded Browser](06g-browser.mdx).
 
 > **Note:** On a rich client, the agents' browser-MCP stream can be carried over the SSH connection so a remote agent drives the browser pane you see locally. See [Remote Access & Clients](14-remote-access.mdx).
 

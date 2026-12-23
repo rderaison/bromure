@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rderaison/bromure/sidecar/internal/browser"
 	"github.com/rderaison/bromure/sidecar/internal/delegation"
 	"github.com/rderaison/bromure/sidecar/internal/display"
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
@@ -79,6 +80,8 @@ func run(args []string) int {
 		return hooks.Run(state, os.Stdin)
 	case "__mcp-delegation":
 		return delegation.RunShim()
+	case "__mcp-browser":
+		return browser.RunShim()
 	case "__mcp-display":
 		return display.Run()
 	case "__tmux":

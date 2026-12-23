@@ -851,6 +851,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     /// Plain Macs attached here (Bromure Agent Host, MachineLinks.swift).
     var attachedMachines: [UUID: AttachedMachine] = [:]
+    /// Their agents' browser calls, answered by this app's window.
+    var machineBrowserRelays: [UUID: BrowserCallRelay] = [:]
     var machineLinksObserver: NSObjectProtocol?
     var admissionsObserver: NSObjectProtocol?
 

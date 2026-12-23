@@ -43,12 +43,15 @@ enum ClaudeHooks {
                                                   options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: AgentHostPaths.claudeSettings, options: .atomic)
         }
-        // The MCP servers, both this binary: delegation relays to a connected
-        // Bromure AC, display checks what's shown in the chat (DisplayMCP).
+        // The MCP servers, all this binary: delegation and browser relay to a
+        // connected Bromure AC, display checks what's shown in the chat. The
+        // browser isn't allowed above: as in a workspace, the approval mode
+        // decides.
         func server(_ arg: String) -> [String: Any] {
             ["command": AgentHostPaths.stableExecutable, "args": [arg], "alwaysLoad": true]
         }
-        let mcp = ["mcpServers": ["delegation": server("__mcp-delegation"), "display": server("__mcp-display")]]
+        let mcp = ["mcpServers": ["delegation": server("__mcp-delegation"), "display": server("__mcp-display"),
+                                  "browser": server("__mcp-browser")]]
         if let data = try? JSONSerialization.data(withJSONObject: mcp, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: AgentHostPaths.claudeMCPConfig, options: .atomic)
         }

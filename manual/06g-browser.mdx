@@ -51,6 +51,14 @@ Reach the dev server by the *machine's* IP address:
 
 The agent, when it drives the browser itself, is instructed to do exactly this — reach dev servers by the LAN IP, never `localhost` — so its screenshots and checks hit the right server.
 
+### On This Mac or a Bromure Sidecar
+
+Agents that run directly on a computer, on [This Mac](06f1-this-mac.mdx) or one attached with a Bromure Sidecar, use the same browser pane, and it still runs in its own VM in your Bromure window. There, **`localhost` works**: type `localhost:3000` in the address field, or let the agent open `http://localhost:3000`, and the page comes from that computer.
+
+Only the ports you or the agent open are carried to the browser, so a page from the web can't look around the other services on that computer. When a page you opened calls another local port (an API on 8000, for example), the agent lists it when it opens the page. By hand, open `localhost:8000` once in the pane. Opened ports are forgotten when the browser is torn down.
+
+Agents get the browser tools in Claude Code and Codex. A call goes to the Bromure window on a Mac that you used last. With none connected, the agent is told so. Bromure in a web browser, on Windows or Linux, and on iPhone or iPad has no browser pane, so it can't take these calls.
+
 ## Letting the agent drive it
 
 The browser is *agentic*: every agent on the machine is handed a built-in `browser` MCP server automatically, with no configuration. Its tools let the agent open pages, click, type, read the DOM, take screenshots, and inspect the console and network — driving the very pane you see. You and the agent share one browser: a page the agent opens appears in your pane, and a tab you open is visible to the agent's `browser_list_tabs`.
@@ -145,7 +153,7 @@ These apply while the browser pane has keyboard focus:
 
 **The pane shows an install prompt instead of a page.** The browser image is not downloaded yet. Click **Download & Install**, or pre-fetch it from [Browser settings](07-settings/browser.mdx) → **Download Now** (about 500 MB).
 
-**The agent's page won't load / shows connection refused.** The agent is almost certainly using `localhost`. The browser is a separate VM — it must reach the dev server by the machine's IP address (**Copy IP Address (…)** in the toolbar's machine menu, or `hostname -I` in the machine's terminal), as in [Loading a dev server](#loading-a-dev-server-the-agent-started).
+**The agent's page won't load / shows connection refused.** On This Mac or a Bromure Sidecar, `localhost` is right: check that the server is running, and that the page's other local ports were opened too ([above](#on-this-mac-or-a-bromure-sidecar)). In a workspace, the agent is almost certainly using `localhost`. The browser is a separate VM — it must reach the dev server by the machine's IP address (**Copy IP Address (…)** in the toolbar's machine menu, or `hostname -I` in the machine's terminal), as in [Loading a dev server](#loading-a-dev-server-the-agent-started).
 
 **⌘Q or ⌘Tab do nothing.** The browser view has focus and is capturing them for in-page use. Click the terminal or the sidebar to return those shortcuts to macOS.
 

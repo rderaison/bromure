@@ -34,7 +34,7 @@ extension SessionEngine {
         return cmd
     }
 
-    /// Codex's delegation and display MCPs, as per-launch `-c` overrides (the user's
+    /// Codex's delegation, display and browser MCPs, as per-launch `-c` overrides (the user's
     /// ~/.codex/config.toml is never touched). Codex hands MCP servers a
     /// filtered environment: TMUX + TMUX_PANE must be allow-listed, or the
     /// shim can't say which window it runs in and every call is refused.
@@ -44,6 +44,7 @@ extension SessionEngine {
             return String(decoding: d, as: UTF8.self)
         }
         let prefix = "mcp_servers.delegation.", display = "mcp_servers.display."
+        let browser = "mcp_servers.browser."
         return ([
             prefix + "command=" + json(AgentHostPaths.stableExecutable),
             prefix + "args=" + json(["__mcp-delegation"]),
@@ -53,6 +54,8 @@ extension SessionEngine {
             display + "command=" + json(AgentHostPaths.stableExecutable),
             display + "args=" + json(["__mcp-display"]),
             display + "default_tools_approval_mode=" + json("approve"),
+            browser + "command=" + json(AgentHostPaths.stableExecutable),
+            browser + "args=" + json(["__mcp-browser"]),
         ] + AgentApprovals.codexOverrides().map { $0.key + "=" + json($0.value) }).map { "-c " + shellQuote($0) }.joined(separator: " ")
     }
 

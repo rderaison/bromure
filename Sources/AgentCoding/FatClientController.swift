@@ -1346,6 +1346,10 @@ final class RemoteHostController {
             return (w["id"] as? String).flatMap(UUID.init(uuidString:))
         })
         if attached != agentHostWorkspaces { agentHostWorkspaces = attached }
+        browserMachines = Set(workspaces.compactMap { w -> UUID? in
+            guard w["browserTools"] as? Bool == true else { return nil }
+            return (w["id"] as? String).flatMap(UUID.init(uuidString:))
+        }).intersection(attached)
         // Listed apart, and flagged unsandboxed (see NativeMachine).
         if listModel.machineIDs != attached { listModel.machineIDs = attached }
         // Native machines asking to join the server's fleet (the dialog),
@@ -1995,6 +1999,8 @@ final class RemoteHostController {
     /// Workspaces of the server that are attached plain Macs (a Bromure Agent
     /// Host attached to it): no VM, so no browser pane to relay.
     private(set) var agentHostWorkspaces: Set<UUID> = []
+    /// Those whose Sidecar lets a window take its agents' browser calls.
+    private(set) var browserMachines: Set<UUID> = []
 #if os(macOS)
     /// Answers the agent host's agents' delegation MCP with this Mac's
     /// engine (DelegationRelayClient). Set by the app delegate.
@@ -4580,7 +4586,7 @@ final class RemoteHostWindow: NSWindow {
     private var browserControllers: [Profile.ID: WorkspaceBrowserController] = [:]
     private var browserModels: [Profile.ID: BrowserPaneModel] = [:]
     /// Relays the remote agent's browser MCP to the local pane's browser.
-    private var browserRelays: [Profile.ID: BrowserMCPRelayClient] = [:]
+    private var browserRelays: [Profile.ID: any BrowserRelay] = [:]
     private var browserOpen: Set<Profile.ID> = []
     /// Sessions whose browser pane is open, with their machine: a session on
     /// stage has its own open/closed state (see the local window).
@@ -8577,7 +8583,19 @@ final class RemoteHostWindow: NSWindow {
         // (the server refuses the agents' browser tools on its side).
         guard !browserDisabled(id) else { return nil }
         if let c = browserControllers[id] { return c }
-        guard let subnet = controller.vmnetSubnet, let port = controller.socks?.port else { return nil }
+        // A machine with no VM: its localhost, not a subnet.
+        var remote: WorkspaceBrowserController.RemoteProxy?
+        var loopback: MachineLoopbackProxy?
+        if controller.browserMachines.contains(id) {
+            let host = controller.host
+            loopback = MachineLoopbackProxy(tunnel: { port in
+                MachineStream.open({ RemoteTransport.controlDial(host: host, lane: RemoteTransport.forwardLane) },
+                                   "/vms/\(id.uuidString)/tunnel", ["port": port])
+            })
+        } else {
+            guard let subnet = controller.vmnetSubnet, let port = controller.socks?.port else { return nil }
+            remote = .init(subnetCIDR: subnet, socksPort: port)
+        }
         let profile = controller.profile(for: id)
         let c = WorkspaceBrowserController(
             model: browserModel(for: id), workspaceID: id,
@@ -8587,7 +8605,7 @@ final class RemoteHostWindow: NSWindow {
                 allowDownloads: profile?.browserAllowDownloads ?? true,
                 webcam: profile?.browserWebcam ?? false,
                 microphone: profile?.browserMicrophone ?? false),
-            remoteProxy: .init(subnetCIDR: subnet, socksPort: port))
+            remoteProxy: remote, loopback: loopback, fatClient: true)
         browserControllers[id] = c
         return c
     }
@@ -8677,7 +8695,8 @@ final class RemoteHostWindow: NSWindow {
             ensureBrowserRelay(id)
             // First browser opened this session: offer the VPN to the remote
             // host so its VMs are reachable system-wide, not just from the pane.
-            offerBrowserVPNIfNeeded()
+            // (A machine with no VM has nothing on that network.)
+            if !controller.browserMachines.contains(id) { offerBrowserVPNIfNeeded() }
         } else {
             // Closing a browser that is only remembered open (another
             // workspace's browser is on screen) forgets it and stops its
@@ -8761,10 +8780,22 @@ final class RemoteHostWindow: NSWindow {
     /// not only after the user clicks the globe. Idempotent; guarded on a live
     /// VM so we don't spin re-dialing an off workspace.
     private func ensureBrowserRelay(_ id: Profile.ID) {
-        guard browserRelays[id] == nil, !controller.isAgentHost,
-              !controller.agentHostWorkspaces.contains(id), !browserDisabled(id) else { return }
+        guard browserRelays[id] == nil, !browserDisabled(id) else { return }
+        let machine = controller.browserMachines.contains(id)
+        guard machine || (!controller.isAgentHost && !controller.agentHostWorkspaces.contains(id)) else { return }
         let state = controller.runState(for: id)
         guard state == .running || state == .booting else { return }
+        if machine {
+            let host = controller.host
+            let server = BrowserMCPServer(browser: { [weak self] in self?.browserControllers[id] },
+                                          ensureBrowser: { [weak self] in self?.showBrowserForAgent(id) })
+            let relay = BrowserCallRelay(machine: id, mirror: true,
+                                         dial: { RemoteTransport.controlDial(host: host) },
+                                         answer: { await server.handle(line: $0) })
+            browserRelays[id] = relay
+            relay.start()
+            return
+        }
         let relay = BrowserMCPRelayClient(
             host: controller.host, vm: id.uuidString,
             browser: { [weak self] in self?.browserControllers[id] },

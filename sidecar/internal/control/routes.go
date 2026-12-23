@@ -3,11 +3,13 @@ package control
 import (
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rderaison/bromure/sidecar/internal/browser"
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
 	"github.com/rderaison/bromure/sidecar/internal/hostexec"
 	"github.com/rderaison/bromure/sidecar/internal/panes"
@@ -44,6 +46,14 @@ type API struct {
 	feed   stateFeed
 	gridMu sync.Mutex
 	grid   []any
+
+	browserOnce sync.Once
+	browserHub  *browser.Hub
+}
+
+func (a *API) browserCalls() *browser.Hub {
+	a.browserOnce.Do(func() { a.browserHub = browser.NewHub() })
+	return a.browserHub
 }
 
 // MachineName is the user's choice, else the computer's name + "-native".
@@ -96,7 +106,7 @@ func commandStatus(out map[string]any) int {
 // Route dispatches one request.
 func (a *API) Route(req *Request) Response {
 	p, b := req.Path, req.Body
-	if req.Method != "GET" && !strings.HasSuffix(p, "/file") && !strings.HasSuffix(p, "/exec") {
+	if req.Method != "GET" && !quiet(p) {
 		defer a.feed.notify()
 	}
 	e := a.Engine
@@ -356,6 +366,42 @@ func (a *API) Route(req *Request) Response {
 		}
 		return JSON(200, out)
 
+	// A Bromure window waits here for this machine's agents' browser calls.
+	case req.Method == "POST" && strings.HasPrefix(p, "/vms/") && strings.HasSuffix(p, "/browser-calls"):
+		client := str(b["client"])
+		if client == "" || len(client) > 200 {
+			return Errorf(400, "client required")
+		}
+		idle, _ := b["idleMs"].(float64)
+		c := req.Conn()
+		if _, err := io.WriteString(c, streamHead); err != nil {
+			_ = c.Close()
+			return Response{}
+		}
+		a.browserCalls().Park(c, client, time.Duration(min(max(idle, 0), 1e12))*time.Millisecond)
+		return Response{}
+
+	// A port on this machine's localhost, for the browser in a window. The
+	// caller can already run commands here; its side decides which ports a
+	// page may reach.
+	case req.Method == "POST" && strings.HasPrefix(p, "/vms/") && strings.HasSuffix(p, "/tunnel"):
+		port, _ := b["port"].(float64)
+		to, err := browser.DialLoopback(int(port))
+		if err != nil {
+			return Errorf(502, "Nothing is listening on that port")
+		}
+		c := req.Conn()
+		if _, err := io.WriteString(c, streamHead); err != nil {
+			_ = c.Close()
+			_ = to.Close()
+			return Response{}
+		}
+		browser.Splice(c, to)
+		return Response{}
+
+	case req.Method == "POST" && p == "/browser/call":
+		return JSON(200, a.browserCalls().Answer(req.Raw))
+
 	case req.Method == "POST" && p == "/sidecar/hook":
 		var r hooks.Report
 		if json.Unmarshal(req.Raw, &r) != nil {
@@ -378,6 +424,18 @@ func (a *API) Route(req *Request) Response {
 		return JSON(status, out)
 	}
 	return Errorf(404, "Not available on a native machine")
+}
+
+const streamHead = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
+
+// quiet: a POST that leaves /state as it was.
+func quiet(p string) bool {
+	for _, s := range []string{"/file", "/exec", "/browser-calls", "/tunnel", "/browser/call"} {
+		if strings.HasSuffix(p, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func nonNil(b []byte) []byte {
@@ -458,6 +516,8 @@ func (a *API) workspaceEntry(snap sessions.Snapshot) map[string]any {
 		"tool": "claude", "authMode": "subscription", "state": state(snap), "compromised": false,
 		"memoryGB": sysinfo.MemoryGB(), "cpuCount": sysinfo.CPUCount(),
 		"diskAllocatedBytes": 0, "diskCapacityBytes": 0, "hostKind": "agent-host",
+		// Its agents' browser calls can be taken (/vms/<id>/browser-calls).
+		"browserTools": true,
 	}
 }
 

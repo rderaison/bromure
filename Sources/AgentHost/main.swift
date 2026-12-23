@@ -5,6 +5,7 @@ import AppKit
 //   __find <args>      GNU find's -printf subset, for the `find` shim (FindCommand)
 //   __mcp-delegation   the agents' delegation MCP server (see DelegationHub)
 //   __mcp-display      the agents' display MCP server (see DisplayMCP)
+//   __mcp-browser      the agents' browser MCP server (see BrowserCallHub)
 //   __login <tool>     a headless sign-in's link and code, then cancel (a check)
 //   __menu-shot <png>  the menu's header row and the menu-bar mark, drawn offscreen
 //   __agents           the Manage Agents window alone (no services started)
@@ -31,6 +32,8 @@ if args.count >= 2 {
         exit(DelegationShim.run())
     case "__mcp-display":
         exit(DisplayMCP.run())
+    case "__mcp-browser":
+        exit(BrowserMCP.run())
     case "__find":
         exit(FindCommand.run(Array(args.dropFirst(2))))
     case "__hook":

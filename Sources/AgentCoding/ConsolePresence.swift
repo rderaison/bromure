@@ -60,14 +60,38 @@ final class ConsolePresence: @unchecked Sendable {
         return max(0, Int(now.timeIntervalSince(last) * 1000))
     }
 
+    /// The same for this app's own windows.
+    func localIdleMillis() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return Self.idleMillis(since: lastLocal, now: Date())
+    }
+
+    /// Posted while this app's own windows, or its mirrors, are in use: at
+    /// most once in `usedEvery` (BrowserCallRelay).
+    static let localUsed = Notification.Name("io.bromure.console.localUsed")
+    static let mirrorUsed = Notification.Name("io.bromure.console.mirrorUsed")
+    static let usedEvery: TimeInterval = 15
+    private var toldLocal = Date.distantPast
+    private var toldMirror = Date.distantPast
+
+    private func tell(_ name: Notification.Name, _ told: ReferenceWritableKeyPath<ConsolePresence, Date>) {
+        lock.lock()
+        let due = Date().timeIntervalSince(self[keyPath: told]) >= Self.usedEvery
+        if due { self[keyPath: told] = Date() }
+        lock.unlock()
+        if due { NotificationCenter.default.post(name: name, object: nil) }
+    }
+
     func noteLocal() {
         flipAware { lastLocal = Date() }
+        tell(Self.localUsed, \.toldLocal)
     }
 
     /// The user acted in a fat-client mirror window (or a debug verb drove
     /// one). Reported to that mirror's server on its next /state poll.
     func noteMirror() {
         lock.lock(); lastMirror = Date(); lock.unlock()
+        tell(Self.mirrorUsed, \.toldMirror)
     }
 
     /// A fat client reported activity `idleMs` ago (poll-interval stale at

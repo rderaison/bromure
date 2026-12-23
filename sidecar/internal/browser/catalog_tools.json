@@ -1,0 +1,362 @@
+[
+  {
+    "description" : "Open a URL (or search terms) in your web browser, in the active tab. Use this first whenever you need a browser, rather than installing or launching Playwright, Puppeteer or Chrome. To open a server running on THIS computer, use http://localhost:PORT.",
+    "inputSchema" : {
+      "properties" : {
+        "ports" : {
+          "description" : "Other local ports the page calls, e.g. its API's (the URL's own port is opened anyway)",
+          "items" : {
+            "type" : "integer"
+          },
+          "type" : "array"
+        },
+        "url" : {
+          "description" : "URL or search query",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "url"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_navigate"
+  },
+  {
+    "description" : "Open a new tab, optionally at a URL.",
+    "inputSchema" : {
+      "properties" : {
+        "ports" : {
+          "description" : "Other local ports the page calls, e.g. its API's (the URL's own port is opened anyway)",
+          "items" : {
+            "type" : "integer"
+          },
+          "type" : "array"
+        },
+        "url" : {
+          "description" : "URL to open (optional)",
+          "type" : "string"
+        }
+      },
+      "type" : "object"
+    },
+    "name" : "browser_new_tab"
+  },
+  {
+    "description" : "List the open tabs (id, title, url, active).",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_list_tabs"
+  },
+  {
+    "description" : "Switch to a tab by id.",
+    "inputSchema" : {
+      "properties" : {
+        "id" : {
+          "description" : "Tab id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "id"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_activate_tab"
+  },
+  {
+    "description" : "Close a tab by id.",
+    "inputSchema" : {
+      "properties" : {
+        "id" : {
+          "description" : "Tab id",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "id"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_close_tab"
+  },
+  {
+    "description" : "Go back in the active tab's history.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_back"
+  },
+  {
+    "description" : "Go forward in the active tab's history.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_forward"
+  },
+  {
+    "description" : "Reload the active tab.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_reload"
+  },
+  {
+    "description" : "Capture a PNG screenshot of the active page.",
+    "inputSchema" : {
+      "properties" : {
+        "fullPage" : {
+          "description" : "Capture the whole scrollable page (default false)",
+          "type" : "boolean"
+        }
+      },
+      "type" : "object"
+    },
+    "name" : "browser_screenshot"
+  },
+  {
+    "description" : "Evaluate a JavaScript expression in the active page and return its value.",
+    "inputSchema" : {
+      "properties" : {
+        "expression" : {
+          "description" : "JavaScript expression",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "expression"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_evaluate"
+  },
+  {
+    "description" : "Return the active page's visible text (document.body.innerText).",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_get_text"
+  },
+  {
+    "description" : "Return the outerHTML of a CSS selector (default the whole page). Truncated at 100k chars.",
+    "inputSchema" : {
+      "properties" : {
+        "selector" : {
+          "description" : "CSS selector (default 'html')",
+          "type" : "string"
+        }
+      },
+      "type" : "object"
+    },
+    "name" : "browser_get_html"
+  },
+  {
+    "description" : "Return all links (text + href) under a CSS selector (default 'body') as JSON.",
+    "inputSchema" : {
+      "properties" : {
+        "selector" : {
+          "description" : "CSS selector scope (default 'body')",
+          "type" : "string"
+        }
+      },
+      "type" : "object"
+    },
+    "name" : "browser_get_links"
+  },
+  {
+    "description" : "Click the first element matching a CSS selector.",
+    "inputSchema" : {
+      "properties" : {
+        "selector" : {
+          "description" : "CSS selector",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "selector"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_click"
+  },
+  {
+    "description" : "Set an input/textarea/contenteditable's value and fire input+change (fast form fill).",
+    "inputSchema" : {
+      "properties" : {
+        "selector" : {
+          "description" : "CSS selector",
+          "type" : "string"
+        },
+        "value" : {
+          "description" : "Value to set",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "selector"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_fill"
+  },
+  {
+    "description" : "Type real key events into an element (drives keydown handlers). Optionally clear first / press Enter after.",
+    "inputSchema" : {
+      "properties" : {
+        "clear" : {
+          "description" : "Clear the field first (default false)",
+          "type" : "boolean"
+        },
+        "selector" : {
+          "description" : "CSS selector",
+          "type" : "string"
+        },
+        "submit" : {
+          "description" : "Press Enter after typing (default false)",
+          "type" : "boolean"
+        },
+        "text" : {
+          "description" : "Text to type",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "selector"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_type"
+  },
+  {
+    "description" : "Press a single named key in the active page (Enter, Tab, Escape, ArrowDown, PageDown, …).",
+    "inputSchema" : {
+      "properties" : {
+        "key" : {
+          "description" : "Key name",
+          "type" : "string"
+        }
+      },
+      "required" : [
+        "key"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_press_key"
+  },
+  {
+    "description" : "Wait until a CSS selector appears (or time out).",
+    "inputSchema" : {
+      "properties" : {
+        "selector" : {
+          "description" : "CSS selector",
+          "type" : "string"
+        },
+        "timeout" : {
+          "description" : "Timeout in ms (default 10000)",
+          "type" : "integer"
+        }
+      },
+      "required" : [
+        "selector"
+      ],
+      "type" : "object"
+    },
+    "name" : "browser_wait_for"
+  },
+  {
+    "description" : "List recorded network requests (method, status, host, duration, url). Great for debugging failed requests. Filterable; newest last.",
+    "inputSchema" : {
+      "properties" : {
+        "format" : {
+          "description" : "'summary' (default, one line each) or 'full' (JSON with headers/bodies)",
+          "type" : "string"
+        },
+        "hostname" : {
+          "description" : "Only requests to this host",
+          "type" : "string"
+        },
+        "limit" : {
+          "description" : "Max rows (default 100, newest)",
+          "type" : "integer"
+        },
+        "method" : {
+          "description" : "Only this HTTP method (GET/POST/…)",
+          "type" : "string"
+        },
+        "status" : {
+          "description" : "Status class: '2xx','4xx','5xx' (matches on the first digit)",
+          "type" : "string"
+        },
+        "urlPattern" : {
+          "description" : "Substring the URL/host must contain",
+          "type" : "string"
+        }
+      },
+      "type" : "object"
+    },
+    "name" : "browser_network"
+  },
+  {
+    "description" : "Aggregate view of recorded requests: counts by host, method, and status class.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_network_summary"
+  },
+  {
+    "description" : "Clear the recorded network log — call before an action to get a clean baseline.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_clear_network"
+  },
+  {
+    "description" : "Read the page's captured console output + uncaught errors/rejections. Essential for debugging why a page misbehaves.",
+    "inputSchema" : {
+      "properties" : {
+        "clear" : {
+          "description" : "Clear the buffer after reading (default false)",
+          "type" : "boolean"
+        },
+        "level" : {
+          "description" : "Filter: 'error','warn','log','info','debug' or 'all' (default)",
+          "type" : "string"
+        }
+      },
+      "type" : "object"
+    },
+    "name" : "browser_console"
+  },
+  {
+    "description" : "Arm an interactive element picker and return the CSS selector of the element the user clicks. CALLING THIS TOOL activates the picker itself — the page immediately highlights elements on hover and shows a 'click an element' banner, then blocks up to 60s for the click. Do NOT tell the user to open, enable, or press any picker button, and do NOT ask them to copy or paste a selector back — this one call does all of that. When the user points at something on the page you can't unambiguously target with a selector, just call this and, in the same turn, ask them to click it.",
+    "inputSchema" : {
+      "properties" : {
+
+      },
+      "type" : "object"
+    },
+    "name" : "browser_pick_element"
+  }
+]

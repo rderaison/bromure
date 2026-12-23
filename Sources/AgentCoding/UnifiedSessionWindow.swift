@@ -393,7 +393,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
               let s = acDelegate?.sessionRecord(sid) else { return nil }
         // Demo fixture (doc/video captures): its live sessions have no VM.
         if DemoMode.isLive(s.id) { return s }
-        guard pane(s.profileID) != nil,
+        // An attached machine has no pane of its own: its link says it's up.
+        guard pane(s.profileID) != nil || acDelegate?.attachedMachines[s.profileID]?.connected == true,
               SessionHome.liveTabPosition(for: s, in: listModel) != nil else { return nil }
         return s
     }
@@ -1162,7 +1163,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 allowUploads: profile?.browserAllowUploads ?? true,
                 allowDownloads: profile?.browserAllowDownloads ?? true,
                 webcam: profile?.browserWebcam ?? false,
-                microphone: profile?.browserMicrophone ?? false))
+                microphone: profile?.browserMicrophone ?? false),
+            loopback: acDelegate?.isAttachedMachine(id) != true ? nil : MachineLoopbackProxy(tunnel: { port in
+                MachineStream.open({ MachineLinkHub.shared.open(id, verb: "control", timeout: 10) },
+                                   "/vms/\(id.uuidString)/tunnel", ["port": port])
+            }))
         browserControllers[id] = c
         return c
     }

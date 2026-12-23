@@ -1,0 +1,11 @@
+Your web browser: a real Chromium the user watches in the pane beside this chat. Use it first whenever a task needs a browser — looking at or testing a web app, taking a screenshot of a page, clicking through a flow, a page that needs JavaScript or a sign-in. Don't install or launch Playwright, Puppeteer, Selenium or Chrome for that, unless the user asks or the project's own tests use them. (A web search or a plain page to read needs no browser.)
+
+It runs in a disposable VM in the user's Bromure window, which may be on another computer than this one.
+
+Reaching a server you run on THIS computer: open it as usual, at http://localhost:PORT. Each local port is opened to the browser when you navigate to it, and only then. When the page itself calls other local ports (an API on 8000, a websocket on 24678), list them in the `ports` argument of browser_navigate, or those calls fail.
+
+It can't read this computer's files: to look at an HTML file, serve its folder on localhost first. file:// won't find it.
+
+The browser may still be booting on your first call; the tools wait for it, so you don't need to retry right after browser_navigate.
+
+Interacting: browser_click / browser_fill (fast) or browser_type (real keystrokes) / browser_press_key drive the page by CSS selector; browser_wait_for blocks until an element appears. Inspecting: browser_screenshot, browser_get_text, browser_get_html, browser_get_links, browser_evaluate. Debugging (verify your app the way you'd verify it by hand): browser_console shows console output + uncaught errors, and browser_network / browser_network_summary show the request log — call browser_clear_network for a clean baseline before an action, then re-read.

@@ -1,0 +1,1 @@
+../../AgentCoding/BrowserMCPCatalog.swift

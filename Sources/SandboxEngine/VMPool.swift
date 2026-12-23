@@ -869,7 +869,14 @@ public final class VMPool {
         // baked config-agent still emits --proxy-server. Chromium honors
         // --no-proxy-server over --proxy-server regardless of order, and
         // config-agent appends extraChromeFlags AFTER its proxy flag.
-        if config.directConnection {
+        if let loopback = config.loopbackProxy {
+            // Everything direct ("*") but loopback, whose built-in bypass
+            // "<-loopback>" takes back. The last of a repeated switch wins,
+            // over an older image's own --proxy-server too.
+            extraChromeFlags = (extraChromeFlags
+                + " --proxy-server=socks5://\(loopback) --proxy-bypass-list=*;<-loopback>")
+                .trimmingCharacters(in: .whitespaces)
+        } else if config.directConnection {
             extraChromeFlags = (extraChromeFlags + " --no-proxy-server")
                 .trimmingCharacters(in: .whitespaces)
         }

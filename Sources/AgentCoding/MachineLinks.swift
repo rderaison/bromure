@@ -769,6 +769,8 @@ final class AttachedMachine {
     /// The machine's workspace entry from its last /state (the profile a
     /// local window builds for it).
     private(set) var workspace: [String: Any] = [:]
+    /// Its Sidecar lets a Bromure window take its agents' browser calls.
+    var browserTools: Bool { connected && workspace["browserTools"] as? Bool == true }
     /// Something shown changed (connection, roster, sessions): the app
     /// refreshes its sidebar.
     var onChange: (() -> Void)?

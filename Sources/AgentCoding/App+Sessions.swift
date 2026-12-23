@@ -442,6 +442,7 @@ extension ACAppDelegate {
                     m.onChange = { [weak self] in self?.refreshSidebar() }
                     m.onPolled = { [weak self, weak m] in
                         guard let self, let m else { return }
+                        self.serveMachineBrowser(m)
                         self.scheduledAutomationEngine.machinePolled(m.id) { [weak m] sid in
                             guard let m, let s = m.sessionStore.session(sid) else { return nil }
                             return (s.windowIndex.flatMap { m.hostTabStatus(window: $0) }, s.agentAlive, s.hasEnded,
@@ -467,10 +468,31 @@ extension ACAppDelegate {
                     self.attachedMachines[id] = m
                 } else if let m = self.attachedMachines.removeValue(forKey: id) {
                     m.stop()
+                    self.machineBrowserRelays.removeValue(forKey: id)?.stop()
+                    self.unifiedWindow?.teardownBrowser(for: id)
                 }
                 self.refreshSidebar()
             }
         }
+    }
+
+    /// Answer a machine's agents' browser calls with the main window's
+    /// browser, from the first time its Sidecar says it can pass them on.
+    private func serveMachineBrowser(_ m: AttachedMachine) {
+        guard m.browserTools, machineBrowserRelays[m.id] == nil else { return }
+        let id = m.id
+        let server = BrowserMCPServer(
+            browser: { [weak self] in self?.unifiedWindow?.existingBrowserController(for: id) },
+            ensureBrowser: { [weak self] in self?.unifiedWindow?.ensureBrowserForMCP(id) })
+        let relay = BrowserCallRelay(
+            machine: id, mirror: false,
+            dial: { MachineLinkHub.shared.open(id, verb: "control", timeout: 30) },
+            answer: { [weak self] line in
+                guard self?.unifiedWindow != nil else { return BrowserCallRelay.refusal(line, BrowserCallRelay.windowClosed) }
+                return await server.handle(line: line)
+            })
+        machineBrowserRelays[id] = relay
+        relay.start()
     }
 
     /// The fleet answers from this Mac's own window.

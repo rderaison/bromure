@@ -53,6 +53,7 @@ final class ControlServer: @unchecked Sendable {
         t.name = "agent-host.control"
         t.start()
         AgentHostLog.log("control: listening on \(path)")
+        BrowserCallHub.shared.log = { AgentHostLog.log($0) }
     }
 
     private func acceptLoop() {
@@ -116,7 +117,8 @@ final class ControlServer: @unchecked Sendable {
                           delta: fields["x-bromure-state-delta"] == "1", sync: fields["x-bromure-sync"],
                           gzip: fields["x-bromure-gzip"] == "1")
         route(fd, req)
-        if req.method != "GET", !req.path.hasSuffix("/exec"), !req.path.hasSuffix("/file") {
+        if req.method != "GET", !["/exec", "/file", "/browser-calls", "/tunnel", "/browser/call"]
+            .contains(where: req.path.hasSuffix) {
             stateFeed.signal.note()
         }
     }
@@ -311,6 +313,22 @@ final class ControlServer: @unchecked Sendable {
             let r = HostExec.fileOp((req.body["op"] as? [String: Any]) ?? [:])
             reply(r["error"] == nil ? 200 : 409, r)
 
+        // A Bromure window waits here for this machine's agents' browser calls.
+        case ("POST", let p) where p.hasPrefix("/vms/") && p.hasSuffix("/browser-calls"):
+            guard let client = req.body["client"] as? String, !client.isEmpty, client.utf8.count <= 200 else {
+                reply(400, ["error": "client required"]); return
+            }
+            Self.writeAll(fd, Data(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n".utf8))
+            BrowserCallHub.shared.park(fd: fd, client: client,
+                                       idle: (req.body["idleMs"] as? Double ?? 0) / 1000)
+
+        case ("POST", let p) where p.hasPrefix("/vms/") && p.hasSuffix("/tunnel"):
+            LoopbackTunnel.serve(fd, port: req.body["port"] as? Int ?? 0)
+
+        case ("POST", "/browser/call"):
+            reply(200, BrowserCallHub.shared.answer(req.body))
+
         default:
             if let r = AgentsControl.route(req.method, path, req.body) {
                 reply(r.status, r.body)
@@ -402,6 +420,8 @@ final class ControlServer: @unchecked Sendable {
             "diskAllocatedBytes": 0,
             "diskCapacityBytes": 0,
             "hostKind": "agent-host",
+            // Its agents' browser calls can be taken (/vms/<id>/browser-calls).
+            "browserTools": true,
         ]
     }
 

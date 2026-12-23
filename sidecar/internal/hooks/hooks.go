@@ -63,7 +63,8 @@ func WriteSettings() error {
 		return map[string]any{"command": hostexec.StableExecutable(), "args": []string{arg}, "alwaysLoad": true}
 	}
 	mcp := map[string]any{"mcpServers": map[string]any{
-		"delegation": server("__mcp-delegation"), "display": server("__mcp-display")}}
+		"delegation": server("__mcp-delegation"), "display": server("__mcp-display"),
+		"browser": server("__mcp-browser")}}
 	return writeJSON(paths.ClaudeMCPConfig(), mcp)
 }
 

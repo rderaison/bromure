@@ -109,7 +109,7 @@ func wrapUnix(argv []string) []string {
 
 func shQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// CodexMCPFlags is Codex's delegation and display MCPs as per-launch `-c` overrides
+// CodexMCPFlags is Codex's delegation, display and browser MCPs as per-launch `-c` overrides
 // (~/.codex/config.toml is never touched). Codex hands MCP servers a
 // filtered environment: the window variables must be allow-listed.
 func CodexMCPFlags() []string {
@@ -120,7 +120,7 @@ func CodexMCPFlags() []string {
 		_ = enc.Encode(v)
 		return strings.TrimSpace(b.String())
 	}
-	prefix, display := "mcp_servers.delegation.", "mcp_servers.display."
+	prefix, display, browser := "mcp_servers.delegation.", "mcp_servers.display.", "mcp_servers.browser."
 	kv := []string{
 		prefix + "command=" + js(hostexec.StableExecutable()),
 		prefix + "args=" + js([]string{"__mcp-delegation"}),
@@ -130,6 +130,8 @@ func CodexMCPFlags() []string {
 		display + "command=" + js(hostexec.StableExecutable()),
 		display + "args=" + js([]string{"__mcp-display"}),
 		display + "default_tools_approval_mode=" + js("approve"),
+		browser + "command=" + js(hostexec.StableExecutable()),
+		browser + "args=" + js([]string{"__mcp-browser"}),
 	}
 	for _, o := range CodexOverrides() {
 		kv = append(kv, o[0]+"="+js(o[1]))

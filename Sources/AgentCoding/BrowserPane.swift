@@ -68,6 +68,10 @@ final class BrowserPaneModel {
     /// spaces-or-no-dot string as a search.
     static func normalize(_ raw: String) -> String {
         let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A local server, as people type it: plain http, and "localhost:3000"
+        // is no scheme.
+        if raw.range(of: #"^(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)"#,
+                     options: [.regularExpression, .caseInsensitive]) != nil { return "http://" + raw }
         // Already has a scheme (http/https/chrome/about/file/view-source/…) →
         // pass through untouched. `scheme:` (with or without //) counts, so
         // chrome://version and about:blank aren't turned into searches.
@@ -79,8 +83,7 @@ final class BrowserPaneModel {
                 return raw
             }
         }
-        let looksLikeURL = (raw.contains(".") && !raw.contains(" "))
-            || raw.hasPrefix("localhost")
+        let looksLikeURL = raw.contains(".") && !raw.contains(" ")
         if looksLikeURL { return "https://" + raw }
         let q = raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? raw
         return "https://www.google.com/search?q=\(q)"

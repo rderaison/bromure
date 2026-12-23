@@ -49,7 +49,9 @@ final class WorkspaceBrowserController {
         didSet {
             // Fat-client mode: the SOCKS forwarder admits this VM by its
             // lease (see FatClient.BrowserPeers) while it's ours.
-            guard remoteProxy != nil, oldValue?.macAddress != warm?.macAddress else { return }
+            guard oldValue?.macAddress != warm?.macAddress else { return }
+            loopback?.setPeer(mac: warm?.macAddress)
+            guard remoteProxy != nil else { return }
             if let old = oldValue?.macAddress { FatClient.BrowserPeers.remove(old) }
             if let new = warm?.macAddress { FatClient.BrowserPeers.add(new) }
         }
@@ -137,13 +139,25 @@ final class WorkspaceBrowserController {
 
     init(model: BrowserPaneModel, workspaceID: UUID, persistent: Bool,
          permissions: Permissions = .init(),
-         remoteProxy: RemoteProxy? = nil) {
+         remoteProxy: RemoteProxy? = nil,
+         loopback: MachineLoopbackProxy? = nil, fatClient: Bool = false) {
         self.model = model
         self.workspaceID = workspaceID
         self.persistent = persistent
         self.permissions = permissions
         self.remoteProxy = remoteProxy
+        self.loopback = loopback
+        self.pinsSwitch = remoteProxy != nil || fatClient
     }
+
+    /// The browser of a machine with no VM: `localhost` is that machine's
+    /// (nil for a workspace's, whose server the browser reaches by address).
+    private let loopback: MachineLoopbackProxy?
+    /// A fat client's browser VMs are on the pinned switch.
+    private let pinsSwitch: Bool
+
+    /// Let pages reach these ports of the machine's localhost.
+    func openLocalPorts(_ ports: [Int]) { loopback?.open(ports) }
 
     /// Per-workspace persistent browser profile dir (shared into the guest as
     /// Chromium's user-data-dir when `persistent`):
@@ -248,9 +262,10 @@ final class WorkspaceBrowserController {
 
         // Fat client: bring the switch up with the pin first, so the PAC
         // below names the gateway the VM will really have.
-        if remoteProxy != nil {
+        // A machine's browser: its proxy is named by the gateway too.
+        if remoteProxy != nil || loopback != nil {
             VMNetSwitch.shared.configure(ascendingSubnet: false, bridgePeers: true,
-                                         pinnedOctet: FatClient.browserSwitchOctet)
+                                         pinnedOctet: pinsSwitch ? FatClient.browserSwitchOctet : nil)
             if !VMNetSwitch.shared.startIfNeeded() {
                 FatClientLog.log("browser: the VM switch didn't start — the PAC falls back to \(FatClient.browserSwitchGateway)")
             }
@@ -264,7 +279,7 @@ final class WorkspaceBrowserController {
         // the PAC's SOCKS host) is deterministic before boot.
         let pool = VMPool(config: config, storageDir: storageDir,
                           isolatePeers: false, requireImageVersion: false,
-                          pinnedOctet: remoteProxy != nil ? FatClient.browserSwitchOctet : nil,
+                          pinnedOctet: pinsSwitch ? FatClient.browserSwitchOctet : nil,
                           experimentalGPU: false)
         self.pool = pool
 
@@ -368,7 +383,7 @@ final class WorkspaceBrowserController {
                                                proxyPort: rp.socksPort)])
                 .flatMap { Data($0.utf8).base64EncodedString() }
         }
-        return VMConfig(
+        var config = VMConfig(
             homePage: homePage,
             // No GPU acceleration (no host-GPU Metal renderer, Chromium runs
             // --disable-gpu): WebGL below falls back to SwiftShader on the CPU.
@@ -410,6 +425,8 @@ final class WorkspaceBrowserController {
             // fight our own CDP connection over port 9222.
             traceLevel: .headers
         )
+        config.loopbackProxy = loopback.map { "\(proxyHost):\($0.port)" }
+        return config
     }
 
     /// A fresh 256-bit hex token for the CDP LAN forwarder handshake.
@@ -501,6 +518,7 @@ final class WorkspaceBrowserController {
             wireTabBridge(TabBridge(socketDevice: socketDevice))
             // CDP driver shares the same vsock device (different port, 5200).
             cdp = BrowserCDP(socketDevice: socketDevice)
+            cdp?.activeTab = { [weak self] in self?.model.tabBar.activeTab?.id }
             // Network trace: the guest trace-agent (native-messaging → vsock
             // 5900) streams the request log into an in-memory SQLite store the
             // browser_network MCP tool queries. Ephemeral, like the VM.
@@ -559,8 +577,9 @@ final class WorkspaceBrowserController {
         }
         // Host chrome (NativeTabBarModel) → guest, via the bridge. onNavigate
         // gets the raw address-bar text; normalize it to a URL/search.
-        bar.onNavigate = { [weak bar] raw in
+        bar.onNavigate = { [weak self, weak bar] raw in
             let url = BrowserPaneModel.normalize(raw)
+            self?.loopback?.open(url: url)
             if let id = bar?.activeTab?.id {
                 bar?.beginNavigating(id)
                 bridge.navigate(id: id, url: url)
@@ -697,6 +716,7 @@ final class WorkspaceBrowserController {
 
     func navigate(_ raw: String) {
         let url = BrowserPaneModel.normalize(raw)
+        loopback?.open(url: url)
         // Reuse the current tab. On a fresh cold boot Chromium has already
         // opened the home-page tab but tab-agent may not have reported it yet;
         // wait briefly so we navigate THAT tab instead of opening a duplicate.
@@ -735,7 +755,11 @@ final class WorkspaceBrowserController {
         }
     }
 
-    func newTab(_ raw: String) { tabBridge?.newTab(url: raw.isEmpty ? "" : BrowserPaneModel.normalize(raw)) }
+    func newTab(_ raw: String) {
+        let url = raw.isEmpty ? "" : BrowserPaneModel.normalize(raw)
+        loopback?.open(url: url)
+        tabBridge?.newTab(url: url)
+    }
     func activateTab(_ id: String) { model.tabBar.markActiveLocally(id); tabBridge?.activate(id: id) }
     /// Close a tab. Closing the LAST tab would quit Chromium and power off the
     /// browser VM, so open a fresh tab first to keep the browser alive.

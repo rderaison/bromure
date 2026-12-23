@@ -309,6 +309,11 @@ public struct VMConfig {
     /// forwarder while everything else stays DIRECT.
     public var proxyPacBase64: String?
 
+    /// `host:port` of a SOCKS5 proxy for loopback addresses alone; the rest
+    /// connects as `directConnection` says. Chromium never asks a PAC about
+    /// localhost, so this can't be one.
+    public var loopbackProxy: String?
+
     /// Block all file downloads inside the guest browser.
     /// When true, Chrome policy blocks downloads and an inotify guard deletes any
     /// files created outside dot-directories in /home/chrome.

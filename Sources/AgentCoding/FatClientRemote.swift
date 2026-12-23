@@ -439,6 +439,16 @@ enum RemoteTransport {
         return SSHDialer.shared.dial(host: host, verb: FatClient.delegationMCPVerb)
     }
 
+    /// A connection to the remote's control API, for a stream that outlives
+    /// one request (MachineStream).
+    static func controlDial(host rawHost: RemoteHost, lane: String = "") -> Int32? {
+        _ = bootstrap
+        ensureClientKey()
+        let host = resolved(rawHost)
+        guard host.sshDestination != nil else { return nil }
+        return SSHDialer.shared.dial(host: host, verb: FatClient.controlVerb, lane: lane)
+    }
+
     static func browserMCPDial(host rawHost: RemoteHost, vm: String) -> Int32? {
         _ = bootstrap
         ensureClientKey()
