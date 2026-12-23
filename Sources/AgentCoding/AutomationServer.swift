@@ -63,11 +63,13 @@ final class ACAutomationServer {
     /// change nothing /state reports — and the chat view polls them about
     /// once a second, which would otherwise defeat the snapshot cache. An
     /// agent update is followed the same way; what it changes says so itself.
+    /// A machine's browser streams (MachineBrowser) change nothing here.
     static func isMutating(_ method: String, path: String) -> Bool {
         guard method != "GET", method != "HEAD" else { return false }
         let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
         return !(bare.hasSuffix("/exec") || bare.hasSuffix("/file") || bare.hasSuffix("/type")
-                 || bare.hasSuffix("/transcript-sync") || bare == "/agent-update")
+                 || bare.hasSuffix("/transcript-sync") || bare == "/agent-update"
+                 || bare.hasSuffix("/browser-calls") || bare.hasSuffix("/tunnel"))
     }
 
     /// `/vms/{id}/type` → the id (percent-decoded), else nil.

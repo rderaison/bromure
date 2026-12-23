@@ -226,4 +226,12 @@ struct MachineBrowserTests {
         #expect(whole("HTTP/1.1 200 OK\r\ncontent-length: 4\r\nX: y\r\n\r\n[{}]"))
         #expect(!whole("HTTP/1.1 200 OK\r\n\r\n[{}]"))   // no length: to the end
     }
+
+    @Test("A server passing these streams on doesn't take them for changes")
+    func notAChange() {
+        for verb in ["browser-calls", "tunnel"] {
+            #expect(!ACAutomationServer.isMutating("POST", path: "/vms/\(UUID())/\(verb)"))
+        }
+        #expect(ACAutomationServer.isMutating("POST", path: "/vms/x/restart"))
+    }
 }
