@@ -25,7 +25,7 @@ const MAP: Record<string, L> = {
   'exclamationmark.shield.fill': 'ShieldExclamationPoint', 'checkmark.shield.fill': 'ShieldCheck', 'lock.shield': 'ShieldCheck', 'lock.shield.fill': 'ShieldCheck',
   'key': 'Key', 'key.fill': 'Key', 'key.horizontal.fill': 'KeyRound', 'flame': 'Flame', 'flame.fill': 'Flame', 'lock': 'Lock', 'lock.fill': 'Lock', 'lock.open': 'LockOpen',
   'person': 'User', 'person.fill': 'User', 'person.crop.circle': 'CircleUser', 'person.2': 'Users', 'person.2.wave.2': 'Users', 'person.text.rectangle': 'IdCard',
-  'person.crop.rectangle': 'IdCard', 'cpu': 'Cpu', 'memorychip': 'MemoryStick', 'shippingbox': 'Package', 'shippingbox.fill': 'Package', 'cube': 'Box', 'cube.fill': 'Box',
+  'person.crop.rectangle': 'IdCard', 'cpu': 'Cpu', 'arrow.right.to.line': 'ArrowRightToLine', 'text.append': 'ListEnd', 'memorychip': 'MemoryStick', 'shippingbox': 'Package', 'shippingbox.fill': 'Package', 'cube': 'Box', 'cube.fill': 'Box',
   'arrow.triangle.branch': 'GitBranch', 'arrow.triangle.merge': 'GitMerge', 'arrow.triangle.pull': 'GitPullRequest', 'point.3.connected.trianglepath.dotted': 'Network',
   'play.fill': 'Play', 'play': 'Play', 'play.circle': 'CirclePlay', 'pause.fill': 'Pause', 'pause': 'Pause', 'pause.circle': 'CirclePause', 'stop.fill': 'Square', 'stop.circle': 'CircleStop',
   'arrow.up': 'ArrowUp', 'arrow.down': 'ArrowDown', 'arrow.right': 'ArrowRight', 'arrow.left': 'ArrowLeft', 'arrow.up.right': 'ArrowUpRight',

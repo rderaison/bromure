@@ -38,6 +38,9 @@ import { DialogHost, showSheet, confirmAlert, RoomNameSheet } from './Dialogs';
 import { NicknameSheet } from './NicknameSheet';
 import { SidebarInboxRow, useHasInbox } from '../inbox';
 import { sessionActions, workspaceActions, openSurface, sessionCommand, type SessionActions } from './actions';
+import { useWindows } from '../../app/windows';
+import { teleports } from '../teleport/teleport';
+import { openTeleport } from '../teleport/TeleportWindow';
 import './sidebar.css';
 
 export { StagePlaceholder } from './StagePlaceholder';
@@ -236,6 +239,8 @@ function AutomationsSection(p: FullProps) {
 function SessionSections(p: FullProps & { filter: string }) {
   const { m, sessions, rooms, selection, actions, filter } = p;
   const menu = useMenu();
+  const { host, select } = useHostCtx();
+  const wm = useWindows();
   // With an inbox the list starts folded (sidebar.chatsExpanded); without, it keeps its own fold.
   const [listExpanded, setListExpanded] = usePersisted('sessions.listExpanded', true);
   const [chatsExpanded, setChatsExpanded] = usePersisted('sidebar.chatsExpanded', false);
@@ -303,6 +308,7 @@ function SessionSections(p: FullProps & { filter: string }) {
       items.push({ separator: true });
       items.push({ label: 'Nickname…', action: () => showSheet(420, close =>
         <NicknameSheet session={s} sessions={sessions} close={close} onSet={(n, r) => actions.setNickname(s.id, n, r)} />) });
+      if (teleports(host.state, s)) items.push({ label: 'Teleport…', action: () => openTeleport(wm, host, select, s) });
       if (M.hasFolder(s)) items.push({ label: 'New Branch…', action: () => openSurface('new-branch', { sessionID: s.id }) });
       if (M.isBranch(s)) items.push(...branchItems(s, actions));
       if (!M.isArchived(s)) {

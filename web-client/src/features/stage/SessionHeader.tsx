@@ -19,6 +19,9 @@ import { bucketTint, headerStatusText, prettyGuestPath, shortFolder, toolDisplay
 import { NewBranchSheet } from './Sheets';
 import { NicknameSheet } from '../sidebar/NicknameSheet';
 import { composing } from '../../ui/keys';
+import { useWindows } from '../../app/windows';
+import { teleports } from '../teleport/teleport';
+import { openTeleport } from '../teleport/TeleportWindow';
 
 /** line.3.horizontal.decrease.circle(.fill) — no Lucide twin. */
 function SquelchGlyph({ filled }: { filled: boolean }) {
@@ -192,6 +195,7 @@ function MergeBanner({ s, sessions, a }: { s: AgentSession; sessions: AgentSessi
 
 export function SessionHeader({ s, m, sessions, workspaces }: { s: AgentSession; m: ListModel; sessions: AgentSession[]; workspaces: Workspace[] }) {
   const ctx = useHostCtx();
+  const wm = useWindows();
   const { host, select } = ctx;
   const menu = useMenu();
   const tip = useTooltip();
@@ -232,6 +236,7 @@ export function SessionHeader({ s, m, sessions, workspaces }: { s: AgentSession;
       if (isArchived(s)) items.push({ label: 'Unarchive', action: () => a.unarchive(s.id) });
       else items.push({ label: s.windowIndex != null && !hasEnded(s) ? 'End & Archive' : 'Archive', action: () => a.archive(s.id) });
       if (s.windowIndex != null) items.push({ label: 'End session', action: () => a.close(s.id) });
+      if (teleports(ctx.host.state, s)) items.push({ label: 'Teleport…', action: () => openTeleport(wm, ctx.host, ctx.select, s) });
       if (document.querySelector('.chat')) items.push({ label: 'Import Claude dashboard…', action: () => window.dispatchEvent(new CustomEvent('bromure:import-dashboard', { detail: s.id })) });
       if (hasFolder(s)) {
         items.push({ separator: true });

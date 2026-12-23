@@ -12,6 +12,8 @@ const shot = new URLSearchParams(location.search).get('shot');
 const root = createRoot(document.getElementById('root')!);
 if (shot?.startsWith('inbox')) {
   import('./features/inbox/shots').then(m => root.render(<m.InboxShot which={shot} />));
+} else if (shot?.startsWith('teleport')) {
+  import('./features/teleport/shots').then(({ TeleportShot }) => root.render(<TeleportShot which={shot} />));
 } else if (shot?.startsWith('subagents')) {
   import('./features/stage/chat/SubagentShots').then(({ SubagentsShot }) => root.render(<SubagentsShot which={shot} />));
 } else if (shot === 'chat-indicators' || shot === 'switchboard') {
