@@ -166,7 +166,7 @@ step "PII model"
 BROMURE_PII_CACHE=$WORK/pii "$ROOT/scripts/fetch-pii-model.sh" "$L/bin/pii-rampart" >/dev/null
 step "resources"
 install -d -m 755 "$L/resources"
-tar -C "$ROOT/Sources/AgentCoding/Resources" -cf - . | tar -C "$L/resources" --no-same-owner -xf -
+tar -C "$ROOT/Sources/AgentCoding/Resources" --exclude=__pycache__ -cf - . | tar -C "$L/resources" --no-same-owner -xf -
 [ -e "$L/resources/catalog.json" ] || die "the resources didn't copy"
 # shell-agent.py: the meta share carries it, as macOS's (Daemon.stageShellAgent).
 install -m 755 "$ROOT/Sources/SandboxEngine/Resources/vm-setup/scripts/shell-agent.py" "$L/resources/vm-setup/shell-agent.py"
