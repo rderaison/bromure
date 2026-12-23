@@ -70,6 +70,8 @@ final class TeleportModel: ObservableObject {
             if p.destinations.count == 1, let only = ready.first { picked = only.id }
         }
         if p != plan { plan = p }
+        // Closed while it copied, or begun on another device: show it.
+        if status == nil, let going = p.going { status = going }
         if let picked, p.destinations.first(where: { $0.id == picked })?.ready != true { self.picked = nil }
     }
 

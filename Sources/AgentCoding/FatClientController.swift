@@ -2419,7 +2419,7 @@ final class RemoteHostController {
     /// Whether `s` can be teleported from here: a workspace's session, not a
     /// plain machine's.
     func teleports(_ s: AgentSession) -> Bool {
-        hostTeleports && !s.isArchived && !s.isSwitchboard && !hostOffer.machines.contains(s.profileID)
+        hostTeleports && !s.isArchived && !s.isSwitchboard && hostOffer.machines[s.profileID] == nil
     }
 
     /// POST /agent-sessions/{id}/worktree — a new session in a git worktree

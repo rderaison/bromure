@@ -441,5 +441,7 @@ struct TeleportEngineTests {
         let c = await x.engine.command(x.session.id, body.merging(["run": UUID().uuidString]) { $1 }, remotely: true)
         #expect(a["run"] as? String == b["run"] as? String && a["run"] as? String == c["run"] as? String)
         #expect(x.engine.runs.count == 1)
+        // The window opened again shows it.
+        #expect(try await plan(x).going?.run.uuidString == a["run"] as? String)
     }
 }

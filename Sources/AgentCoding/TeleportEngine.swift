@@ -117,7 +117,8 @@ final class TeleportEngine {
                          })
         }
         return TeleportPlan(from: from.name, options: options.map { .init(id: $0.id, title: from.teleportTitle($0)) },
-                            required: needed.map(\.id), checked: checked, destinations: list)
+                            required: needed.map(\.id), checked: checked, destinations: list,
+                            going: runs.first { sources[$0.run] == s.id && !$0.over })
     }
 
     /// The saved credentials the repository's own remotes call for; nil when

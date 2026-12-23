@@ -56,6 +56,8 @@ struct TeleportPlan: Codable, Equatable {
     /// workspace is asleep, and they're read once it's up.
     var checked: Bool
     var destinations: [Destination]
+    /// Its transfer under way, asked for earlier or elsewhere.
+    var going: TeleportStatus?
 
     /// The ready ones, the best first.
     static func ranked(_ list: [Destination]) -> [Destination] {
