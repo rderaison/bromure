@@ -369,6 +369,8 @@ struct SessionStageActions {
     /// What the session's folder is, git-wise. nil: the machine can't be
     /// asked right now.
     var gitState: (UUID) async -> GitFolderState? = { _ in nil }
+    /// The agents a new branch's session can run (its host's).
+    var hostOffer: () -> HostOffer = { .everything }
 
     // Branch sessions (worktrees)
     /// Merge the session's branch: (session, into — nil = where it came
@@ -945,7 +947,7 @@ struct SessionHeaderView: View {
                 NicknameSheet(session: s, check: { actions.checkNickname(s.id, $0) }) { actions.setNickname(s.id, $0, $1) }
             }
             .sheet(isPresented: $worktreeSheet) {
-                NewWorktreeSheet(parent: s, gitState: actions.gitState) { req in
+                NewWorktreeSheet(parent: s, hostOffer: actions.hostOffer(), gitState: actions.gitState) { req in
                     actions.newWorktree(s.id, req)
                 }
             }
@@ -1820,6 +1822,8 @@ struct NewSessionView: View {
     /// from the global Models settings (or the workspace's override) plus the
     /// machine's own tools. nil (a mirror, which can't see the host's model
     /// settings) falls back to the machine's saved tool list.
+    /// The agents the host of these machines can run.
+    let hostOffer: HostOffer
     let readyTools: ((Profile) -> Set<Profile.Tool>)?
     /// The sessions the "@" palette offers for a message started in a
     /// workspace ("ask @seclio to…"), and naming one on the spot when it has
@@ -1980,10 +1984,14 @@ struct NewSessionView: View {
          assignNickname: ((UUID, String) -> Void)? = nil,
          recentStarts: [RecentStart] = [],
          instructionStore: InstructionPresetStore? = nil,
-         nativeTargets: Set<UUID> = []) {
+         nativeTargets: Set<UUID> = [],
+         hostOffer: HostOffer = .everything) {
         self.recentStarts = recentStarts
         self.instructionStore = instructionStore
         self.nativeTargets = nativeTargets
+        var offer = hostOffer
+        offer.machines.formUnion(nativeTargets)
+        self.hostOffer = offer
         self.profiles = profiles
         self.runningIDs = runningIDs
         self.recentFolders = recentFolders
@@ -2007,9 +2015,11 @@ struct NewSessionView: View {
         _profileID = State(initialValue: pid)
         // Any agent can be picked on any machine (see `configuredTools`), so
         // the last choice stands whatever the machine has set up.
-        _tool = State(initialValue: rememberedTool ?? profile?.tool
-                      ?? UserDefaults.standard.string(forKey: Self.lastToolKey).flatMap(Profile.Tool.init(rawValue:))
-                      ?? .claude)
+        let first = rememberedTool ?? profile?.tool
+            ?? UserDefaults.standard.string(forKey: Self.lastToolKey).flatMap(Profile.Tool.init(rawValue:))
+            ?? .claude
+        // One its host can't run (remembered from another): Claude Code.
+        _tool = State(initialValue: offer.has(first, on: pid) ? first : .claude)
         _place = State(initialValue: .home)
         _folder = State(initialValue: "")
     }
@@ -2533,7 +2543,7 @@ struct NewSessionView: View {
 
     private var agentList: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(Profile.Tool.allCases, id: \.self) { t in
+            ForEach(hostOffer.tools(on: profileID), id: \.self) { t in
                 let configured = configuredTools.contains(t)
                 let blocked = !configured && t.needsModelToStart
                 let selected = t == tool
@@ -2590,7 +2600,10 @@ struct NewSessionView: View {
                         // Another machine: its own agent (the one last used
                         // there, else the one it's set up for). Only here: a
                         // recent start names its agent itself.
-                        if p.id != profileID { tool = Self.rememberedTool(for: p.id) ?? p.tool }
+                        if p.id != profileID {
+                            let t = Self.rememberedTool(for: p.id) ?? p.tool
+                            tool = hostOffer.has(t, on: p.id) ? t : .claude
+                        }
                         profileID = p.id; machinePopover = false
                     } label: {
                         let native = nativeTargets.contains(p.id)
@@ -2869,6 +2882,7 @@ struct NicknameSheet: View {
 /// into ~/.bromure/worktrees/<repo>/<slug> (branch wt/<slug>).
 struct NewWorktreeSheet: View {
     let parent: AgentSession
+    let hostOffer: HostOffer
     let gitState: (UUID) async -> GitFolderState?
     let onCreate: (NewBranchRequest) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -2889,9 +2903,11 @@ struct NewWorktreeSheet: View {
     @FocusState private var messageFocused: Bool
 
     init(parent: AgentSession,
+         hostOffer: HostOffer = .everything,
          gitState: @escaping (UUID) async -> GitFolderState?,
          onCreate: @escaping (NewBranchRequest) -> Void) {
         self.parent = parent
+        self.hostOffer = hostOffer
         self.gitState = gitState
         self.onCreate = onCreate
         _tool = State(initialValue: parent.tool)
@@ -2959,7 +2975,7 @@ struct NewWorktreeSheet: View {
                     Text(NSLocalizedString("Agent", comment: "new worktree"))
                         .font(.system(size: 12, weight: .medium))
                     Picker("", selection: $tool) {
-                        ForEach(Profile.Tool.allCases, id: \.self) { t in
+                        ForEach(hostOffer.tools(on: parent.profileID), id: \.self) { t in
                             Text(t.displayName).tag(t)
                         }
                     }

@@ -67,6 +67,7 @@ struct ModelsSettingsView: View {
     /// The pane's own "Models" heading. Off when the host already titles the
     /// screen (the onboarding wizard's step heading).
     var showsTitle: Bool = true
+    var hostOffer = HostOffer.everything
 
     /// A source in the left column.
     enum Source: Hashable, Identifiable {
@@ -144,8 +145,12 @@ struct ModelsSettingsView: View {
     }
 
     // Custom is a UI concept (the custom server), not a listed cloud provider.
-    private let cloudProviders: [ModelProvider] =
-        ModelProvider.allCases.filter { $0 != .custom }
+    private var cloudProviders: [ModelProvider] {
+        ModelProvider.allCases.filter { $0 != .custom && hostOffer.has($0) }
+    }
+    private var agents: [ModelAgent] {
+        ModelAgent.allCases.filter { a in Profile.Tool(rawValue: a.rawValue).map { hostOffer.has($0) } ?? true }
+    }
 
     private var sources: [Source] {
         cloudProviders.map { Source.provider($0) } + [.customServer, .onDevice]
@@ -470,9 +475,9 @@ struct ModelsSettingsView: View {
             VStack(alignment: .leading, spacing: 0) {
                 agentRow(nil)                       // Default
                 Divider()
-                ForEach(ModelAgent.allCases, id: \.self) { agent in
+                ForEach(agents, id: \.self) { agent in
                     agentRow(agent)
-                    if agent != ModelAgent.allCases.last { Divider() }
+                    if agent != agents.last { Divider() }
                 }
             }
             .padding(.vertical, 2)
@@ -1251,6 +1256,7 @@ struct WorkspaceModelsSettingsView: View {
     @Binding var override: ModelOverride?
     var globalSettings: ModelSettings
     var subscription: ModelsSubscriptionHooks? = nil
+    var hostOffer = HostOffer.everything
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1282,7 +1288,8 @@ struct WorkspaceModelsSettingsView: View {
                     subscription: subscription,
                     layer: o.inheritsGlobal
                         ? ModelsLayerContext(global: globalSettings, excluded: excludedBinding)
-                        : nil)
+                        : nil,
+                    hostOffer: hostOffer)
             } else {
                 inheritedSummary.padding(18)
                 Spacer(minLength: 0)

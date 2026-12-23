@@ -1910,6 +1910,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                       let s = engine.store.session(id) else { return nil }
                 return await engine.gitState(profileID: s.profileID, cwd: s.cwd)
             },
+            hostOffer: { [weak self] in
+                var o = HostOffer.everything
+                o.machines = Set(self?.acDelegate?.attachedMachines.keys.map { $0 } ?? [])
+                return o
+            },
             mergeBranch: { [weak self] id, into, squash, removeAfter in
                 var body: [String: Any] = ["squash": squash, "removeAfter": removeAfter]
                 if let into { body["into"] = into }

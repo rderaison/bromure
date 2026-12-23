@@ -84,17 +84,25 @@ struct AgentUpdateTests {
                 try ("#!/bin/bash\n" + body).write(toFile: path, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
             }
-            try tool(f.home + "/muse-1.5.0", "echo 'muse 1.5.0'\n")
-            try tool(f.home + "/muse-1.6.0", breaks ? "echo 'error: bad build' >&2; exit 1\n" : "echo 'muse 1.6.0'\n")
-            try FileManager.default.createSymbolicLink(atPath: bin + "muse", withDestinationPath: f.home + "/muse-1.5.0")
-            // Meta's installer, as `curl … | bash` runs it.
-            try tool(bin + "curl", "echo \"curl $*\" >> \"$HOME/calls\"; echo '[ \"$MUSE_UPGRADE_MODE\" = 1 ] && ln -sfn \"$HOME/muse-1.6.0\" ~/.local/bin/muse'\n")
+            // As Meta's installer leaves them: plain files, one version.
+            let launcher = "exec \"$(ls ~/.local/bin/muse-bin-*)\" \"$@\"\n"
+            try tool(bin + "muse", launcher)
+            try tool(bin + "muse-bin-1.5.0", "echo 'muse 1.5.0'\n")
+            try "1.5.0".write(toFile: bin + ".muse-version", atomically: true, encoding: .utf8)
+            try tool(f.home + "/new", breaks ? "echo 'error: bad build' >&2; exit 1\n" : "echo 'muse 1.6.0'\n")
+            try tool(bin + "curl", """
+            echo "curl $*" >> "$HOME/calls"
+            echo '[ "$MUSE_UPGRADE_MODE" = 1 ] || exit 1; cd ~/.local/bin; rm -f muse-bin-*; cp ~/new muse-bin-1.6.0; echo 1.6.0 > .muse-version'
+            """)
             let r = try sh(AgentUpdate.command(for: .muse), path: f.path, home: f.home)
             #expect(try String(contentsOfFile: f.home + "/calls", encoding: .utf8).contains("https://dev.meta.ai/install.sh"))
             #expect((r.code == 0) == !breaks, "\(r.err)")
             #expect(AgentUpdate.versions(in: r.out)?.after == (breaks ? nil : "1.6.0"))
-            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: bin + "muse")
-                .hasSuffix(breaks ? "muse-1.5.0" : "muse-1.6.0"))
+            // What's there now, and nothing kept aside.
+            let left = try FileManager.default.contentsOfDirectory(atPath: bin).filter { $0.contains("muse") }.sorted()
+            #expect(left == [".muse-version", "muse", breaks ? "muse-bin-1.5.0" : "muse-bin-1.6.0"])
+            #expect(try sh("muse --version", path: f.path, home: f.home).out == (breaks ? "muse 1.5.0\n" : "muse 1.6.0\n"))
+            #expect(try String(contentsOfFile: bin + ".muse-version", encoding: .utf8).hasPrefix(breaks ? "1.5.0" : "1.6.0"))
         }
     }
 

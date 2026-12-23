@@ -164,6 +164,8 @@ struct WatchWorkspaceChoice: Identifiable, Equatable {
     var defaultTool: Profile.Tool
     var hasGitHubToken: Bool
     var askBeforeUseLabels: [String]
+    /// The agents its host can run at all.
+    var offered: [Profile.Tool] = Profile.Tool.allCases
 
     /// A new watch's agent: the workspace's main agent when it's ready,
     /// else Claude Code when that is, else the first ready one.
@@ -3015,7 +3017,7 @@ struct WatchEditorSheet: View {
                                             set: { draft.repoPath = $0; pathEdited = true }))
                         .help(NSLocalizedString("Where the repository is (or will be cloned) inside the workspace.", comment: ""))
                     Picker(NSLocalizedString("Agent", comment: ""), selection: $draft.tool) {
-                        ForEach(Profile.Tool.allCases, id: \.self) { t in
+                        ForEach(workspace?.offered ?? Profile.Tool.allCases, id: \.self) { t in
                             Text(agentReady(t) ? t.displayName
                                  : String(format: NSLocalizedString("%@ (not set up here)", comment: "watch editor: agent not signed in / configured in this workspace"),
                                           t.displayName))

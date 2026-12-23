@@ -623,7 +623,7 @@ struct SessionSectionsView: View {
             }
         }
         .sheet(item: $worktreeFor) { parent in
-            NewWorktreeSheet(parent: parent, gitState: actions.gitState) { req in
+            NewWorktreeSheet(parent: parent, hostOffer: actions.hostOffer(), gitState: actions.gitState) { req in
                 actions.newWorktree(parent.id, req)
             }
         }

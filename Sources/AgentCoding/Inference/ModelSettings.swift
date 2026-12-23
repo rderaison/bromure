@@ -14,6 +14,46 @@ import Foundation
 // be persisted globally and threaded through staging + the proxy without pulling
 // in the profile graph. Wiring lives in later stages.
 
+/// What the host whose workspaces these are can run and configure. An agent
+/// or provider newer than the host is offered only when its /state lists it
+/// (`agents`, `modelProviders`; Bromure 5.8 on): an older host refuses a
+/// whole profile or Models save that names one it doesn't know. The ones
+/// before those lists, every host knows. Pure.
+struct HostOffer: Equatable, Sendable {
+    /// nil: the host sends no lists.
+    var agents: Set<String>?
+    var providers: Set<String>?
+    /// Plain Macs and PCs (Bromure Sidecar): they install a few agents only.
+    var machines: Set<UUID> = []
+
+    /// This app's own workspaces.
+    static let everything = HostOffer(agents: Set(Profile.Tool.allCases.map(\.rawValue)),
+                                      providers: Set(ModelProvider.allCases.map(\.rawValue)))
+
+    init(agents: Set<String>?, providers: Set<String>?, machines: Set<UUID> = []) {
+        self.agents = agents; self.providers = providers; self.machines = machines
+    }
+
+    init(state: [String: Any], machines: Set<UUID> = []) {
+        self.init(agents: (state["agents"] as? [String]).map(Set.init),
+                  providers: (state["modelProviders"] as? [String]).map(Set.init), machines: machines)
+    }
+
+    /// On `machine`, or on any workspace when nil.
+    func has(_ tool: Profile.Tool, on machine: UUID? = nil) -> Bool {
+        if let machine, machines.contains(machine), [.hermes, .muse].contains(tool) { return false }
+        return tool != .muse || agents?.contains(tool.rawValue) == true
+    }
+
+    func has(_ provider: ModelProvider) -> Bool {
+        provider != .meta || providers?.contains(provider.rawValue) == true
+    }
+
+    func tools(on machine: UUID? = nil) -> [Profile.Tool] {
+        Profile.Tool.allCases.filter { has($0, on: machine) }
+    }
+}
+
 /// A model provider Bromure can hold credentials for. `.custom` is any
 /// OpenAI-compatible endpoint the user supplies a base URL for.
 public enum ModelProvider: String, Codable, CaseIterable, Sendable {

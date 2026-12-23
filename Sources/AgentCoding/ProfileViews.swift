@@ -590,6 +590,8 @@ struct ProfileEditorView: View {
     /// A remote editor's server, whose folders "Add folder…" browses. nil:
     /// this Mac runs the VMs.
     var hostFolders: HostFolderSource?
+    /// A remote editor: the agents and providers its server knows.
+    var hostOffer = HostOffer.everything
     @State private var showHostFolders = false
 
     /// The Credentials pane's add/edit sheet — either the type picker or one
@@ -1336,11 +1338,13 @@ struct ProfileEditorView: View {
         case .globalStore:
             GlobalModelsSettingsView(subscription: modelsSubscriptionHooks)
         case .remoteGlobal:
-            ModelsSettingsView(settings: $remoteGlobalDraft, subscription: modelsSubscriptionHooks)
+            ModelsSettingsView(settings: $remoteGlobalDraft, subscription: modelsSubscriptionHooks,
+                               hostOffer: hostOffer)
         case .workspace(let global):
             WorkspaceModelsSettingsView(override: $draft.modelOverride,
                                         globalSettings: global,
-                                        subscription: modelsSubscriptionHooks)
+                                        subscription: modelsSubscriptionHooks,
+                                        hostOffer: hostOffer)
         }
         #else
         EmptyView()
@@ -1735,7 +1739,7 @@ struct ProfileEditorView: View {
                 .first(where: { $0.id == draft.activeModelID })?.displayName
                 ?? (externalEngineHost != nil ? draft.activeModelID : nil)
 
-            ForEach(Profile.Tool.allCases, id: \.self) { t in
+            ForEach(hostOffer.tools(), id: \.self) { t in
                 let sub = subscriptionInfo(for: t)
                 ToolConfigCard(
                     tool: t,
@@ -1891,7 +1895,7 @@ struct ProfileEditorView: View {
             Text("Models to fuse").font(.subheadline.weight(.medium))
             Text("Your Claude Code session is always one of the fused models; pick the others.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(Profile.Tool.allCases.filter { $0 != .hermes }, id: \.self) { t in
+            ForEach(hostOffer.tools().filter { $0 != .hermes }, id: \.self) { t in
                 let ok = usable.contains(t)
                 Toggle(isOn: Binding(
                     get: { draft.fusionLegs.contains(t) && ok },
@@ -7860,6 +7864,13 @@ extension ProfileEditorView {
     func withHostFolders(_ source: HostFolderSource?) -> ProfileEditorView {
         var copy = self
         copy.hostFolders = source
+        return copy
+    }
+
+    /// A remote editor: only the agents and providers its server knows.
+    func withHostOffer(_ offer: HostOffer) -> ProfileEditorView {
+        var copy = self
+        copy.hostOffer = offer
         return copy
     }
 }

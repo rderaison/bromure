@@ -48,16 +48,27 @@ enum AgentUpdate {
             undo = ":"
         case .muse:
             // As the shell's `muse update`: Meta's installer, for this user
-            // alone (the image's /opt/muse is root's).
-            install = "curl -fsSL https://dev.meta.ai/install.sh | MUSE_UPGRADE_MODE=1 bash"
-            undo = "if [ -n \"$link\" ]; then ln -sfn \"$link\" ~/.local/bin/muse; elif [ -x /opt/muse/muse ]; then rm -f ~/.local/bin/muse; fi"
+            // alone (the image's /opt/muse is root's). It leaves a launcher
+            // and `muse-bin-<version>`, and deletes the version before: a
+            // hard link (half a gigabyte) keeps that one until the new one has started.
+            install = """
+            mkdir -p "$keep"
+            for f in ~/.local/bin/muse ~/.local/bin/muse-bin-* ~/.local/bin/.muse-*; do
+                [ -f "$f" ] || continue
+                case "$f" in */muse-bin-*) ln "$f" "$keep/" ;; *) cp -p "$f" "$keep/" ;; esac
+            done
+            curl -fsSL https://dev.meta.ai/install.sh | MUSE_UPGRADE_MODE=1 bash
+            """
+            undo = "rm -f ~/.local/bin/muse ~/.local/bin/muse-bin-* ~/.local/bin/.muse-*; "
+                + "find \"$keep\" -type f -exec mv -f {} ~/.local/bin/ \\;"
         }
         // npm's cache is the run's own: the home's may hold files cut short
         // by a power-off, and npm then fails on every try.
         let script = """
         export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.grok/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
         tmp=$(mktemp -d) || exit 1
-        trap 'rm -rf "$tmp"' EXIT
+        keep=~/.local/bin/.bromure-\(tool.rawValue)-before; rm -rf "$keep"
+        trap 'rm -rf "$tmp" "$keep"' EXIT
         export npm_config_cache="$tmp/npm" npm_config_fund=false npm_config_update_notifier=false
         mkdir -p ~/.cache; log=~/.cache/bromure-agent-update-\(tool.rawValue).log; : > "$log"
         ver() { timeout 40 \(tool.rawValue) --version 2>>"$log" </dev/null | grep -oE '[0-9]+([.][0-9]+)+' | head -1; }

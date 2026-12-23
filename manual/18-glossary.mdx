@@ -20,7 +20,7 @@ This glossary defines the terms you meet in Bromure Agentic Coding's windows, in
 
 **Age gate** — The supply-chain check that refuses package versions younger than a cutoff (2 days by default), because a freshly published release is the one most likely to come from a just-hijacked account. A request for "the latest" version quietly gets the newest version old enough to pass. See [Supply-Chain Protection](09-supply-chain.mdx).
 
-**Agent** — A coding assistant program that runs inside a machine: **Claude Code**, **Codex**, **Grok Build**, **Kimi Code**, **Oh My Pi**, **Hermes Agent**, or **Muse Code**. Every agent is available on every machine; you pick one per session. Which model it talks to is set in **Models**. See [Starting a Session](06-new-session.mdx).
+**Agent** — A coding assistant program that runs inside a machine: **Claude Code**, **Codex**, **Grok Build**, **Kimi Code**, **Oh My Pi**, **Hermes Agent**, or **Muse Code**. Every agent is available on every machine, except that one attached with Bromure Sidecar has no Hermes Agent or Muse Code; you pick one per session. Which model it talks to is set in **Models**. See [Starting a Session](06-new-session.mdx).
 
 **Agent session** — See *Session*.
 
@@ -240,7 +240,7 @@ This glossary defines the terms you meet in Bromure Agentic Coding's windows, in
 
 **mTLS** — Mutual TLS: both sides of a connection prove who they are with certificates. An enrolled Mac identifies itself this way, so no password travels with its data. See [Enterprise](15-enterprise.mdx).
 
-**Muse Code** — Meta's agent (the `muse` command), one of the bundled agents. It comes with the base image (in `/opt/muse`), and `muse update` installs your own newer copy in the machine. It runs Meta's own Muse Spark models only, with a Meta API key. See [Muse Code](13-models.mdx#muse-code).
+**Muse Code** — Meta's agent (the `muse` command), one of the bundled agents. It's a [recommended package](02-installation.mdx#setup-steps-the-recommended-packages) added to the base image (in `/opt/muse`), needs version 5.8.0 of the app, and `muse update` installs your own newer copy in the machine. It runs Meta's own Muse Spark models only, with a Meta API key. See [Muse Code](13-models.mdx#muse-code).
 
 ## N
 

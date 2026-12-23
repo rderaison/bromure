@@ -168,7 +168,7 @@ Muse Code is Meta's agent (the `muse` command). It runs Meta's Muse Spark models
 
 Give it a Meta API key in the **Meta (Muse)** popover. The machine gets a stand-in as `META_API_KEY`, and the host puts the real key in its place on requests to `api.meta.ai`. Signing in with a Meta account isn't kept on the host: use a key. The same key can power the other agents that speak OpenAI's API.
 
-Bromure adds its tools and its status hooks to Muse Code's own settings the first time it starts, and again when they change. Muse Code comes with the base image; on an older one, it installs itself the first time you start it.
+Bromure adds its tools and its status hooks to Muse Code's own settings the first time it starts, and again when they change. Muse Code needs version 5.8.0 of the app. It isn't in the downloaded image: it's one of the [recommended packages](02-installation.mdx#setup-steps-the-recommended-packages) your Mac adds to its own copy. On an image without it, Muse Code installs itself in the machine the first time you start it. Connected to a server older than 5.8.0, the app doesn't offer it.
 
 ### Hermes on Nous Portal
 

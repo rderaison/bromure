@@ -87,8 +87,6 @@
 		CD40F8FC35AF8A8FE2940D95 /* GuestExecError.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65807D6CF50DB4D2F45F4BA5 /* GuestExecError.swift */; };
 		867D27D064C7CEE2148B2A53 /* GuestURLGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FF463DD3CB2AD02B7E9209F /* GuestURLGate.swift */; };
 		0A6E103CD91A1B11445707C2 /* HermesHook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A4678F54C1BBE97B742BB4A /* HermesHook.swift */; };
-		2000BAC26D09D648915D6204 /* MuseCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = E38AC488B0385272DBBDA9DB /* MuseCode.swift */; };
-		2C5A272C4D72CF4310E39D0E /* MuseHook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D02A5E4B534B909EA876262 /* MuseHook.swift */; };
 		D6E7DBF7AB7EDCC230141499 /* HostFolderPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = F41828E2DBEADF2F2D0A15AF /* HostFolderPicker.swift */; };
 		A4B85EA9775750D8A2ED1B5B /* HostFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BCEFFAFB91AFC3678EA5A97 /* HostFolders.swift */; };
 		A57D74F0A97FAFD8528AEC62 /* Icons.swift in Sources */ = {isa = PBXBuildFile; fileRef = D920F3B6A7DE1B4DFAAD38A1 /* Icons.swift */; };
@@ -114,6 +112,8 @@
 		AD266798BBB080664E84AD70 /* Mitm__SupplyChainPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9BE2FBEDD33B118F9C4238D7 /* Mitm__SupplyChainPolicy.swift */; };
 		C46EAD94103A7DFA39B00F4A /* Mitm__TraceRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01E67908022893BC04C5048F /* Mitm__TraceRecord.swift */; };
 		8D1586E5CBAB440C7FBA6EA2 /* ModCharts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 61146FE2881470851A1F3D98 /* ModCharts.swift */; };
+		31AE2F60B76D07CD601686D3 /* MuseCode.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2419270D42C87007E44661A /* MuseCode.swift */; };
+		20106F02BE27137FA231DB19 /* MuseHook.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9569A64C7772D3BCF2F86606 /* MuseHook.swift */; };
 		9830CFB853F2FA4D5CE61573 /* P2P__ControlPlaneClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D779938B58750E7E3F93AB6 /* P2P__ControlPlaneClient.swift */; };
 		E19D161E660D842460884A1D /* P2P__DeviceChannel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD28A0CCEEF284164E0CB6C4 /* P2P__DeviceChannel.swift */; };
 		0E24C6E6070AC85F09B19E77 /* P2P__DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90679C57063443419D23E8D1 /* P2P__DeviceIdentity.swift */; };
@@ -289,8 +289,6 @@
 		65807D6CF50DB4D2F45F4BA5 /* GuestExecError.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GuestExecError.swift"; path = "Sources/BromureRemote/_shared/GuestExecError.swift"; sourceTree = "<group>"; };
 		3FF463DD3CB2AD02B7E9209F /* GuestURLGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GuestURLGate.swift"; path = "Sources/BromureRemote/_shared/GuestURLGate.swift"; sourceTree = "<group>"; };
 		9A4678F54C1BBE97B742BB4A /* HermesHook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HermesHook.swift"; path = "Sources/BromureRemote/_shared/HermesHook.swift"; sourceTree = "<group>"; };
-		E38AC488B0385272DBBDA9DB /* MuseCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuseCode.swift"; path = "Sources/BromureRemote/_shared/MuseCode.swift"; sourceTree = "<group>"; };
-		5D02A5E4B534B909EA876262 /* MuseHook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuseHook.swift"; path = "Sources/BromureRemote/_shared/MuseHook.swift"; sourceTree = "<group>"; };
 		F41828E2DBEADF2F2D0A15AF /* HostFolderPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HostFolderPicker.swift"; path = "Sources/BromureRemote/_shared/HostFolderPicker.swift"; sourceTree = "<group>"; };
 		5BCEFFAFB91AFC3678EA5A97 /* HostFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HostFolders.swift"; path = "Sources/BromureRemote/_shared/HostFolders.swift"; sourceTree = "<group>"; };
 		D920F3B6A7DE1B4DFAAD38A1 /* Icons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Icons.swift"; path = "Sources/BromureRemote/_shared/Icons.swift"; sourceTree = "<group>"; };
@@ -316,6 +314,8 @@
 		9BE2FBEDD33B118F9C4238D7 /* Mitm__SupplyChainPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__SupplyChainPolicy.swift"; path = "Sources/BromureRemote/_shared/Mitm__SupplyChainPolicy.swift"; sourceTree = "<group>"; };
 		01E67908022893BC04C5048F /* Mitm__TraceRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__TraceRecord.swift"; path = "Sources/BromureRemote/_shared/Mitm__TraceRecord.swift"; sourceTree = "<group>"; };
 		61146FE2881470851A1F3D98 /* ModCharts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModCharts.swift"; path = "Sources/BromureRemote/_shared/ModCharts.swift"; sourceTree = "<group>"; };
+		A2419270D42C87007E44661A /* MuseCode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuseCode.swift"; path = "Sources/BromureRemote/_shared/MuseCode.swift"; sourceTree = "<group>"; };
+		9569A64C7772D3BCF2F86606 /* MuseHook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MuseHook.swift"; path = "Sources/BromureRemote/_shared/MuseHook.swift"; sourceTree = "<group>"; };
 		4D779938B58750E7E3F93AB6 /* P2P__ControlPlaneClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "P2P__ControlPlaneClient.swift"; path = "Sources/BromureRemote/_shared/P2P__ControlPlaneClient.swift"; sourceTree = "<group>"; };
 		FD28A0CCEEF284164E0CB6C4 /* P2P__DeviceChannel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "P2P__DeviceChannel.swift"; path = "Sources/BromureRemote/_shared/P2P__DeviceChannel.swift"; sourceTree = "<group>"; };
 		90679C57063443419D23E8D1 /* P2P__DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "P2P__DeviceIdentity.swift"; path = "Sources/BromureRemote/_shared/P2P__DeviceIdentity.swift"; sourceTree = "<group>"; };
@@ -515,8 +515,6 @@
 				65807D6CF50DB4D2F45F4BA5 /* GuestExecError.swift */,
 				3FF463DD3CB2AD02B7E9209F /* GuestURLGate.swift */,
 				9A4678F54C1BBE97B742BB4A /* HermesHook.swift */,
-				E38AC488B0385272DBBDA9DB /* MuseCode.swift */,
-				5D02A5E4B534B909EA876262 /* MuseHook.swift */,
 				F41828E2DBEADF2F2D0A15AF /* HostFolderPicker.swift */,
 				5BCEFFAFB91AFC3678EA5A97 /* HostFolders.swift */,
 				D920F3B6A7DE1B4DFAAD38A1 /* Icons.swift */,
@@ -542,6 +540,8 @@
 				9BE2FBEDD33B118F9C4238D7 /* Mitm__SupplyChainPolicy.swift */,
 				01E67908022893BC04C5048F /* Mitm__TraceRecord.swift */,
 				61146FE2881470851A1F3D98 /* ModCharts.swift */,
+				A2419270D42C87007E44661A /* MuseCode.swift */,
+				9569A64C7772D3BCF2F86606 /* MuseHook.swift */,
 				4D779938B58750E7E3F93AB6 /* P2P__ControlPlaneClient.swift */,
 				FD28A0CCEEF284164E0CB6C4 /* P2P__DeviceChannel.swift */,
 				90679C57063443419D23E8D1 /* P2P__DeviceIdentity.swift */,
@@ -795,8 +795,6 @@
 				CD40F8FC35AF8A8FE2940D95 /* GuestExecError.swift in Sources */,
 				867D27D064C7CEE2148B2A53 /* GuestURLGate.swift in Sources */,
 				0A6E103CD91A1B11445707C2 /* HermesHook.swift in Sources */,
-				2000BAC26D09D648915D6204 /* MuseCode.swift in Sources */,
-				2C5A272C4D72CF4310E39D0E /* MuseHook.swift in Sources */,
 				D6E7DBF7AB7EDCC230141499 /* HostFolderPicker.swift in Sources */,
 				A4B85EA9775750D8A2ED1B5B /* HostFolders.swift in Sources */,
 				A57D74F0A97FAFD8528AEC62 /* Icons.swift in Sources */,
@@ -822,6 +820,8 @@
 				AD266798BBB080664E84AD70 /* Mitm__SupplyChainPolicy.swift in Sources */,
 				C46EAD94103A7DFA39B00F4A /* Mitm__TraceRecord.swift in Sources */,
 				8D1586E5CBAB440C7FBA6EA2 /* ModCharts.swift in Sources */,
+				31AE2F60B76D07CD601686D3 /* MuseCode.swift in Sources */,
+				20106F02BE27137FA231DB19 /* MuseHook.swift in Sources */,
 				9830CFB853F2FA4D5CE61573 /* P2P__ControlPlaneClient.swift in Sources */,
 				E19D161E660D842460884A1D /* P2P__DeviceChannel.swift in Sources */,
 				0E24C6E6070AC85F09B19E77 /* P2P__DeviceIdentity.swift in Sources */,

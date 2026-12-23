@@ -184,4 +184,18 @@ struct MuseCodeTests {
         #expect(AgentLabel.agentKind(forLabel: "muse") == "muse")
         #expect(AgentLabel.agentKind(forLabel: "Fix the build (muse)") == "muse")
     }
+
+    @Test("Muse and Meta are offered only by a host that lists them, and never on a Sidecar machine")
+    func hostOffer() {
+        let old = HostOffer(state: [:])
+        #expect(!old.has(.muse) && !old.has(.meta))
+        #expect(old.has(.hermes) && old.has(.claude) && old.has(.nous))
+        #expect(old.tools() == Profile.Tool.allCases.filter { $0 != .muse })
+        let mac = UUID(), vm = UUID()
+        let new = HostOffer(state: ["agents": Profile.Tool.allCases.map(\.rawValue),
+                                    "modelProviders": ModelProvider.allCases.map(\.rawValue)], machines: [mac])
+        #expect(new.has(.muse, on: vm) && new.has(.meta))
+        #expect(!new.has(.muse, on: mac) && !new.has(.hermes, on: mac) && new.has(.codex, on: mac))
+        #expect(HostOffer.everything.tools() == Profile.Tool.allCases)
+    }
 }

@@ -62,6 +62,8 @@ final class RemoteHostController {
     /// `/state`). An older one answers the upload "unknown action" after
     /// the task is saved, so the editor doesn't offer it there.
     private(set) var hostTakesAttachments = false
+    /// The agents and Models providers the host knows, as its /state lists them.
+    private(set) var hostOffer = HostOffer(agents: nil, providers: nil)
     /// The window asked for the host's history (kept while the host synced
     /// by deltas, which needs none), and a history fetch is owed: the host
     /// went back to mirroring after deltas.
@@ -1346,6 +1348,8 @@ final class RemoteHostController {
             return (w["id"] as? String).flatMap(UUID.init(uuidString:))
         })
         if attached != agentHostWorkspaces { agentHostWorkspaces = attached }
+        let offer = HostOffer(state: snapshot, machines: attached)
+        if offer != hostOffer { hostOffer = offer }
         browserMachines = Set(workspaces.compactMap { w -> UUID? in
             guard w["browserTools"] as? Bool == true else { return nil }
             return (w["id"] as? String).flatMap(UUID.init(uuidString:))
@@ -3546,6 +3550,7 @@ final class RemoteHostController {
     /// them — the host decides (its own list alone was the bug).
     func readyToolSpecs(for p: Profile) -> [Profile.ToolSpec] {
         Self.offeredTools(p, hostSays: credentials(for: p.id)?.readyTools)
+            .filter { hostOffer.has($0.tool, on: p.id) }
     }
 
     nonisolated static func offeredTools(_ p: Profile, hostSays: [Profile.ToolSpec]?) -> [Profile.ToolSpec] {
@@ -5563,6 +5568,7 @@ final class RemoteHostWindow: NSWindow {
                 modelsPane: .workspace(global: remoteGlobalModels),
                 initialCategory: pane)
                 .withHostFolders(.remote(c.host))
+                .withHostOffer(c.hostOffer)
                 .withSubscriptionHealth({ [weak c] provider in provider.subscriptionKey.flatMap { c?.subscriptionStatus[$0]?.loginHealth } }))
             win.makeKeyAndOrderFront(nil)
             // Closed any way but a save: the firewall edits go back, and the
@@ -5950,6 +5956,7 @@ final class RemoteHostWindow: NSWindow {
             modelsPane: .workspace(global: remoteGlobalModels),
             newHomeDefaultGB: newHomeDefaultGB)
                 .withHostFolders(.remote(c.host))
+                .withHostOffer(c.hostOffer)
                 .withSubscriptionHealth({ [weak controller] provider in provider.subscriptionKey.flatMap { controller?.subscriptionStatus[$0]?.loginHealth } }))
         win.makeKeyAndOrderFront(nil)
         newWorkspaceWindow = win
@@ -6134,13 +6141,14 @@ final class RemoteHostWindow: NSWindow {
                         // The mirror can't see the host's Models settings or
                         // shared sign-ins: offer every agent without the
                         // "not set up" warning — the host decides.
-                        let tools = Profile.Tool.allCases
+                        let tools = c.hostOffer.tools(on: p.id)
                         return WatchWorkspaceChoice(
                             id: p.id, name: p.name, tools: tools,
                             defaultTool: WatchWorkspaceChoice.defaultTool(primary: p.tool, ready: tools),
                             hasGitHubToken: c.credentials(for: p.id)?.github ?? p.hasGitHubCredential,
                             askBeforeUseLabels: c.credentials(for: p.id)?.askBeforeUseLabels
-                                ?? p.askBeforeUseCredentialLabels)
+                                ?? p.askBeforeUseCredentialLabels,
+                            offered: tools)
                     }
                 },
                 // The host enforces it; the mirror can't see the host's models.
@@ -6955,7 +6963,7 @@ final class RemoteHostWindow: NSWindow {
             let name = NSTextField(frame: NSRect(x: 0, y: 68, width: 320, height: 24))
             name.placeholderString = NSLocalizedString("Task name (e.g. Website refactoring)", comment: "")
             let tools = NSPopUpButton(frame: NSRect(x: 0, y: 36, width: 320, height: 24))
-            let names = Profile.Tool.allCases.map(\.rawValue)
+            let names = controller.hostOffer.tools(on: id).map(\.rawValue)
             tools.addItems(withTitles: names)
             tools.selectItem(withTitle: names.contains(tool) ? tool : "claude")
             let prompt = NSTextField(frame: NSRect(x: 0, y: 4, width: 320, height: 24))
@@ -7183,6 +7191,7 @@ final class RemoteHostWindow: NSWindow {
                 }
             },
             gitState: { [weak self] id in await self?.controller.sessionGitState(id) },
+            hostOffer: { [weak self] in self?.controller.hostOffer ?? .everything },
             mergeBranch: { [weak self] id, into, squash, removeAfter in
                 var body: [String: Any] = ["squash": squash, "removeAfter": removeAfter]
                 if let into { body["into"] = into }
@@ -7343,7 +7352,8 @@ final class RemoteHostWindow: NSWindow {
             },
             assignNickname: { [weak c] sid, nick in c?.sessionCommand(sid, "nickname", body: ["nickname": nick]) },
             recentStarts: NewSessionView.RecentStart.from(c.sessionStore.sessions, profiles: c.profiles),
-            instructionStore: c.supportsInstructions ? c.instructionStore : nil)
+            instructionStore: c.supportsInstructions ? c.instructionStore : nil,
+            hostOffer: c.hostOffer)
         showSessionOverlay(view)
     }
 

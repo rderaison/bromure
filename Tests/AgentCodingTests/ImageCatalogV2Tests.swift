@@ -104,5 +104,8 @@ struct ImageCatalogV2Tests {
             .deletingLastPathComponent().appendingPathComponent("Sources/AgentCoding/Info.plist")
         let version = try #require(NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String)
         #expect(h.applies(toAppVersion: version))
+        // Muse Code: 5.8 and later, which this build is.
+        let m = try #require(ImageCatalog.baseline.postinstall.first { $0.description.hasPrefix("Muse Code") })
+        #expect(!m.applies(toAppVersion: "5.7.9") && m.applies(toAppVersion: "5.8.0") && m.applies(toAppVersion: version))
     }
 }

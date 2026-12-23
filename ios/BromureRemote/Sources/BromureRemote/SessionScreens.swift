@@ -163,7 +163,7 @@ struct MobileSessionScreen: View {
         }
         .sheet(isPresented: $worktreeSheet) {
             if let s = session {
-                NewWorktreeSheet(parent: s, gitState: { await controller.sessionGitState($0) }) { req in
+                NewWorktreeSheet(parent: s, hostOffer: controller.hostOffer, gitState: { await controller.sessionGitState($0) }) { req in
                     Task {
                         if let id = await controller.startWorktreeSession(
                             from: s.id, name: req.name, tool: req.tool, message: req.message, initGit: req.initGit, base: req.base) {
@@ -475,7 +475,8 @@ struct MobileNewSessionScreen: View {
             onNewMachine: { workspaceEdit = .new },
             listFolders: { await controller.listSessionFolders(profileID: $0, path: $1) },
             readyTools: { Set(controller.readyToolSpecs(for: $0).map(\.tool)) },
-            instructionStore: controller.supportsInstructions ? controller.instructionStore : nil)
+            instructionStore: controller.supportsInstructions ? controller.instructionStore : nil,
+            hostOffer: controller.hostOffer)
         .disabled(starting)
         .overlay {
             if starting {
@@ -661,7 +662,7 @@ struct MobileSessionsSection: View {
             }
         }
         .sheet(item: $pendingWorktree) { s in
-            NewWorktreeSheet(parent: s, gitState: { await controller.sessionGitState($0) }) { req in
+            NewWorktreeSheet(parent: s, hostOffer: controller.hostOffer, gitState: { await controller.sessionGitState($0) }) { req in
                 Task {
                     if let id = await controller.startWorktreeSession(
                         from: s.id, name: req.name, tool: req.tool, message: req.message, initGit: req.initGit, base: req.base) {
@@ -896,7 +897,7 @@ struct PadSessionSections<Boards: View>: View {
             .tag(PadSelection.newSession)
             // The rows' "New worktree…" presents its sheet here too.
             .sheet(item: $pendingWorktree) { s in
-                NewWorktreeSheet(parent: s, gitState: { await controller.sessionGitState($0) }) { req in
+                NewWorktreeSheet(parent: s, hostOffer: controller.hostOffer, gitState: { await controller.sessionGitState($0) }) { req in
                     Task {
                         if let id = await controller.startWorktreeSession(
                             from: s.id, name: req.name, tool: req.tool, message: req.message, initGit: req.initGit, base: req.base) {

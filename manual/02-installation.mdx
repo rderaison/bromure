@@ -176,7 +176,7 @@ The preferred path downloads a prebuilt image published weekly to `https://dl.br
 
 ### Setup steps: the recommended packages
 
-The published image must be legally redistributable, so it contains only free software (Node.js, Docker, kitty, gh, glab, kubectl, doctl, awscli, azure-cli, and more). Everything else is declared as signed [setup steps](18-glossary.mdx) in the catalog and installed on *your* Mac, into *your* copy of the image. The steps bundled with version 5.0.0 are:
+The published image must be legally redistributable, so it contains only free software (Node.js, Docker, kitty, gh, glab, kubectl, doctl, awscli, azure-cli, and more). Everything else is declared as signed [setup steps](18-glossary.mdx) in the catalog and installed on *your* Mac, into *your* copy of the image. The steps bundled with the app are:
 
 | Order | Step | How it installs |
 |---|---|---|
@@ -185,6 +185,8 @@ The published image must be legally redistributable, so it contains only free so
 | 30 | Grok CLI (x.ai) | The vendor's install script |
 | 35 | Kimi Code CLI (Moonshot AI) | npm, versions at least 12 hours old |
 | 37 | Oh My Pi CLI (omp) + bun runtime | bun's install script, then omp through npm, versions at least 12 hours old |
+| 38 | Hermes Agent (Nous Research) | The vendor's install script, into `/opt/hermes` (version 5.4.5 of the app and later) |
+| 39 | Muse Code (Meta) | The vendor's install script, into `/opt/muse` (version 5.8.0 of the app and later) |
 | 40 | Google Cloud SDK (gcloud) | `gcloud`, `gsutil`, `bq` |
 
 On a new installation, all bundled steps run without an extra prompt: starting setup from the wizard (or running `bromure-ac init`) *is* your consent. Steps published later need your explicit approval through the **New recommended packages** prompt described under [Base-image updates](#base-image-updates). Because the catalog signature covers every step's command, a tampered download server cannot change what runs as root in your image.
