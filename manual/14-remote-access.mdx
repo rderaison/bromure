@@ -102,9 +102,25 @@ The rich client turns this Mac's copy of Bromure Agentic Coding — or **Bromure
 
 Open **Workspaces › Connect to Remote Bromure…** (⇧⌘K). If you set this Mac up [only as a client](02-installation.mdx#only-as-a-client), the app opens on this window, and **Cancel** quits.
 
-Closing a mirror window quits the app when nothing else is left: no other window open, no VM running on this Mac, and no scheduled automation. Otherwise the app stays in the menu bar as usual. The window sums up the choice: *"Mirror another Mac running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN."* Both paths land in the same [mirror window](#the-mirror-window); they differ only in how the two devices find each other and authorize.
+Closing a mirror window quits the app when nothing else is left: no other window open, no VM running on this Mac, and no scheduled automation. Otherwise the app stays in the menu bar as usual. The window sums up the choice: *"Mirror another Bromure — its sessions, workspaces and automations. Open a cloud environment, sign in to reach your own servers from anywhere, or add one by address."* Every path lands in the same [mirror window](#the-mirror-window); they differ in where the other Bromure runs, and how you sign in to it.
 
 > **Note:** The SSH handshake adapts to the link: connect and handshake budgets scale with the measured round-trip time, so a high-latency link (hotel Wi-Fi, cellular, a continent away) connects slowly instead of timing out.
+
+#### Bromure Cloud, or your company's server
+
+The first rows of the window are for environments that a server runs for you: **Bromure Cloud**, and any other server you add.
+
+1. Click **Sign In…**. The sign-in page opens in your browser and returns here by itself.
+2. Your environments are listed, usually one. Double-click it, or select it and click **Connect**.
+3. If its server isn't running, the window reads **Starting your cloud environment…** with an estimate, then opens on its own.
+
+To add your company's server, click **Other Server…** and enter its address, which starts with `https://`. To take it off the list again, right-click its name and choose **Remove**.
+
+You stay signed in until the session ends on the server, or until you click **Sign Out**. The sign-in is kept in this Mac's keychain, and is only ever sent to the server that gave it.
+
+**When nobody is looking.** An environment stays awake while something talks to it. After 10 minutes with its windows out of sight, or without anyone using this Mac, Bromure stops talking to it so it can go to sleep. It doesn't while an agent is working or has asked you something. The window then says **Asleep** and shows what it last knew; look at it again, or use it, and it wakes.
+
+Sharing agents between machines (delegation and the Sidecar) isn't available in a cloud environment.
 
 #### By address (same network)
 

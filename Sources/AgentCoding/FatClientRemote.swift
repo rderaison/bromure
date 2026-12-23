@@ -310,6 +310,7 @@ enum RemoteTransport {
     static func probe(host rawHost: RemoteHost, strictHostKey: Bool) -> RemoteProbe {
         _ = bootstrap
         ensureClientKey()
+        // A cloud environment isn't probed: asking starts a server.
         guard rawHost.sshDestination != nil else {
             return .unreachable("invalid SSH username or address")
         }
@@ -351,6 +352,7 @@ enum RemoteTransport {
     /// owner-only control socket, so the whole control-plane HTTP API +
     /// `InteractiveExec` run over SSH unchanged.
     static func client(for rawHost: RemoteHost, interactive: Bool = false) -> ControlClient {
+        if rawHost.isCloud { return cloudClient(for: rawHost) }
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
@@ -374,6 +376,7 @@ enum RemoteTransport {
     /// a slow link one transcript read starved the poll past its timeout and
     /// the mirror showed "Reconnecting…" with nothing wrong.
     static func bulkClient(for rawHost: RemoteHost) -> ControlClient {
+        if rawHost.isCloud { return cloudClient(for: rawHost) }
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
@@ -382,6 +385,23 @@ enum RemoteTransport {
         }
         c.linkStats = LinkStats.shared(for: rawHost.id)
         return c
+    }
+
+    /// A Bromure Cloud environment's client. Each request is a connection of
+    /// its own there, so there are no lanes.
+    private static func cloudClient(for host: RemoteHost) -> ControlClient {
+        var c = ControlClient(socketPath: "cloud://\(host.connectLabel)") { CloudDialer.shared.dial(host: host) }
+        c.linkStats = LinkStats.shared(for: host.id)
+        let link = CloudLink.shared(for: host.id)
+        c.answered = { link.answered($0, $1, $2, since: $3) }
+        c.patience = CloudLink.patience
+        return c
+    }
+
+    /// What has an SSH verb elsewhere is a request there, whose answer
+    /// becomes the stream (the daemon's `/fatclient/…`).
+    private static func cloudStream(_ host: RemoteHost, _ path: String, _ body: [String: Any]) -> Int32? {
+        MachineStream.open({ CloudDialer.shared.dial(host: host) }, path, body, headWithin: 60)
     }
 
     /// The pooled SSH connection bulk control calls ride (see `bulkClient`).
@@ -398,6 +418,7 @@ enum RemoteTransport {
     /// (`bromure-fatclient/1 forward <ip> <port>`). Returns a bidirectional fd
     /// bridged to the remote guest; the caller owns and closes it.
     static func forwardDial(host rawHost: RemoteHost, ip: String, port: Int) -> Int32? {
+        if rawHost.isCloud { return cloudStream(rawHost, "/fatclient/forward", ["ip": ip, "port": port]) }
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
@@ -414,6 +435,7 @@ enum RemoteTransport {
     /// Open a `forward-udp <ip>` channel: a multiplexed byte stream carrying
     /// length-prefixed UDP datagrams to a remote guest.
     static func forwardDialUDP(host rawHost: RemoteHost, ip: String) -> Int32? {
+        if rawHost.isCloud { return cloudStream(rawHost, "/fatclient/forward", ["ip": ip, "udp": true]) }
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
@@ -432,6 +454,7 @@ enum RemoteTransport {
     /// A parked `delegation-mcp` channel to a Bromure Agent Host (see
     /// FatClient.delegationMCPVerb); nil when it can't be opened.
     static func delegationMCPDial(host rawHost: RemoteHost) -> Int32? {
+        guard !rawHost.isCloud else { return nil }   // not there
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
@@ -442,6 +465,7 @@ enum RemoteTransport {
     /// A connection to the remote's control API, for a stream that outlives
     /// one request (MachineStream).
     static func controlDial(host rawHost: RemoteHost, lane: String = "") -> Int32? {
+        if rawHost.isCloud { return CloudDialer.shared.dial(host: rawHost) }
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
@@ -450,6 +474,7 @@ enum RemoteTransport {
     }
 
     static func browserMCPDial(host rawHost: RemoteHost, vm: String) -> Int32? {
+        if rawHost.isCloud { return cloudStream(rawHost, "/fatclient/browser-mcp", ["vm": vm]) }
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)

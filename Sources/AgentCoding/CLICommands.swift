@@ -336,9 +336,17 @@ struct VMAttachWindow: ParsableCommand {
         // Retry connecting (up to ~60s) so ONE surface waits for the VM. Only
         // a genuine end (the pump returns after the tmux client exits) or a
         // hard timeout ends this process.
-        let deadline = Date().addingTimeInterval(60)
+        var deadline = Date().addingTimeInterval(60)
         var attempted = false
         while true {
+            #if os(macOS)
+            // A cloud environment left asleep: wait here, sending nothing.
+            if client.isCloud, let host = remote.flatMap(UUID.init(uuidString:)), CloudSleep.isAsleep(host) {
+                Thread.sleep(forTimeInterval: 0.5)
+                deadline = Date().addingTimeInterval(60)
+                continue
+            }
+            #endif
             let vms = (try? client.request("GET", "/vms"))?.json["vms"] as? [[String: Any]]
             if let vmObj = vms?.first(where: { matchesVM($0, vm) }) {
                 let vmID = (vmObj["id"] as? String) ?? vm
@@ -380,7 +388,7 @@ struct VMAttachWindow: ParsableCommand {
                 if attempted { return }   // gave the surface its chance; exit quietly.
                 throw ValidationError("VM not found: \(vm)")
             }
-            Thread.sleep(forTimeInterval: 0.5)
+            Thread.sleep(forTimeInterval: client.isCloud ? 2 : 0.5)
         }
     }
 }

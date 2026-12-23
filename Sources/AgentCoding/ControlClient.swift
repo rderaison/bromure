@@ -31,7 +31,16 @@ struct ControlClient {
     static var defaultRemote: (() -> ControlClient)?
 
     /// Whether this client rides a fat-client tunnel rather than the local socket.
-    var isRemote: Bool { socketPath.hasPrefix("ssh://") }
+    var isRemote: Bool { socketPath.hasPrefix("ssh://") || isCloud }
+    /// It is a Bromure Cloud environment's (`answered` is set).
+    var isCloud: Bool { answered != nil }
+
+    /// A Bromure Cloud environment's (RemoteTransport.client): told of each
+    /// answer (status, JSON, path, first asked at), it says whether to send
+    /// the same request again, because a server is starting for it.
+    var answered: ((Int, [String: Any], String, Date) -> Bool)?
+    /// The least time an answer is waited for (seconds).
+    var patience: TimeInterval = 0
 
     init(socketPath: String? = nil) {
         if socketPath == nil, let remote = ControlClient.defaultRemote {
@@ -102,6 +111,15 @@ struct ControlClient {
     func request(_ method: String, _ path: String, body: [String: Any]? = nil,
                  recvTimeoutSeconds: Int = 12,
                  extraHeaders: [(String, String)] = []) throws -> Response {
+        let since = Date()
+        while true {
+            let r = try requestOnce(method, path, body: body, recvTimeoutSeconds: recvTimeoutSeconds, extraHeaders: extraHeaders)
+            if answered?(r.status, r.json, path, since) != true { return r }
+        }
+    }
+
+    private func requestOnce(_ method: String, _ path: String, body: [String: Any]?,
+                             recvTimeoutSeconds: Int, extraHeaders: [(String, String)]) throws -> Response {
         let dialStart = Date()
         guard let fd = dial() else {
             if linkStats != nil {
@@ -126,8 +144,8 @@ struct ControlClient {
         // Over a measured remote link the bound adapts (never below the
         // caller's): a 200 ms+ WAN path with a relay's loss recovery can go
         // quiet for longer than a LAN ever does, without being down.
-        let idle = linkStats?.recvIdleTimeout(base: TimeInterval(max(1, recvTimeoutSeconds)))
-            ?? TimeInterval(max(1, recvTimeoutSeconds))
+        let idle = max(patience, linkStats?.recvIdleTimeout(base: TimeInterval(max(1, recvTimeoutSeconds)))
+            ?? TimeInterval(max(1, recvTimeoutSeconds)))
         var rcvTimeout = timeval(tv_sec: Int(idle), tv_usec: Int32((idle - idle.rounded(.down)) * 1_000_000))
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcvTimeout, socklen_t(MemoryLayout<timeval>.size))
         let started = Date()
@@ -232,6 +250,15 @@ struct ControlClient {
     /// owns the fd and must close it. Throws on non-200.
     func openStream(_ method: String, _ path: String, body: [String: Any],
                     headers: [String: String] = [:]) throws -> Int32 {
+        let since = Date()
+        while true {
+            if let fd = try openStreamOnce(method, path, body: body, headers: headers, since: since) { return fd }
+        }
+    }
+
+    /// nil: to be asked again (see `answered`).
+    private func openStreamOnce(_ method: String, _ path: String, body: [String: Any],
+                                headers: [String: String], since: Date) throws -> Int32? {
         guard let fd = dial() else { throw ClientError.agentNotRunning }
         let bodyData = try JSONSerialization.data(withJSONObject: body)
         var head = "\(method) \(path) HTTP/1.1\r\nHost: localhost\r\n"
@@ -244,7 +271,7 @@ struct ControlClient {
         // doesn't hang a terminal forever on connect ("some terminals don't
         // connect"). Cleared once the header lands, so an idle terminal — no
         // output for a while — is never dropped by a read timeout on the live fd.
-        let hs = linkStats?.recvIdleTimeout(base: 12) ?? 12
+        let hs = max(patience, linkStats?.recvIdleTimeout(base: 12) ?? 12)
         var hsTimeout = timeval(tv_sec: Int(hs), tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &hsTimeout, socklen_t(MemoryLayout<timeval>.size))
 
@@ -267,10 +294,13 @@ struct ControlClient {
             var rest = Data(); var b = [UInt8](repeating: 0, count: 4096)
             while true { let r = Darwin.read(fd, &b, b.count); if r <= 0 { break }; rest.append(contentsOf: b[0..<r]) }
             Darwin.close(fd)
-            let msg = ((try? JSONSerialization.jsonObject(with: rest)) as? [String: Any])?["error"] as? String
+            let json = (try? JSONSerialization.jsonObject(with: rest)) as? [String: Any]
+            if answered?(status, json ?? [:], path, since) == true { return nil }
+            let msg = json?["error"] as? String
                 ?? "request failed (HTTP \(status))"
             throw ClientError.transport(msg)
         }
+        _ = answered?(status, [:], path, since)
         // Handshake done — clear the read timeout for the live bidirectional
         // stream so an idle terminal is never disconnected by it.
         var noTimeout = timeval(tv_sec: 0, tv_usec: 0)

@@ -1,0 +1,295 @@
+import AppKit
+import SwiftUI
+
+// MARK: - A mirror of a Bromure Cloud environment
+//
+// What differs from a mirror of a Mac: its server may be starting, or full;
+// the account has limits; the session ends; and a window nobody looks at
+// leaves the environment asleep (CloudSleep.swift).
+
+/// The cloud's part of a RemoteHostController; nil for any other host.
+@MainActor
+@Observable
+final class CloudMirror {
+    let environment: CloudEnvironment
+    fileprivate(set) var link = CloudLink.State()
+    fileprivate(set) var asleep = false
+    /// "Sign in again" is under way, or why it failed.
+    fileprivate(set) var signingIn = false
+    fileprivate(set) var signInError: String?
+    /// The next poll of the timer's; none until the user asks when in the
+    /// far future.
+    @ObservationIgnored fileprivate var nextAsk = Date.distantPast
+    @ObservationIgnored fileprivate var failures = 0
+    @ObservationIgnored fileprivate var policy = CloudSleepPolicy(now: Date())
+    @ObservationIgnored fileprivate var timer: Timer?
+    @ObservationIgnored fileprivate var observers: [NSObjectProtocol] = []
+    @ObservationIgnored fileprivate var monitor: Any?
+    @ObservationIgnored let signIn = CloudSignIn()
+    /// The windows that show it (the mirror's, and those popped out of it).
+    @ObservationIgnored var windows: () -> [NSWindow] = { [] }
+
+    init(_ e: CloudEnvironment) { environment = e }
+
+    enum Screen: Equatable { case signedOut, noEnvironment, asleep, answer(CloudAnswer) }
+
+    /// What it shows for the link; nil: as for any other host.
+    func screen(connected: Bool) -> Screen? {
+        if asleep { return .asleep }
+        switch link.trouble {
+        case .signedOut?: return .signedOut
+        case .noEnvironment?: return .noEnvironment
+        default: break
+        }
+        if let a = link.answer { return .answer(a) }
+        return !connected && link.waiting ? .answer(.starting(ready: nil)) : nil
+    }
+
+    /// When to ask again by itself after a poll: at the usual pace, at the
+    /// starting one, ever more slowly, or not until the user says so.
+    static func pause(_ s: CloudLink.State, failures: Int) -> TimeInterval {
+        if s.trouble == .signedOut || s.trouble == .noEnvironment { return .infinity }
+        switch s.answer {
+        case .starting?: return CloudLink.askAgain
+        case .busy?, .refused?: return .infinity
+        case nil: return failures == 0 ? 0 : min(30, pow(2, Double(min(failures, 5)) - 1))
+        }
+    }
+}
+
+extension RemoteHostController {
+    func startCloud() {
+        guard let cloud, cloud.timer == nil else { return }
+        CloudSleep.set(false, host.id)
+        cloud.policy.wake(now: Date())
+        let t = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.cloudTick() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        cloud.timer = t
+        // Seen again, or used: it wakes at once.
+        cloud.observers = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                          NSApplication.didBecomeActiveNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if self?.cloud?.asleep == true { self?.cloudTick() } }
+            }
+        }
+        cloud.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] e in
+            if let self, let c = self.cloud, c.asleep, let w = e.window, c.windows().contains(where: { $0 === w }) { self.wakeCloud() }
+            return e
+        }
+    }
+
+    func stopCloud() {
+        guard let cloud else { return }
+        cloud.timer?.invalidate()
+        cloud.timer = nil
+        cloud.observers.forEach(NotificationCenter.default.removeObserver)
+        cloud.observers = []
+        cloud.monitor.map(NSEvent.removeMonitor)
+        cloud.monitor = nil
+        cloud.signIn.cancel()
+        CloudDialer.shared.closeHost(host.id)
+        CloudSleep.set(false, host.id)
+    }
+
+    private func cloudTick() {
+        guard let cloud else { return }
+        refreshCloud()
+        if cloud.policy.update(now: Date(), seen: CloudAttention.canSee(cloud.windows()), idle: CloudAttention.idle,
+                               busy: cloudBusy, down: cloud.failures > 0) {
+            setCloudAsleep(cloud.policy.asleep)
+        }
+    }
+
+    /// An agent works, or asked the user something.
+    private var cloudBusy: Bool {
+        sessionStore.sessions.contains { s in
+            switch SessionHome.bucket(for: s, in: listModel) {
+            case .working: return true
+            // Not one that merely failed or was signed out: it can wait.
+            case .needsYou: return s.providerError == nil && s.needsSignIn != true && (s.lastError ?? "").isEmpty
+            default: return false
+            }
+        }
+    }
+
+    func wakeCloud() {
+        guard let cloud, cloud.asleep else { return }
+        cloud.policy.wake(now: Date())
+        setCloudAsleep(false)
+    }
+
+    private func setCloudAsleep(_ on: Bool) {
+        guard let cloud, cloud.asleep != on else { return }
+        FatClientLog.log("cloud: \(host.connectLabel) \(on ? "left asleep" : "woken")")
+        // The gate first: what stops below may dial again on its way out.
+        CloudSleep.set(on, host.id)
+        cloud.asleep = on
+        if on {
+            endStateStream()
+            CloudDialer.shared.closeHost(host.id)
+        } else { retryCloud() }
+    }
+
+    /// Asks again now ("Try Again", signed in, woken).
+    func retryCloud() {
+        guard let cloud else { return }
+        cloud.failures = 0
+        cloud.nextAsk = .distantPast
+        CloudLink.shared(for: host.id).set { $0 = .init() }
+        refreshCloud()
+        pollOnce(force: true)
+    }
+
+    /// Whether this poll is to be left out.
+    func cloudHoldsPoll(force: Bool) -> Bool {
+        guard let cloud else { return false }
+        return cloud.asleep || (!force && cloud.nextAsk > Date())
+    }
+
+    /// After each poll. True: the cloud server itself answered, which says
+    /// nothing against the link.
+    func cloudPolled(ok: Bool) -> Bool {
+        guard let cloud else { return false }
+        refreshCloud()
+        guard !cloud.asleep else { return true }
+        let said = cloud.link.answer != nil
+        cloud.failures = ok || said ? 0 : cloud.failures + 1
+        let pause = CloudMirror.pause(cloud.link, failures: cloud.failures)
+        cloud.nextAsk = pause == .infinity ? .distantFuture : Date().addingTimeInterval(pause)
+        // Nothing asks until the user does: not the state feed either.
+        if pause == .infinity { endStateStream() }
+        return said
+    }
+
+    private func refreshCloud() {
+        guard let cloud else { return }
+        let now = CloudLink.shared(for: host.id).now
+        if cloud.link != now { cloud.link = now }
+    }
+
+    func clearCloudNotice() {
+        CloudLink.shared(for: host.id).set { $0.notice = nil }
+        refreshCloud()
+    }
+
+    func signInToCloudAgain() {
+        guard let cloud, !cloud.signingIn else { return }
+        cloud.signingIn = true
+        cloud.signInError = nil
+        Task { @MainActor [weak self] in
+            do {
+                let me = try await cloud.signIn.run(cloud.environment.base)
+                cloud.signingIn = false
+                // Someone else's sign-in, or an environment that is gone.
+                guard me.envs.contains(cloud.environment.env) else {
+                    CloudLink.shared(for: self?.host.id ?? UUID()).set { $0.trouble = .noEnvironment }
+                    self?.refreshCloud()
+                    return
+                }
+                self?.retryCloud()
+            } catch {
+                cloud.signingIn = false
+                cloud.signInError = error is CancellationError ? nil : error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - What the window says
+
+/// Over the stage: what only the user can mend, and a server that starts
+/// before anything was shown.
+struct CloudStatusView: View {
+    @Bindable var controller: RemoteHostController
+    let screen: CloudMirror.Screen
+    /// Leaves the mirror for the connect window.
+    var onLeave: () -> Void
+
+    var body: some View {
+        switch screen {
+        case .signedOut:
+            page("person.crop.circle.badge.exclamationmark", NSLocalizedString("Signed out", comment: "cloud"),
+                 controller.cloud?.signInError
+                    ?? String(format: NSLocalizedString("Your sign-in to %@ has ended.", comment: "cloud: server"), server)) {
+                if controller.cloud?.signingIn == true {
+                    ProgressView().controlSize(.small)
+                    Text("Finish signing in in your browser…").font(.callout).foregroundStyle(.secondary)
+                    Button("Cancel") { controller.cloud?.signIn.cancel() }
+                } else {
+                    leave
+                    Button("Sign In Again…") { controller.signInToCloudAgain() }.keyboardShortcut(.defaultAction)
+                }
+            }
+        case .noEnvironment:
+            page("icloud.slash", NSLocalizedString("This environment is gone", comment: "cloud"),
+                 String(format: NSLocalizedString("%1$@ has no environment “%2$@” for you.", comment: "cloud: server, environment"),
+                        server, controller.host.name)) { leave }
+        case .asleep:
+            page("moon.zzz", NSLocalizedString("Asleep", comment: "cloud"), Self.asleepText) {
+                Button("Wake") { controller.wakeCloud() }.keyboardShortcut(.defaultAction)
+            }
+        case .answer(.starting(let ready)):
+            VStack(spacing: 16) {
+                ProgressView().controlSize(.large)
+                StartingText(ready: ready)
+                Button("Cancel", action: onLeave).keyboardShortcut(.cancelAction)
+            }
+        case .answer(let a):
+            page(a.isBusy ? "server.rack" : "icloud.slash", a.text.title, a.text.detail) {
+                leave
+                if let u = a.manageURL {
+                    Button("Manage Plan…") { NSWorkspace.shared.open(u) }
+                }
+                Button("Try Again") { controller.retryCloud() }.keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+
+    static var asleepText: String {
+        NSLocalizedString("Nobody was looking, so Bromure stopped keeping it awake.", comment: "cloud")
+    }
+
+    private var server: String { controller.cloud?.environment.serverLabel ?? "" }
+    private var leave: some View { Button("Back to Servers", action: onLeave) }
+
+    private func page(_ symbol: String, _ title: String, _ detail: String,
+                      @ViewBuilder buttons: () -> some View) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(.secondary)
+            Text(title).font(.headline)
+            if !detail.isEmpty {
+                Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .frame(maxWidth: 420).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 10) { buttons() }.padding(.top, 4)
+        }
+    }
+
+    /// Counts the estimate down.
+    struct StartingText: View {
+        let ready: Date?
+        var alignment = HorizontalAlignment.center
+        var note = ""
+        var body: some View {
+            TimelineView(.periodic(from: .now, by: 5)) { _ in
+                let t = CloudAnswer.starting(ready: ready).text
+                VStack(alignment: alignment, spacing: 2) {
+                    Text(t.title).font(.system(size: 13, weight: .semibold))
+                    Text(t.detail + (note.isEmpty ? "" : " " + note)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+extension CloudAnswer {
+    var isBusy: Bool { if case .busy = self { return true } else { return false } }
+    var isStarting: Bool { if case .starting = self { return true } else { return false } }
+    /// Where to pay or change plans. Access turned off isn't to be bought.
+    var manageURL: URL? {
+        if case .refused(let code, _, let q) = self, code != "blocked" { return q?.manageURL } else { return nil }
+    }
+}

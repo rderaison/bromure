@@ -135,6 +135,10 @@ final class RemoteHostController {
         case needsKey
         /// The remote's host key no longer matches the pinned one.
         case hostKeyChanged
+#if os(macOS)
+        /// A Bromure Cloud environment's own states.
+        case cloud(CloudMirror.Screen)
+#endif
     }
 
     static func linkPresentation(connected: Bool, hasSnapshot: Bool,
@@ -148,8 +152,25 @@ final class RemoteHostController {
     }
 
     var linkPresentation: LinkPresentation {
-        Self.linkPresentation(connected: connected, hasSnapshot: hasSnapshot, verdict: linkVerdict)
+#if os(macOS)
+        if let s = cloud?.screen(connected: connected) { return .cloud(s) }
+#endif
+        return Self.linkPresentation(connected: connected, hasSnapshot: hasSnapshot, verdict: linkVerdict)
     }
+
+#if os(macOS)
+    /// For a Bromure Cloud environment (RemoteHostController+Cloud.swift).
+    let cloud: CloudMirror?
+    /// Stops the state feed; the next snapshot starts it again.
+    func endStateStream() {
+        guard stateStream != nil else { return }
+        stateStream?.stop()
+        stateStream = nil
+        // Not as a drop (setPushActive), which polls at once.
+        hasLivePush = false
+        if pollTimerBox.timer != nil { setPollInterval(0.75) }
+    }
+#endif
 
     /// Per-workspace tab models (live, shared into `VMEntry` by reference so the
     /// sidebar tab rows and the grid update together).
@@ -927,6 +948,9 @@ final class RemoteHostController {
 
     init(host: RemoteHost) {
         self.host = host
+#if os(macOS)
+        cloud = host.cloud.map(CloudMirror.init)
+#endif
         Self.liveHosts[host.id] = host
         let base = RemoteTransport.dir
             .appendingPathComponent("hosts", isDirectory: true)
@@ -960,6 +984,9 @@ final class RemoteHostController {
         // a pushed child) must not stack a second timer. The poll now runs for
         // the whole time a host is open, straight through child navigation.
         guard pollTimerBox.timer == nil else { return }
+#if os(macOS)
+        startCloud()
+#endif
         pollOnce()
         let t = Timer(timeInterval: 0.75, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.pollOnce(force: false) }
@@ -1008,6 +1035,7 @@ final class RemoteHostController {
         isStopped = true
         Self.liveHosts[host.id] = nil
 #if os(macOS)
+        defer { stopCloud() }
         // Nobody will report these again, and a reopened window is a new
         // controller that doesn't know it has them to clear.
         noteUnresponsive([])
@@ -1084,6 +1112,7 @@ final class RemoteHostController {
 
     /// What the measured path is, for the readout.
     private var linkPathLabel: String {
+        if let c = host.cloud { return c.serverLabel }
         guard let pid = host.peerDeviceID else { return "direct SSH" }
         switch P2PBroker.shared.cachedEndpoint(forPeer: pid)?.path {
         case .lan?: return "P2P LAN"
@@ -1172,6 +1201,9 @@ final class RemoteHostController {
     }
 
     func pollOnce(force: Bool = true) {
+#if os(macOS)
+        if cloudHoldsPoll(force: force) { return }
+#endif
         // Every tick re-evaluates the link, so a poll hanging on a dead link
         // still takes the mirror down once the hysteresis says so.
         if revision > 0 || health.consecutiveFailures > 0 { refreshLinkHealth() }
@@ -1202,6 +1234,10 @@ final class RemoteHostController {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.polling = false
+#if os(macOS)
+                // The cloud server's own word (starting, full, a limit).
+                if self.cloudPolled(ok: resp?.status == 200) { return }
+#endif
                 if let resp, resp.status == 200 {
                     if !self.connected { FatClientLog.log("poll: connected, status 200") }
                     self.noteLinkSuccess()
@@ -1291,6 +1327,9 @@ final class RemoteHostController {
     private func send(_ method: String, _ path: String, body: [String: Any]? = nil,
                       then refresh: Bool = true) {
         let host = self.host
+#if os(macOS)
+        wakeCloud()
+#endif
         // On its way from now — queued behind a poll included — until the
         // host answers (or the request fails).
         let token = beginOutgoing()
@@ -3853,15 +3892,19 @@ struct RemoteStagePlaceholderView: View {
 /// authorized on the remote.
 struct RemoteConnectionStatusView: View {
     @Bindable var controller: RemoteHostController
+    /// Leaves for the connect window (a cloud environment's screens).
+    var onLeave: () -> Void = {}
 
     /// Peer hosts get their directory name, not the cryptic "user@peer:<hex>".
     private var hostLabel: String {
-        controller.host.isPeer ? controller.host.name : controller.host.connectLabel
+        controller.host.displayLabel
     }
 
     var body: some View {
         VStack(spacing: 16) {
             switch controller.linkPresentation {
+            case .cloud(let screen):
+                CloudStatusView(controller: controller, screen: screen, onLeave: onLeave)
             case .live, .reconnecting:
                 // Reconnecting draws over the last content instead
                 // (RemoteReconnectingView); this screen stays hidden.
@@ -3873,7 +3916,11 @@ struct RemoteConnectionStatusView: View {
                      : "Can't reach \(hostLabel)")
                     .font(.headline)
                 if controller.lastError != nil {
-                    if controller.host.isPeer {
+                    if controller.host.isCloud {
+                        Text(NSLocalizedString("It keeps trying on its own.", comment: "cloud"))
+                            .foregroundStyle(.secondary)
+                        Button("Back to Servers", action: onLeave)
+                    } else if controller.host.isPeer {
                         // A peer's key was authorized at connect time; a drop
                         // here is transport. The controller is already tearing
                         // the dead path down and re-establishing it.
@@ -3951,12 +3998,50 @@ struct RemoteConnectionStatusView: View {
 struct RemoteReconnectingView: View {
     @Bindable var controller: RemoteHostController
 
+    /// A cloud environment that starts or sleeps behind what is shown, or a
+    /// server starting for something asked of it. No date: asleep.
+    private var cloudBanner: (starting: (date: Date?, note: String)?, Bool)? {
+        let before = NSLocalizedString("What you see is from before; it picks up again on its own.", comment: "cloud")
+        switch controller.linkPresentation {
+        case .cloud(.asleep): return (nil, true)
+        case .cloud(.answer(.starting(let d))): return ((d, before), true)
+        case .live:
+            if case .starting(let d)? = controller.cloud?.link.notice { return ((d, ""), true) }
+            return nil
+        default: return nil
+        }
+    }
+
     private var hostLabel: String {
-        controller.host.isPeer ? controller.host.name : controller.host.connectLabel
+        controller.host.displayLabel
     }
 
     var body: some View {
         ZStack(alignment: .top) {
+            if let c = cloudBanner {
+                HStack(spacing: 10) {
+                    if let ready = c.starting {
+                        ProgressView().controlSize(.small)
+                        CloudStatusView.StartingText(ready: ready.date, alignment: .leading, note: ready.note)
+                    } else {
+                        Image(systemName: "moon.zzz").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(NSLocalizedString("Asleep", comment: "cloud")).font(.system(size: 13, weight: .semibold))
+                            Text(NSLocalizedString("What you see is from before. It wakes when you use it.", comment: "cloud"))
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 420)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08)))
+                .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+                .padding(.top, 18)
+            }
             if controller.linkPresentation == .reconnecting {
                 Color.platformWindowBackground.opacity(0.25)
                     .allowsHitTesting(false)
@@ -4739,6 +4824,7 @@ final class RemoteHostWindow: NSWindow {
         controller.onRegistrationTerminalClosed = { [weak self] in
             self?.closeRegistrationTerminal()
         }
+        controller.cloud?.windows = { [weak self] in self.map { [$0] + Array($0.popOutWindows.values) } ?? [] }
         controller.start()
         let t = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshStageIfNeeded() }
@@ -5162,7 +5248,11 @@ final class RemoteHostWindow: NSWindow {
                 self.sidebarWidthConstraint.constant, forKey: Self.sidebarWidthKey)
         }
         // Connection-status overlay covers the stage until we're connected.
-        statusHost = NSHostingView(rootView: RemoteConnectionStatusView(controller: controller))
+        statusHost = NSHostingView(rootView: RemoteConnectionStatusView(controller: controller) { [weak self] in
+            // The connect window first: the last window closed may quit.
+            (NSApp.delegate as? ACAppDelegate)?.promptConnectRemoteHost()
+            self?.close()
+        })
         statusHost.translatesAutoresizingMaskIntoConstraints = false
         // The overlay is fully pinned to the stage — its SwiftUI content must
         // never impose intrinsic/min-size constraints, or a long status message
@@ -10019,6 +10109,28 @@ final class RemoteHostWindow: NSWindow {
         }
     }
 
+    /// A cloud environment that starts or sleeps, with what it last showed
+    /// still there: a banner over it, not a screen in its place.
+    private var cloudOverContent: Bool {
+        guard controller.hasSnapshot, case .cloud(let s) = controller.linkPresentation else { return false }
+        if case .answer(let a) = s { return a.isStarting }
+        return s == .asleep
+    }
+
+    /// What the cloud server refused (a VM past the limit), said once.
+    private func presentCloudNotice() {
+        guard let n = controller.cloud?.link.notice, !n.isStarting, attachedSheet == nil else { return }
+        controller.clearCloudNotice()
+        let a = NSAlert()
+        a.messageText = n.text.title
+        a.informativeText = n.text.detail
+        a.addButton(withTitle: NSLocalizedString("OK", comment: "button"))
+        if n.manageURL != nil { a.addButton(withTitle: NSLocalizedString("Manage Plan…", comment: "cloud")) }
+        a.beginSheetModal(for: self) { r in
+            if r == .alertSecondButtonReturn, let u = n.manageURL { NSWorkspace.shared.open(u) }
+        }
+    }
+
     /// When the selected workspace's active tab changes on the remote, follow it.
     private func refreshStageIfNeeded() {
         // Toggle the "not connected" overlay on/off (independent of revision so
@@ -10033,7 +10145,7 @@ final class RemoteHostWindow: NSWindow {
         }
         let presentation = controller.linkPresentation
         let reconnecting = presentation == .reconnecting
-        let contentShown = presentation == .live || reconnecting
+        let contentShown = presentation == .live || reconnecting || cloudOverContent
         statusHost?.isHidden = contentShown
         for v in stage.subviews where v !== policyDrawerHost { v.isHidden = !contentShown }
         // The drawer: shown only while open (and the content is).
@@ -10041,7 +10153,9 @@ final class RemoteHostWindow: NSWindow {
         // The banner (down) or the slow-link pill. Non-blocking either way:
         // focus stays where the user left it — a terminal has its own
         // reconnect, and a blip shouldn't cost them a click back in.
-        let showOverlay = reconnecting || (presentation == .live && controller.linkSlow)
+        let showOverlay = reconnecting || (presentation == .live && controller.linkSlow) || cloudOverContent
+            || (presentation == .live && controller.cloud?.link.notice?.isStarting == true)
+        presentCloudNotice()
         if reconnectHost.isHidden == showOverlay {
             reconnectHost.isHidden = !showOverlay
         }
@@ -10275,7 +10389,9 @@ final class StateStream: @unchecked Sendable {
     }
     private func deliverActive(_ active: Bool) {
         DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated { self?.controller?.setPushActive(active) }
+            // Stopped by the controller: no drop to make up for.
+            guard let self, active || !self.isStopped else { return }
+            MainActor.assumeIsolated { self.controller?.setPushActive(active) }
         }
     }
 }

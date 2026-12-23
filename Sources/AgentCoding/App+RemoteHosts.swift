@@ -202,6 +202,7 @@ extension ACAppDelegate {
         if let w = remoteConnectWindow {
             w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return
         }
+        CloudServers.shared.reload()
         let model = RemoteConnectModel(existing: existing) { [weak self] host in
             self?.remoteConnectWindow?.close()
             self?.remoteConnectWindow = nil

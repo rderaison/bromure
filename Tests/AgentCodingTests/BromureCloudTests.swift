@@ -1,0 +1,400 @@
+import Foundation
+import Testing
+@testable import bromure_ac
+
+private final class Log: @unchecked Sendable {
+    private let lock = NSLock(); private var items: [String] = []
+    func add(_ s: String) { lock.withLock { items.append(s) } }
+    var all: [String] { lock.withLock { items } }
+}
+
+private func until(_ seconds: TimeInterval = 10, _ ok: () -> Bool) -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end { if ok() { return true }; Thread.sleep(forTimeInterval: 0.02) }
+    return ok()
+}
+
+/// Serialized: they share the token store.
+@Suite("Bromure Cloud", .serialized)
+struct BromureCloudTests {
+    let token = "tok_0123456789abcdefghijklmnop"
+    init() { CloudTokenStore.memory = CloudTokenStore.memory ?? .init() }
+
+    private func signedIn(_ m: MockCloud, expires: Date? = nil) -> RemoteHost {
+        _ = CloudTokenStore.save(.init(token: token, who: "a@example.com", expires: expires), for: m.base)
+        return .cloudHost(.init(base: m.base, env: "main \(UUID().uuidString.prefix(6))"))
+    }
+
+    // MARK: Addresses and hosts
+
+    @Test("An address is https, and a server's only")
+    func addresses() throws {
+        #expect(try BromureCloud.origin(" Cloud.Example.com/ ") == "https://cloud.example.com")
+        #expect(try BromureCloud.origin("https://a.example:443") == "https://a.example")
+        #expect(try BromureCloud.origin("https://a.example:8443") == "https://a.example:8443")
+        #expect(try BromureCloud.origin("http://127.0.0.1:9") == "http://127.0.0.1:9")
+        for bad in ["", "http://a.example", "ftp://a.example", "https://u:p@a.example", "https://a.example/x", "https://a.example?x=1",
+                    "https://a.example#x", "https://", "https://a b", "http://127.0.0.1.evil.example", "http://localhost.evil.example"] {
+            #expect(throws: CloudError.self) { try BromureCloud.origin(bad) }
+        }
+        #expect(try BromureCloud.streamURL(.init(base: "https://a.example", env: "x/../y")).absoluteString == "wss://a.example/v1/envs/x%2F..%2Fy/stream")
+    }
+
+    @Test("Hosts saved before still read, and a cloud one holds no secret and no SSH way in")
+    func hosts() throws {
+        let old = #"[{"id":"6E2E9A2C-52E9-4F6C-9C43-2C7A4B7C0F01","name":"mini","address":"10.0.0.2","port":2222,"user":"me"}]"#
+        let h = try JSONDecoder().decode([RemoteHost].self, from: Data(old.utf8))
+        #expect(h[0].cloud == nil && h[0].kind == .direct && h[0].sshDestination == "me@10.0.0.2")
+        let c = RemoteHost.cloudHost(.init(base: CloudEnvironment.bromure, env: "main"))
+        #expect(c.sshDestination == nil && c.connectLabel == "main on Bromure Cloud" && c.displayLabel == "main")
+        #expect(c.id == RemoteHost.cloudHost(c.cloud!).id && c.id != RemoteHost.cloudHost(.init(base: "https://b.example", env: "main")).id)
+        #expect(try JSONDecoder().decode(RemoteHost.self, from: JSONEncoder().encode(c)) == c)
+        // The ids peers already have.
+        #expect(RemoteHost.stablePeerID("dev-1") == RemoteHost.stablePeerID("dev-1"))
+    }
+
+    // MARK: Sign-in
+
+    @Test("The page is asked with S256, and only this sign-in's own return gives its code")
+    func returns() throws {
+        let p = BromureCloud.Pending(base: "https://a.example")
+        let q = Dictionary(uniqueKeysWithValues: URLComponents(url: try p.page(), resolvingAgainstBaseURL: false)!.queryItems!.map { ($0.name, $0.value!) })
+        #expect(q["client_id"] == "bromure" && q["redirect_uri"] == "bromure-client://signin" && q["code_challenge_method"] == "S256")
+        #expect(q["code_challenge"] == p.challenge && p.challenge.count == 43 && p.verifier.count == 43 && q["state"] == p.state)
+        #expect(!(try p.page().absoluteString.contains(p.verifier)))
+        #expect(BromureCloud.Pending(base: "https://a.example").state != p.state)
+        func back(_ s: String) -> String? { p.code(from: URL(string: s)!) }
+        let ok = "state=\(p.state)&iss=https://a.example"
+        #expect(back("bromure-client://signin?code=c1&\(ok)") == "c1")
+        #expect(back("bromure-client://signin?code=c1&state=other&iss=https://a.example") == nil)
+        #expect(back("bromure-client://signin?code=c1&state=\(p.state)&iss=https://b.example") == nil)
+        #expect(back("bromure-client://signin?code=c1&state=\(p.state)") == nil)
+        #expect(back("bromure-client://other?code=c1&\(ok)") == nil)
+        #expect(back("other://signin?code=c1&\(ok)") == nil)
+        #expect(back("bromure-client://signin?\(ok)") == nil)
+        #expect(back("bromure-client://signin?code=c1&code=c2&\(ok)") == nil)
+    }
+
+    @Test("A code is traded for a token, kept for its server, and given back at sign-out")
+    func redeem() async throws {
+        let m = MockCloud(); let t = token
+        m.api = { r in
+            switch (r.method, r.path) {
+            case ("POST", "/v1/auth/token"): return (200, ["token": t, "expiresAt": "2099-01-02T03:04:05.123456789Z", "user": ["id": "u", "email": "a@example.com"], "session": "s", "envs": [["name": "main"]]], [:])
+            case ("GET", "/v1/me"): return r.headers["authorization"] == "Bearer " + t ? (200, ["user": ["email": "a@example.com"], "envs": [["name": "main"], ["name": "two"]]], [:]) : (401, ["code": "signed_out"], [:])
+            case ("DELETE", "/v1/me/session"): return (200, [:], [:])
+            default: return nil
+            }
+        }
+        let p = BromureCloud.Pending(base: m.base)
+        let me = try await BromureCloud.redeem("c1", p, device: "Mac")
+        #expect(me.who == "a@example.com" && me.envs == ["main"])
+        let sent = m.requests[0]
+        #expect(sent.json["code_verifier"] as? String == p.verifier && sent.json["redirect_uri"] as? String == "bromure-client://signin" && sent.json["device"] as? String == "Mac")
+        #expect(sent.headers["authorization"] == nil)
+        #expect(CloudTokenStore.load(m.base)?.expires.map { $0 > Date() } == true)
+        #expect(try await BromureCloud.me(m.base).envs == ["main", "two"])
+        await BromureCloud.signOut(m.base)
+        #expect(CloudTokenStore.load(m.base) == nil)
+        #expect(m.requests.last?.method == "DELETE" && m.requests.last?.headers["authorization"] == "Bearer " + token)
+        await #expect(throws: BromureCloud.signedOut) { try await BromureCloud.me(m.base) }
+    }
+
+    @Test("The token isn't sent on to where a server redirects")
+    func redirects() async throws {
+        let m = MockCloud(), other = MockCloud()
+        let there = other.base
+        m.api = { _ in (302, [:], ["Location": there + "/v1/me"]) }
+        m.refuse = { _ in (302, [:], ["Location": there + "/x"]) }
+        let h = signedIn(m)
+        await #expect(throws: CloudError.self) { try await BromureCloud.me(m.base) }
+        #expect(CloudDialer.shared.dial(host: h) == nil)
+        #expect(other.requests.isEmpty)
+    }
+
+    // MARK: Streams
+
+    @Test("A request goes out as on an SSH channel, and its answer ends with the stream")
+    func request() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in
+            guard let r = s.request() else { return }
+            log.add(r.head)
+            s.answer(200, ["vms": [], "echo": String(decoding: r.body, as: UTF8.self)], length: false)
+        }
+        let h = signedIn(m)
+        let r = try RemoteTransport.client(for: h).request("POST", "/x", body: ["a": 1])
+        #expect(r.status == 200 && r.json["echo"] as? String == #"{"a":1}"#)
+        #expect(log.all[0].hasPrefix("POST /x HTTP/1.1\r\n") && !log.all[0].contains(token))
+        let up = m.requests[0]
+        #expect(up.path == "/v1/envs/\(ControlClient.encodeSegment(h.cloud!.env))/stream")
+        #expect(up.headers["authorization"] == "Bearer " + token && up.headers["sec-websocket-protocol"] == "bromure.control.v1")
+        #expect(CloudLink.shared(for: h.id).now == .init())
+        // One connection a request, all let go.
+        _ = try RemoteTransport.bulkClient(for: h).request("GET", "/y")
+        #expect(m.requests.count == 2)
+        #expect(until { CloudDialer.shared.openCount == 0 })
+    }
+
+    @Test("Half-closed, a stream still brings the rest; closed, it goes")
+    func halfClose() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in
+            while let x = s.next() { log.add(x.text ? "text:" + String(decoding: x.data, as: UTF8.self) : String(decoding: x.data, as: UTF8.self)); if x.text { break } }
+            s.send("late"); Thread.sleep(forTimeInterval: 0.2); s.send(" answer")
+            while s.next() != nil {}
+            log.add("gone")
+        }
+        let fd = try #require(CloudDialer.shared.dial(host: signedIn(m)))
+        _ = Darwin.write(fd, "hi", 2)
+        #expect(until { log.all == ["hi"] })
+        Darwin.shutdown(fd, SHUT_WR)
+        var got = Data(), b = [UInt8](repeating: 0, count: 64)
+        while got.count < 11 { let n = Darwin.read(fd, &b, 64); if n <= 0 { break }; got.append(contentsOf: b[0..<n]) }
+        #expect(String(decoding: got, as: UTF8.self) == "late answer" && log.all == ["hi", "text:eof"])
+        // Quiet and half-closed: only a full close tells.
+        Darwin.close(fd)
+        #expect(until { log.all.last == "gone" })
+    }
+
+    @Test("A stalled reader holds the server back and loses nothing")
+    func backpressure() throws {
+        let m = MockCloud(); let log = Log()
+        let chunk = Data((0..<65536).map { UInt8(truncatingIfNeeded: $0 &* 31) }), total = 64 << 20
+        m.stream = { s in
+            var sent = 0
+            while sent < total { s.send(chunk); sent += chunk.count; log.add("") }
+        }
+        let fd = try #require(CloudDialer.shared.dial(host: signedIn(m)))
+        Thread.sleep(forTimeInterval: 1.5)
+        let held = log.all.count * chunk.count
+        #expect(held < 24 << 20, "sent \(held >> 20) MB to a reader that read nothing")
+        var n = 0, b = [UInt8](repeating: 0, count: 1 << 17), right = true
+        while n < total {
+            let r = Darwin.read(fd, &b, b.count)
+            if r <= 0 { break }
+            right = right && b[0] == chunk[n % 65536] && b[r - 1] == chunk[(n + r - 1) % 65536]
+            n += r
+        }
+        Darwin.close(fd)
+        #expect(n == total && right)
+    }
+
+    @Test("The server's pings are answered while nobody reads")
+    func pings() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in
+            for _ in 0..<8 { s.send(Data(count: 65536)) }
+            log.add(s.ping("still there?") ?? "no")
+            _ = s.next()
+        }
+        let fd = try #require(CloudDialer.shared.dial(host: signedIn(m)))
+        #expect(until(5) { log.all == ["still there?"] })
+        Darwin.close(fd)
+    }
+
+    @Test("A forward's bytes begin right after its answer's head; a refused one is none")
+    func forward() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in
+            guard let r = s.request() else { return }
+            log.add(r.head.components(separatedBy: " ")[1] + " " + String(decoding: r.body, as: UTF8.self))
+            if r.head.contains("/fatclient/browser-mcp") { s.answer(404, ["error": "no"]); return }
+            // The head and the first bytes in one message, and the head's end split.
+            s.send("HTTP/1.1 200 OK\r\nConnection: close\r"); s.send("\n\r\nSSH-2.0-x\r\n\r\n")
+            while let x = s.next(), !x.text { s.send(x.data) }
+        }
+        let h = signedIn(m)
+        let fd = try #require(RemoteTransport.forwardDial(host: h, ip: "10.1.2.3", port: 22))
+        _ = Darwin.write(fd, "ping", 4)
+        var got = "", b = [UInt8](repeating: 0, count: 64)
+        while got.utf8.count < 17 { let n = Darwin.read(fd, &b, 64); if n <= 0 { break }; got += String(decoding: b[0..<n], as: UTF8.self) }
+        #expect(got == "SSH-2.0-x\r\n\r\nping")
+        Darwin.close(fd)
+        #expect(RemoteTransport.browserMCPDial(host: h, vm: "v1") == nil)
+        let udp = RemoteTransport.forwardDialUDP(host: h, ip: "10.1.2.3"); udp.map { _ = Darwin.close($0) }
+        #expect(log.all.contains(#"/fatclient/browser-mcp {"vm":"v1"}"#) && log.all.contains { $0.contains(#""udp":true"#) })
+        #expect(RemoteTransport.delegationMCPDial(host: h) == nil && m.requests.count == 3)
+    }
+
+    @Test("A session over: signed out, its token forgotten, nothing sent after; one signed in since stays")
+    func signedOut() throws {
+        let m = MockCloud()
+        m.refuse = { _ in (401, ["code": "signed_out", "error": "sign in"], [:]) }
+        let h = signedIn(m)
+        #expect(throws: (any Error).self) { try RemoteTransport.client(for: h).request("GET", "/state") }
+        #expect(CloudLink.shared(for: h.id).now.trouble == .signedOut && CloudTokenStore.load(m.base) == nil)
+        #expect(CloudDialer.shared.dial(host: h) == nil && m.requests.count == 1)
+        _ = signedIn(m, expires: Date().addingTimeInterval(-1))
+        #expect(CloudDialer.shared.dial(host: h) == nil && m.requests.count == 1)
+        _ = signedIn(m)
+        CloudTokenStore.forget(m.base, token: "an older one")
+        #expect(CloudTokenStore.load(m.base) != nil)
+        m.refuse = { _ in (404, ["code": "no_env"], [:]) }
+        #expect(CloudDialer.shared.dial(host: h) == nil && CloudLink.shared(for: h.id).now.trouble == .noEnvironment)
+        // Something else that takes WebSockets isn't a cloud server.
+        m.refuse = { _ in nil }; m.proto = nil
+        #expect(CloudDialer.shared.dial(host: h) == nil && CloudLink.shared(for: h.id).now.trouble == .unreachable)
+    }
+
+    @Test("A stream ends when its session does")
+    func expiry() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in while s.next() != nil {}; log.add("gone") }
+        let fd = try #require(CloudDialer.shared.dial(host: signedIn(m, expires: Date().addingTimeInterval(1))))
+        var b: UInt8 = 0
+        #expect(Darwin.read(fd, &b, 1) == 0)
+        Darwin.close(fd)
+        #expect(until { log.all == ["gone"] })
+    }
+
+    // MARK: Servers that start, and limits
+
+    @Test("A server starting: the state's caller hears it at once, another request is sent again")
+    func starting() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in
+            guard let r = s.request() else { return }
+            log.add(r.head.components(separatedBy: " ")[1])
+            log.all.filter { $0 == "/vms/a/start" }.count > 1 && r.head.contains("/start") ? s.answer(200, ["ok": true])
+                : s.answer(503, ["code": "starting", "error": "a server is starting", "details": ["seconds": 40]])
+        }
+        let h = signedIn(m), link = CloudLink.shared(for: h.id)
+        #expect(try RemoteTransport.client(for: h).request("GET", "/state").status == 503)
+        guard case .starting(let ready?)? = link.now.answer else { Issue.record("not starting"); return }
+        #expect(CloudAnswer.estimate(ready) == "Less than a minute.")
+        let t = Date()
+        #expect(try RemoteTransport.client(for: h).request("POST", "/vms/a/start").status == 200)
+        #expect(Date().timeIntervalSince(t) >= CloudLink.askAgain && log.all.count == 3)
+        #expect(link.now.notice == nil && link.now.answer != nil)
+    }
+
+    @Test("Limits say what runs; plans and money only with billing")
+    func limits() {
+        let q: [String: Any] = ["maxVMs": 2, "canStart": false, "running": [["id": "1", "name": "api"], ["id": "2", "name": ""]], "manageURL": "https://pay.example"]
+        func say(_ s: Int, _ c: String, _ d: [String: Any]) -> String {
+            let t = CloudAnswer(status: s, json: ["code": c, "error": "e", "details": d])!.text; return t.title + " " + t.detail }
+        #expect(say(409, "limit", q) == "You can run 2 VMs at once Running: api, 2. Suspend one to free a slot.")
+        #expect(say(409, "limit", q.merging(["billing": true]) { $1 }).hasPrefix("Your plan runs 2 VMs at once"))
+        #expect(say(402, "unpaid", ["billing": true, "stage": "none"]).hasPrefix("Choose a plan"))
+        for x in [say(402, "unpaid", ["billing": false]), say(402, "unpaid", [:]), say(403, "blocked", ["billing": true])] {
+            #expect(x == "Your access is turned off Ask whoever runs this server.")
+        }
+        #expect(CloudQuota(q)?.manageURL == nil)
+        #expect(CloudQuota(["billing": true, "manageURL": "javascript:x"])?.manageURL == nil)
+        // A daemon's own errors aren't the cloud's.
+        for (s, c) in [(503, "host_down"), (409, "exists"), (200, "limit"), (404, "")] { #expect(CloudAnswer(status: s, json: ["code": c]) == nil) }
+        #expect(CloudAnswer(status: 507, json: ["code": "no_capacity"])?.text.title == "All servers are busy")
+        #expect(CloudAnswer.estimate(Date().addingTimeInterval(-100)) == "Any moment now.")
+    }
+
+    // MARK: Asleep
+
+    @Test("Asleep, nothing goes out, and what was open ends; a crashed app's sleep doesn't count")
+    func asleep() throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in while s.next() != nil {}; log.add("gone") }
+        let h = signedIn(m)
+        let fd = try #require(CloudDialer.shared.dial(host: h))
+        CloudSleep.set(true, h.id)
+        let dir = RemoteTransport.dir.appendingPathComponent("hosts/\(h.id.uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // As in a terminal's process, which only has the file to go by.
+        #expect(until { log.all == ["gone"] })
+        Darwin.close(fd)
+        let before = m.requests.count
+        #expect(CloudDialer.shared.dial(host: h) == nil && RemoteTransport.forwardDial(host: h, ip: "10.0.0.1", port: 1) == nil)
+        #expect(m.requests.count == before)
+        try Data("99999999".utf8).write(to: dir.appendingPathComponent("asleep"))
+        #expect(!CloudSleep.isAsleep(h.id))
+    }
+
+    @Test("When to leave it asleep, and when to wake it")
+    func policy() {
+        let t0 = Date()
+        func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+        var p = CloudSleepPolicy(now: t0)
+        func turn(_ s: TimeInterval, seen: Bool, idle: TimeInterval, busy: Bool = false, down: Bool = false) -> Bool {
+            p.update(now: at(s), seen: seen, idle: idle, busy: busy, down: down)
+        }
+        // Seen, and someone there: never.
+        #expect(!turn(5000, seen: true, idle: 1))
+        // Out of sight, but an agent works.
+        #expect(!turn(5700, seen: false, idle: 0, busy: true))
+        #expect(turn(5701, seen: false, idle: 0) && p.asleep)
+        // Typing elsewhere doesn't wake it; seeing it does.
+        #expect(!turn(5800, seen: false, idle: 0))
+        #expect(!turn(5801, seen: true, idle: 300))
+        #expect(turn(5802, seen: true, idle: 0) && !p.asleep)
+        // In plain sight with nobody at the Mac.
+        #expect(!turn(6400, seen: true, idle: 598))
+        #expect(turn(6403, seen: true, idle: 601))
+        p.wake(now: at(6500))
+        // A drop nobody sees isn't mended, unless an agent works.
+        #expect(!turn(6501, seen: false, idle: 0, busy: true, down: true))
+        #expect(turn(6502, seen: false, idle: 0, down: true))
+    }
+
+    // MARK: The windows
+
+    @Test("What a mirror shows, and when it asks again")
+    @MainActor func screens() {
+        let c = CloudMirror(.init(base: "https://x.example", env: "main"))
+        #expect(c.screen(connected: false) == nil && c.screen(connected: true) == nil)
+        var s = CloudLink.State()
+        #expect(CloudMirror.pause(s, failures: 0) == 0)
+        #expect([1, 2, 3, 9].map { CloudMirror.pause(s, failures: $0) } == [1, 2, 4, 16])
+        s.answer = .starting(ready: nil)
+        #expect(CloudMirror.pause(s, failures: 3) == CloudLink.askAgain)
+        s.answer = CloudAnswer(status: 507, json: ["code": "no_capacity"])
+        #expect(s.answer != nil && CloudMirror.pause(s, failures: 0) == .infinity)
+        s = .init(); s.trouble = .signedOut
+        #expect(CloudMirror.pause(s, failures: 0) == .infinity)
+        s.trouble = .unreachable
+        #expect(CloudMirror.pause(s, failures: 1) == 1)
+    }
+
+    @Test("Signing in from the list, cancelled, late and remembered")
+    @MainActor func servers() async throws {
+        let m = MockCloud(); let t = token
+        m.api = { r in
+            r.path == "/v1/auth/token"
+                ? (200, ["token": t, "user": ["email": "a@example.com"], "envs": [["name": "main"], ["name": "two"]]], [:]) : (200, [:], [:])
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("clouds-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file); CloudSignIn.browse = nil }
+        let list = CloudServers(file: file)
+        #expect(list.servers.map(\.base) == [CloudEnvironment.bromure])
+        #expect(throws: CloudError.self) { try list.add("http://elsewhere.example") }
+        #expect(try list.add(m.base + "/") == m.base)
+        func mine() -> CloudServers.Server? { list.servers.first { $0.base == m.base } }
+
+        // The user cancels here; the page comes back anyway.
+        let gate = Log()
+        func back(_ page: URL) -> URL {
+            let state = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+            return URL(string: "bromure-client://signin?code=c&state=\(state)&iss=\(m.base)")!
+        }
+        CloudSignIn.browse = { page in
+            while gate.all.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
+            return back(page)
+        }
+        let first = Task { await list.signIn(m.base) }
+        while mine()?.status != .signingIn { try await Task.sleep(nanoseconds: 5_000_000) }
+        list.cancelSignIn(m.base)
+        gate.add("back")
+        await first.value
+        #expect(mine()?.status == .signedOut(error: nil) && m.requests.isEmpty)
+
+        await list.signIn(m.base)
+        #expect(mine()?.status == .signedIn && mine()?.envs == ["main", "two"] && mine()?.who == "a@example.com")
+        // The next launch: known without asking the server.
+        let n = m.requests.count
+        let next = CloudServers(file: file)
+        #expect(next.servers.last == mine() && m.requests.count == n)
+        #expect(!String(decoding: try Data(contentsOf: file), as: UTF8.self).contains(t))
+        await list.remove(m.base)
+        #expect(m.requests.last?.method == "DELETE" && CloudTokenStore.load(m.base) == nil)
+        #expect(CloudServers(file: file).servers.count == 1)
+    }
+}

@@ -261,6 +261,12 @@ final class RemoteConnectModel {
         onConnected(host)
     }
 
+    #if os(macOS)
+    /// A cloud environment has nothing to agree on first: its window opens,
+    /// and says what the server is up to.
+    func connect(toCloud e: CloudEnvironment) { onConnected(CloudServers.open(e)) }
+    #endif
+
     // MARK: - bromure.io account (P2P directory)
 
     /// Identity + sign-in live in the shared coordinator; the connect window
@@ -560,6 +566,9 @@ struct RemoteConnectView: View {
     @State private var selection: String?
     /// True while the add/edit details form is showing instead of the picker.
     @State private var showingForm: Bool
+    /// The form for a cloud server of one's own.
+    @State private var showingCloudForm = false
+    private var clouds: CloudServers { .shared }
     /// Client only (ClientOnlyMode): back to the setup wizard to run agents
     /// on this Mac. nil hides the link.
     var onSetUpLocal: (() -> Void)?
@@ -574,7 +583,7 @@ struct RemoteConnectView: View {
     }
 
     private var savedHosts: [RemoteHost] {
-        RemoteHostStore.shared.hosts.sorted {
+        RemoteHostStore.shared.hosts.filter { !$0.isCloud }.sorted {
             ($0.lastConnected ?? .distantPast) > ($1.lastConnected ?? .distantPast)
         }
     }
@@ -604,6 +613,11 @@ struct RemoteConnectView: View {
     @ViewBuilder private var editing: some View {
         if showingForm {
             form
+        } else if showingCloudForm {
+            CloudServerForm(onBack: { showingCloudForm = false }) { base in
+                showingCloudForm = false
+                Task { await clouds.signIn(base) }
+            }
         } else {
             picker
         }
@@ -615,15 +629,11 @@ struct RemoteConnectView: View {
 
     private var picker: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Mirror another Mac running Bromure — its grid, workspaces, tabs and automations. Sign in to reach your servers from anywhere, or add one directly by address on your LAN.")
+            Text("Mirror another Bromure — its sessions, workspaces and automations. Open a cloud environment, sign in to reach your own servers from anywhere, or add one by address.")
                 .foregroundStyle(.secondary).font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if hasAnyServer {
-                serverList
-            } else {
-                emptyState
-            }
+            serverList
             if let err = model.p2pError {
                 Text(err).font(.caption).foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
@@ -673,11 +683,22 @@ struct RemoteConnectView: View {
             let id = String(sel.dropFirst(5))
             return model.p2pServers.first(where: { $0.id == id })?.online ?? false
         }
-        return sel.hasPrefix("host:")
+        return sel.hasPrefix("host:") || selectedCloud != nil
+    }
+
+    private var selectedCloud: CloudEnvironment? {
+        clouds.servers.flatMap { s in s.envs.map { CloudEnvironment(base: s.base, env: $0) } }
+            .first { CloudServerSection.tag($0) == selection }
     }
 
     private var serverList: some View {
         List(selection: $selection) {
+            ForEach(clouds.servers) { s in
+                CloudServerSection(server: s, selection: $selection) { model.connect(toCloud: $0) }
+            }
+            if !hasAnyServer {
+                Section(model.signedIn ? "My servers · bromure.io" : "My servers") { emptyState }
+            }
             if model.signedIn && !model.p2pServers.isEmpty {
                 Section("My servers · bromure.io") {
                     ForEach(model.p2pServers) { s in
@@ -694,7 +715,7 @@ struct RemoteConnectView: View {
             }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
-        .frame(height: 190)
+        .frame(height: 230)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
         .onAppear {
@@ -703,34 +724,30 @@ struct RemoteConnectView: View {
                     selection = "peer:\(s.id)"
                 } else if let h = savedHosts.first {
                     selection = "host:\(h.id.uuidString)"
+                } else if let e = clouds.servers.lazy.compactMap({ s in s.envs.first.map { CloudEnvironment(base: s.base, env: $0) } }).first {
+                    selection = CloudServerSection.tag(e)
                 }
             }
         }
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
+        HStack(spacing: 10) {
             if model.signedIn && model.directoryLoading {
                 // First fetch in flight — an empty list here isn't "no
                 // servers", it's "not answered yet".
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).frame(width: 20)
                 Text("Looking for your servers…")
-                    .font(.callout).foregroundStyle(.secondary)
             } else {
-                Image(systemName: "macmini").font(.system(size: 30)).foregroundStyle(.tertiary)
+                Image(systemName: "macmini").font(.system(size: 16)).frame(width: 20)
                 Text(model.signedIn
                      ? "No servers in your workspace yet.\nEnable Remote Access on the Mac you want to reach, or add one by address."
                      : "Sign in with bromure.io to see your servers, or add one by address.")
-                    .multilineTextAlignment(.center)
-                    .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 190)
-        .background(Color.primary.opacity(0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.12)))
+        .font(.callout).foregroundStyle(.secondary)
+        .padding(.vertical, 3)
     }
 
     /// bromure.io account row: sign-in button, or the signed-in workspace with
@@ -764,13 +781,18 @@ struct RemoteConnectView: View {
                 Button("Sign in with bromure.io") { model.signIn() }
                 Spacer()
             }
+            Button("Other Server…") { showingCloudForm = true }
+                .buttonStyle(.link)
+                .help("Add a server that hosts Bromure environments, by its https address")
         }
         .font(.callout)
     }
 
     private func connectSelected() {
         guard let sel = selection else { return }
-        if sel.hasPrefix("peer:") {
+        if let e = selectedCloud {
+            model.connect(toCloud: e)
+        } else if sel.hasPrefix("peer:") {
             let id = String(sel.dropFirst(5))
             // Only a reachable server — an offline one's grant is refused.
             if let s = model.p2pServers.first(where: { $0.id == id }), s.online {

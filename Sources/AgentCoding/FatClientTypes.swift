@@ -70,6 +70,23 @@ private enum FatClientSystemLog {
 
 // MARK: - Fat-client remote transport types
 
+/// An environment on a Bromure Cloud server (BromureCloud.swift): a hosted
+/// bromure-ac reached over https, not SSH.
+struct CloudEnvironment: Codable, Equatable, Hashable {
+    /// Bromure's own cloud; another server is added by its address.
+    static let bromure = "https://cloud.bromure.io"
+    /// The server's origin, "https://host" or "https://host:port".
+    var base: String
+    var env: String
+
+    /// What the server is called: "Bromure Cloud", or the host of another.
+    var serverLabel: String { Self.serverLabel(base) }
+    static func serverLabel(_ base: String) -> String {
+        if base == bromure { return "Bromure Cloud" }
+        return base.range(of: "://").map { String(base[$0.upperBound...]) } ?? base
+    }
+}
+
 /// A configured remote bromure-ac instance the fat client can mirror.
 struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     var id: UUID = UUID()
@@ -88,6 +105,16 @@ struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     /// carry that `127.0.0.1:N` for the session. Absent ⇒ the classic direct
     /// dial, unchanged. Optional so existing hosts.json decodes untouched.
     var peerDeviceID: String? = nil
+    /// When set, this host is an environment on a Bromure Cloud server:
+    /// reached over https, with no address, user, SSH key or host key. Its
+    /// token is in the keychain (CloudTokenStore), never here.
+    var cloud: CloudEnvironment? = nil
+
+    /// A cloud environment as a host, the same at every sign-in.
+    static func cloudHost(_ c: CloudEnvironment) -> RemoteHost {
+        RemoteHost(id: stableID("bromure-cloud-host|\(c.base)|\(c.env)"), name: c.env,
+                   address: "", port: 0, user: "", cloud: c)
+    }
 
     /// A peer's id, the same at every connect: derived from its directory
     /// device id. Peers aren't saved, and a fresh id each connect made a new
@@ -96,7 +123,11 @@ struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     /// filter), and its per-host data folder started over (Finding:
     /// "Reconnecting to a peer duplicates its security timeline history").
     static func stablePeerID(_ deviceID: String) -> UUID {
-        var b = Array(SHA256.hash(data: Data("bromure-peer-host|\(deviceID)".utf8)).prefix(16))
+        stableID("bromure-peer-host|\(deviceID)")
+    }
+
+    private static func stableID(_ name: String) -> UUID {
+        var b = Array(SHA256.hash(data: Data(name.utf8)).prefix(16))
         b[6] = (b[6] & 0x0F) | 0x50   // a name-based UUID (version 5 layout)
         b[8] = (b[8] & 0x3F) | 0x80
         return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
@@ -104,13 +135,18 @@ struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     }
 
     var connectLabel: String {
-        peerDeviceID.map { "\(user)@peer:\(String($0.prefix(8)))" } ?? "\(user)@\(address):\(port)"
+        if let cloud { return "\(cloud.env) on \(cloud.serverLabel)" }
+        return peerDeviceID.map { "\(user)@peer:\(String($0.prefix(8)))" } ?? "\(user)@\(address):\(port)"
     }
 
     /// How the dialer reaches this host.
-    enum Kind: Equatable { case direct, peer(String) }
-    var kind: Kind { peerDeviceID.map { .peer($0) } ?? .direct }
+    enum Kind: Equatable { case direct, peer(String), cloud(CloudEnvironment) }
+    var kind: Kind { cloud.map { .cloud($0) } ?? peerDeviceID.map { .peer($0) } ?? .direct }
     var isPeer: Bool { peerDeviceID != nil }
+    var isCloud: Bool { cloud != nil }
+    /// What the user calls it: its name, or user@address:port for a host
+    /// added by address.
+    var displayLabel: String { isPeer || isCloud ? name : connectLabel }
 
     /// A stable known_hosts alias for a peer connection. The loopback endpoint's
     /// port changes per session, so the SSH host-key pin must key on the peer's
@@ -138,7 +174,7 @@ struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     /// build its destination through this, never by interpolating `user` /
     /// `address` directly.
     var sshDestination: String? {
-        guard Self.isValidSSHUser(user), !address.isEmpty, !address.hasPrefix("-") else { return nil }
+        guard cloud == nil, Self.isValidSSHUser(user), !address.isEmpty, !address.hasPrefix("-") else { return nil }
         return "\(user)@\(address)"
     }
 }
@@ -276,7 +312,7 @@ final class RemoteHostStore {
     /// Without the revoke, a "removed" server kept trusting this client
     /// forever. The key itself stays — other pairings share it.
     func remove(_ id: UUID) {
-        if let host = hosts.first(where: { $0.id == id }),
+        if let host = hosts.first(where: { $0.id == id }), !host.isCloud,
            let fp = RemoteTransport.clientKeyFingerprint() {
             DispatchQueue.global(qos: .utility).async {
                 _ = try? RemoteTransport.client(for: host).request(
