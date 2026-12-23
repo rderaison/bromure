@@ -42,6 +42,8 @@ final class TeleportEngine {
         let file: String
         var received = 0
         var writing = false, installing = false
+        /// Dropped while it was being installed: no session is started.
+        var stopped = false
         var used = Date()
     }
     private var outgoing: [UUID: Outgoing] = [:]
@@ -79,7 +81,8 @@ final class TeleportEngine {
         case "drop":
             guard let run else { return ["error": "run required"] }
             await drop(run)
-            return ["ok": true]
+            // A client that gave up hears if it was done after all.
+            return ["ok": true].merging(runs.first { $0.run == run }.map(TeleportWire.json) ?? [:]) { a, _ in a }
         default: break
         }
         guard let s = host.sessionRecord(id), !s.isDeleted, !s.isArchived, !s.isSwitchboard,
@@ -98,7 +101,7 @@ final class TeleportEngine {
         case "pack":
             guard let run else { return ["error": "run required"] }
             if let o = outgoing[run] { outgoing[run]?.used = Date(); return TeleportWire.json(o.answer) }
-            guard outgoing.count < Self.atOnce else { return ["error": Self.tooMany] }
+            guard outgoing.values.filter({ $0.answer.phase != .failed }).count < Self.atOnce else { return ["error": Self.tooMany] }
             outgoing[run] = Outgoing()
             sweep(run)
             let required = refs(body) ?? [], checked = body["checked"] as? Bool ?? false
@@ -119,6 +122,8 @@ final class TeleportEngine {
             return ["error": "unknown op"]
         }
     }
+
+    private static var stopped: String { NSLocalizedString("It was stopped.", comment: "teleport") }
 
     private static var tooMany: String {
         NSLocalizedString("Too many sessions are being teleported at once. Try again in a moment.", comment: "teleport")
@@ -428,6 +433,11 @@ final class TeleportEngine {
             incoming[run]?.writing = true
             do {
                 try await relay(host).append(text, to: i.file, at: i.to)
+                // Dropped meanwhile: this may have made the file again.
+                guard incoming[run] != nil else {
+                    await relay(host).remove(i.file, at: i.to)
+                    return ["error": "unknown run"]
+                }
                 incoming[run]?.received += data.count
                 incoming[run]?.writing = false
                 return ["received": i.received + data.count]
@@ -462,6 +472,12 @@ final class TeleportEngine {
             try check(i)
             guard let host, let engine = host.teleportSessions else { throw Failure("no session host") }
             let cwd = try await relay(host).install(i.file, sha256: sha256, at: i.to)
+            // Its client gave up, and may be asked to do it all again: one
+            // session is enough.
+            if incoming[run]?.stopped != false {
+                await relay(host).uninstall(cwd, at: i.to)
+                throw Failure(Self.stopped)
+            }
             let new = engine.start(.init(profileID: i.to, tool: i.tool, cwd: cwd, openingMessage: i.message,
                                          title: i.title + " · Teleport"), remotely: remotely)
             update(run) { $0.phase = .done; $0.percent = 100; $0.session = new }
@@ -478,9 +494,10 @@ final class TeleportEngine {
     private func drop(_ run: UUID) async {
         guard let host else { return }
         if let o = outgoing.removeValue(forKey: run), let p = o.package { await relay(host).remove(p.file, at: p.at) }
+        incoming[run]?.stopped = true
         if let i = incoming[run], !i.installing || runs.first(where: { $0.run == run })?.over == true {
             incoming[run] = nil
-            update(run) { if !$0.over { $0.phase = .failed; $0.why = NSLocalizedString("It was stopped.", comment: "teleport") } }
+            update(run) { if !$0.over { $0.phase = .failed; $0.why = Self.stopped } }
             await relay(host).remove(i.file, at: i.to)
         }
     }
@@ -571,6 +588,12 @@ struct TeleportRelay {
         guard name.hasPrefix("teleport-"), name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
         else { throw failure("Unexpected destination.") }
         return "~/" + name
+    }
+
+    /// A checkout `install` just made.
+    func uninstall(_ folder: String, at id: UUID) async {
+        guard folder.hasPrefix("~/teleport-"), !folder.dropFirst(2).contains("/") else { return }
+        _ = try? await exec(id, "rm -rf -- " + BranchMergeCommands.q(SessionHome.guestPath(folder)), 60)
     }
 
     func remove(_ path: String, at id: UUID) async {

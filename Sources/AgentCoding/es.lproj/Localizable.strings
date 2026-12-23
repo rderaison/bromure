@@ -5200,3 +5200,4 @@
 "It was stopped." = "La transferencia se detuvo.";
 "Teleport to “%@” on “%@”?" = "¿Teletransportar a «%@» en «%@»?";
 "You can close this, but keep Bromure open." = "Puedes cerrar esta ventana, pero deja Bromure abierto.";
+"“%@” didn’t answer. The session may have started there: check before trying again." = "«%@» no respondió. Es posible que la sesión se haya iniciado allí: compruébalo antes de volver a intentarlo.";

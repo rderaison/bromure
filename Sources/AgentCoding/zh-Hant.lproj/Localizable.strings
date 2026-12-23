@@ -5201,3 +5201,4 @@
 "It was stopped." = "傳輸已停止。";
 "Teleport to “%@” on “%@”?" = "傳送到「%2$@」上的「%1$@」？";
 "You can close this, but keep Bromure open." = "可以關閉此視窗，但請保持 Bromure 開啟。";
+"“%@” didn’t answer. The session may have started there: check before trying again." = "「%@」沒有回應。工作階段可能已在那裡啟動：請先確認再重試。";

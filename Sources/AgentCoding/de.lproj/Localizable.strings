@@ -5198,3 +5198,4 @@
 "It was stopped." = "Die Übertragung wurde gestoppt.";
 "Teleport to “%@” on “%@”?" = "Nach „%@“ auf „%@“ teleportieren?";
 "You can close this, but keep Bromure open." = "Du kannst dieses Fenster schließen, aber lass Bromure geöffnet.";
+"“%@” didn’t answer. The session may have started there: check before trying again." = "„%@“ hat nicht geantwortet. Die Sitzung wurde dort vielleicht schon gestartet: Sieh nach, bevor du es erneut versuchst.";

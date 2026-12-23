@@ -5198,3 +5198,4 @@
 "It was stopped." = "传输已停止。";
 "Teleport to “%@” on “%@”?" = "传送到“%2$@”上的“%1$@”？";
 "You can close this, but keep Bromure open." = "可以关闭此窗口，但请保持 Bromure 打开。";
+"“%@” didn’t answer. The session may have started there: check before trying again." = "“%@”没有响应。会话可能已在那里启动：请先确认再重试。";

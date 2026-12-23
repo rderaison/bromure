@@ -4812,3 +4812,4 @@
 "It was stopped." = "It was stopped.";
 "Teleport to “%@” on “%@”?" = "Teleport to “%@” on “%@”?";
 "You can close this, but keep Bromure open." = "You can close this, but keep Bromure open.";
+"“%@” didn’t answer. The session may have started there: check before trying again." = "“%@” didn’t answer. The session may have started there: check before trying again.";

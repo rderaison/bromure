@@ -78,6 +78,7 @@ final class TeleportCrossing {
     }
 
     private func cross(_ pack: [String: Any], _ arrive: [String: Any], _ patience: TimeInterval) async {
+        var installing = false
         do {
             // Both wake up at once.
             var here = TeleportPack(phase: .waking), other = try arrival(try await insist(patience) { await self.there(arrive) })
@@ -106,6 +107,7 @@ final class TeleportCrossing {
                 offset = got
                 status.percent = offset * 100 / here.size
             }
+            installing = true
             var end = try arrival(try await insist(patience) { await self.there(["op": "install", "run": self.run, "sha256": here.sha256]) })
             while end.phase != .done {
                 try await Task.sleep(nanoseconds: 500_000_000)
@@ -115,10 +117,19 @@ final class TeleportCrossing {
             status.phase = .done
             _ = await source(["op": "drop", "run": run])
         } catch {
-            status.why = error.localizedDescription
-            status.phase = .failed
             _ = await source(["op": "drop", "run": run])
-            _ = await there(["op": "drop", "run": run])
+            let last = await there(["op": "drop", "run": run])
+            // Given up as it was being installed: done all the same, or not
+            // known, and a second try could make a second session.
+            if let s = TeleportWire.read(TeleportStatus.self, last), s.phase == .done {
+                status.session = s.session
+                status.phase = .done
+                return
+            }
+            status.why = installing && last == nil
+                ? String(format: NSLocalizedString("“%@” didn’t answer. The session may have started there: check before trying again.", comment: "teleport: a server's name"), server.name)
+                : error.localizedDescription
+            status.phase = .failed
         }
     }
 }

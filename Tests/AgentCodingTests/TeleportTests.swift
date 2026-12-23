@@ -252,6 +252,8 @@ private final class FolderHost: TeleportHost {
     var status: AgentStatus = .done
     var commands = 0
     var applied: [UUID] = []
+    /// Seconds an install takes on top.
+    var slow = 0
 
     init() { store = ProfileStore(rootDir: root.appendingPathComponent("profiles")) }
 
@@ -264,6 +266,7 @@ private final class FolderHost: TeleportHost {
         guard up[profileID] == true else { throw CocoaError(.fileReadUnknown) }
         commands += 1
         let home = home(profileID).path
+        if slow > 0, command.contains(" install /tmp/") { try await Task.sleep(nanoseconds: UInt64(slow) * 1_000_000_000) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.environment = ["HOME": home, "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
@@ -614,6 +617,53 @@ struct TeleportEngineTests {
         try await Task.sleep(nanoseconds: 300_000_000)
         for (h, id) in [(x.host, x.a.id), (y.host, y.a.id), (y.host, y.b.id)] { #expect(leftovers(h, id).isEmpty) }
         #expect(y.host.teleportSessions?.store.sessions.count == 1 && y.engine.runs.allSatisfy(\.over))
+    }
+
+    @Test("given up while it's being installed: no session, one it's told of, or a warning; never a silent second one")
+    func givenUp() async throws {
+        let x = try setup(), y = try setup()
+        defer { for z in [x, y] { try? FileManager.default.removeItem(at: z.host.root) } }
+        let up = link(y.engine), here = link(x.engine, x.session.id)
+        func cross(_ there: @escaping (UUID, [String: Any]) async -> [String: Any]?) async throws -> TeleportStatus {
+            let d = TeleportPlan.Destination(id: y.b.id, name: "There", memoryGB: 2, running: true, busy: 0, open: 0, issue: nil, missing: [])
+            let c = TeleportCrossing.start(x.session.id, from: { await here(x.session.id, $0) },
+                                           to: TeleportServer(id: UUID(), name: "Other", request: there, open: { _ in }, settings: { _, _ in }),
+                                           d, tool: "claude", needs: [], required: [], checked: true, title: "T", message: "", patience: 1)
+            defer { TeleportCrossing.forget(x.session.id) }
+            return try await over(c)
+        }
+        func sessions() -> Int { (y.host.teleportSessions?.store.sessions.count ?? 0) - 1 }
+        func folders() -> Int {
+            ((try? FileManager.default.contentsOfDirectory(atPath: y.host.home(y.b.id).path)) ?? []).filter { $0.hasPrefix("teleport-") }.count
+        }
+        // The link drops as the install begins, and is back for the last word,
+        // while it's still going on there.
+        y.host.slow = 3
+        var gone = false
+        var s = try await cross { run, body in
+            let op = body["op"] as? String
+            if op == "install" { _ = await up(run, body); gone = true; return nil }
+            return gone && op != "drop" ? nil : await up(run, body)
+        }
+        #expect(s.phase == .failed, "\(s)")
+        for _ in 0..<200 where !y.engine.runs.allSatisfy(\.over) { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(y.engine.runs.allSatisfy(\.over) && sessions() == 0 && folders() == 0)
+        // It got done meanwhile: that's how it went.
+        y.host.slow = 0; gone = false
+        s = try await cross { run, body in
+            let op = body["op"] as? String
+            if op == "install" { _ = await up(run, body); gone = true; return nil }
+            return gone && op != "drop" ? nil : await up(run, body)
+        }
+        #expect(s.phase == .done && s.session != nil && sessions() == 1, "\(s)")
+        // Not a word: it says so.
+        gone = false
+        s = try await cross { run, body in
+            if gone { return nil }
+            if body["op"] as? String == "install" { gone = true }
+            return gone ? nil : await up(run, body)
+        }
+        #expect(s.phase == .failed && s.why?.contains("Other") == true, "\(s)")
     }
 
     @Test("what a server is handed is checked: order, size, sums, and who it's for")

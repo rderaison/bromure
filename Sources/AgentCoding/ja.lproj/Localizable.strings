@@ -5198,3 +5198,4 @@
 "It was stopped." = "転送は停止されました。";
 "Teleport to “%@” on “%@”?" = "“%2$@”の“%1$@”にテレポートしますか？";
 "You can close this, but keep Bromure open." = "このウインドウは閉じてもかまいませんが、Bromureは開いたままにしてください。";
+"“%@” didn’t answer. The session may have started there: check before trying again." = "“%@”から応答がありません。そちらでセッションが開始されている可能性があります。確認してからもう一度お試しください。";
