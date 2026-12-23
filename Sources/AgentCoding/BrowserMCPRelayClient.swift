@@ -113,8 +113,22 @@ final class BrowserMCPRelayClient {
     /// Read JSON-RPC request lines from the channel, answer each via the local
     /// BrowserMCPServer (on the main actor), write the response line back.
     private nonisolated func pump(_ fd: Int32) {
+        Self.pump(fd) { [weak self] line in await self?.server.handle(line: line) }
+    }
+
+    /// The channel is shared by every agent of the workspace (RelayMux, which
+    /// matches answers by id): browser calls run one after the other, and the
+    /// rest is answered at once. Behind a call that waited for the browser,
+    /// another agent's `initialize` took so long that it did without its
+    /// browser tools.
+    nonisolated static func pump(_ fd: Int32, answer: @escaping @Sendable (String) async -> String?) {
+        let out = AnswerWriter(fd)
+        // Nothing may write once the caller closes the fd: its number is
+        // reused. The shutdown frees a write that waits.
+        defer { Darwin.shutdown(fd, SHUT_RDWR); out.end() }
         var buf = [UInt8](repeating: 0, count: 65536)
         var pending = Data()
+        var lastCall: Task<Void, Never>?
         while true {
             let n = Darwin.read(fd, &buf, buf.count)
             if n <= 0 { break }
@@ -129,28 +143,46 @@ final class BrowserMCPRelayClient {
                     pending = Data(pending[(nl + 1)...])
                     guard !lineData.isEmpty,
                           let line = String(data: lineData, encoding: .utf8) else { continue }
-                    let sem = DispatchSemaphore(value: 0)
-                    var response: String?
-                    Task { @MainActor [weak self] in
-                        response = await self?.server.handle(line: line)
-                        sem.signal()
+                    let isCall = isBrowserCall(lineData)
+                    let before = isCall ? lastCall : nil
+                    let task = Task {
+                        await before?.value
+                        // The channel ended while this one waited its turn.
+                        guard !out.ended else { return }
+                        if let response = await answer(line) { out.send(response) }
                     }
-                    sem.wait()   // MCP is serial per connection → keep responses ordered
-                    if let response {
-                        var out = Data(response.utf8); out.append(0x0A)
-                        out.withUnsafeBytes { raw in
-                            guard let base = raw.baseAddress else { return }
-                            var off = 0, rem = raw.count
-                            while rem > 0 {
-                                let w = Darwin.write(fd, base.advanced(by: off), rem)
-                                if w <= 0 { break }
-                                off += w; rem -= w
-                            }
-                        }
-                    }
+                    if isCall { lastCall = task }
                 }
             }
             if pending.count > 16 * 1024 * 1024 { break }   // pathological
+        }
+    }
+
+    private nonisolated static func isBrowserCall(_ line: Data) -> Bool {
+        let method = (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["method"] as? String
+        return method == "tools/call"
+    }
+
+    /// Whole answers, one at a time, off the main thread, until `end()`.
+    private final class AnswerWriter: @unchecked Sendable {
+        private let fd: Int32
+        private let queue = DispatchQueue(label: "io.bromure.browser-mcp-relay.write")
+        private let over = OSAllocatedUnfairLock(initialState: false)
+        init(_ fd: Int32) { self.fd = fd }
+        var ended: Bool { over.withLock { $0 } }
+        /// Returns once no write is under way; none follows.
+        func end() { over.withLock { $0 = true }; queue.sync {} }
+        func send(_ line: String) {
+            queue.async { [self] in
+                let bytes = Array((line + "\n").utf8)
+                var off = 0
+                while off < bytes.count, !ended {
+                    let w = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + off, bytes.count - off) }
+                    if w < 0, errno == EINTR { continue }
+                    if w <= 0 { return }
+                    off += w
+                }
+            }
         }
     }
 }

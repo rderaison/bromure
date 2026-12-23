@@ -98,3 +98,85 @@ struct BrowserMCPRelayFDTests {
         _ = mux
     }
 }
+
+/// Every agent of a workspace shares the client's one channel, and it
+/// answered line by line: while one agent's call waited for the browser (up
+/// to 90 s), another's `initialize` got no answer and it went without its
+/// browser tools.
+@Suite("Browser MCP relay client")
+struct BrowserMCPRelayPumpTests {
+    private final class Gate: @unchecked Sendable {
+        private let lock = NSLock(); private var open = false; private var order: [Int] = []
+        var isOpen: Bool { get { lock.withLock { open } } set { lock.withLock { open = newValue } } }
+        func ran(_ id: Int) { lock.withLock { order.append(id) } }
+        var ran: [Int] { lock.withLock { order } }
+    }
+
+    @Test("a call that waits holds back later calls, and nothing else; nothing runs or writes after the end")
+    func waitingCall() async throws {
+        var sp: [Int32] = [0, 0]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &sp) == 0)
+        let (mine, theirs) = (sp[0], sp[1])
+        var wait = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(mine, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
+        let gate = Gate(), over = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            BrowserMCPRelayClient.pump(theirs) { line in
+                let m = (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]) ?? [:]
+                guard let id = m["id"] as? Int else { return nil }
+                gate.ran(id)
+                if m["method"] as? String == "tools/call" {
+                    while !gate.isOpen { try? await Task.sleep(nanoseconds: 5_000_000) }
+                }
+                return #"{"id":\#(id)}"#
+            }
+            over.signal()
+        }
+        func ask(_ id: Int, _ method: String) {
+            let l = #"{"jsonrpc":"2.0","id":\#(id),"method":"\#(method)"}"# + "\n"
+            _ = l.withCString { write(mine, $0, strlen($0)) }
+        }
+        func answer() -> String {
+            var line = [UInt8](), b: UInt8 = 0
+            while read(mine, &b, 1) == 1, b != 0x0A { line.append(b) }
+            return String(decoding: line, as: UTF8.self)
+        }
+        ask(1, "tools/call"); ask(2, "tools/call"); ask(3, "initialize")
+        #expect(answer() == #"{"id":3}"#)
+        ask(4, "tools/list")
+        #expect(answer() == #"{"id":4}"#)
+        #expect(!gate.ran.contains(2), "calls go one at a time")
+        gate.isOpen = true
+        #expect(answer() == #"{"id":1}"#)
+        #expect(answer() == #"{"id":2}"#)
+
+        gate.isOpen = false
+        ask(5, "tools/call"); ask(6, "tools/call"); ask(7, "ping")
+        #expect(answer() == #"{"id":7}"#)
+        close(mine)
+        #expect(await Task.detached { over.wait(timeout: .now() + 5) == .success }.value)
+        gate.isOpen = true
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(!gate.ran.contains(6), "a call whose channel is gone isn't made")
+        close(theirs)
+    }
+
+    @Test("a workspace that stopped lets go of its relay; one that runs or boots keeps it")
+    func relaysOver() {
+        let ids = (0..<4).map { _ in UUID() }
+        let states: [UUID: SessionListModel.RunState] = [ids[0]: .running, ids[1]: .booting, ids[2]: .off, ids[3]: .suspended]
+        #expect(RemoteHostWindow.relaysOver(ids) { states[$0]! } == [ids[2], ids[3]])
+    }
+
+    @Test("a browser that needs the user says so at once")
+    @MainActor func wontStart() async {
+        let c = WorkspaceBrowserController(model: BrowserPaneModel(), workspaceID: UUID(), persistent: false,
+                                           permissions: .init(), remoteProxy: nil, loopback: nil, fatClient: true)
+        c.failForTests("No room.")
+        let server = BrowserMCPServer(browser: { c }, ensureBrowser: {}, cdpViaHost: true)
+        let start = Date()
+        let out = await server.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_list_tabs"}}"#) ?? ""
+        #expect(out.contains("No room.") && out.contains("Retry") && out.contains("isError"))
+        #expect(Date().timeIntervalSince(start) < 5)
+    }
+}

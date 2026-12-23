@@ -4781,6 +4781,15 @@ final class RemoteHostWindow: NSWindow {
             // workspace and any with an open/remembered browser: the
             // dial is guarded on a live VM, so a workspace selected
             // while OFF never got its relay when it later booted.
+            // One whose VM is off goes, and is dialed anew once it runs: a
+            // server that doesn't end the channel with the VM left a dead one
+            // here for good, and one that does was asked
+            // again ever more slowly, each time counting as use of it.
+            if self.controller.connected {
+                for id in Self.relaysOver(self.browserRelays.keys, state: self.controller.runState) {
+                    self.browserRelays.removeValue(forKey: id)?.stop()
+                }
+            }
             if let sel = self.controller.listModel.selectedID { self.ensureBrowserRelay(sel) }
             for id in self.browserOpen { self.ensureBrowserRelay(id) }
         }
@@ -4800,6 +4809,7 @@ final class RemoteHostWindow: NSWindow {
         controller.onWorkspaceRebooted = { [weak self] id in
             guard let self else { return }
             self.rebootBrowser(for: id)
+            self.ensureBrowserRelay(id)
             // If the user is looking at this workspace's terminal, the VM just
             // went down and is booting again (e.g. a base-image reset/upgrade
             // they just approved) — re-show the boot dive screen so the reboot
@@ -8866,12 +8876,12 @@ final class RemoteHostWindow: NSWindow {
     /// re-shown immediately; a hidden one is just discarded and recreates fresh
     /// the next time it's shown. No-op if this workspace never opened a browser.
     private func rebootBrowser(for id: Profile.ID) {
+        // Its channel belonged to the VM that went.
+        browserRelays.removeValue(forKey: id)?.stop()
         guard browserControllers[id] != nil else { return }
         let wasShown = shownBrowser == id && controller.listModel.selectedID == id
         browserControllers[id]?.stop()
         browserControllers[id] = nil
-        browserRelays[id]?.stop()
-        browserRelays[id] = nil
         FatClientLog.log("browser: workspace \(id.uuidString.prefix(8)) rebooted — rebuilding pane")
         if wasShown {
             shownBrowser = nil            // clear setBrowserOpen's already-shown guard
@@ -8894,6 +8904,12 @@ final class RemoteHostWindow: NSWindow {
         browserRelays[id] = nil
         controller.listModel.browserOpenWorkspaces = browserOpen
         FatClientLog.log("browser: turned off on the host for \(id.uuidString.prefix(8)) -- closed")
+    }
+
+    /// The relays whose VM no longer runs.
+    nonisolated static func relaysOver(_ relays: some Sequence<Profile.ID>,
+                                       state: (Profile.ID) -> SessionListModel.RunState) -> [Profile.ID] {
+        relays.filter { [.off, .suspended].contains(state($0)) }
     }
 
     /// Start the browser-MCP relay for a workspace so the remote agent's

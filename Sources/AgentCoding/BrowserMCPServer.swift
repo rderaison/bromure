@@ -288,6 +288,9 @@ final class BrowserMCPServer {
         for _ in 0..<900 {   // ~90s @ 100ms
             if disabled() { throw MCPBrowserError.disabled }
             if let b = browser(), b.isReady { return b }
+            // It waits for someone (an install to accept, a Retry): said at
+            // once. The agent waited out the 90 s and learned nothing.
+            if let why = browser()?.startProblem { throw MCPBrowserError.wontStart(why) }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         throw MCPBrowserError.notReady
@@ -344,11 +347,13 @@ final class BrowserMCPServer {
 enum MCPBrowserError: LocalizedError {
     case missingParam(String)
     case notReady
+    case wontStart(String)
     case disabled
     var errorDescription: String? {
         switch self {
         case .disabled: return BrowserMCPServer.disabledMessage
         case .missingParam(let p): return "Missing required parameter: \(p)"
+        case .wontStart(let why): return why
         case .notReady: return "The browser didn't come up in time."
         }
     }

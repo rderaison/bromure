@@ -198,6 +198,10 @@ final class WorkspaceBrowserController {
         }
     }
 
+    private static var hasImage: Bool {
+        hasAllBootFiles(in: VMConfig.defaultStorageDirectory) || hasAllBootFiles(in: browserStorageDir)
+    }
+
     /// Pick the storage dir that has a complete boot set: Bromure Web's shared
     /// dir if present, else AC's own (downloaded) dir. nil when neither is
     /// complete. The pool only READS these; clones go to temp, so sharing the
@@ -608,6 +612,22 @@ final class WorkspaceBrowserController {
     //
     // navigate/tabs/history go through TabBridge; screenshot/eval/text through
     // BrowserCDP. `isReady` gates calls before the guest agents connect.
+
+    /// Why the browser won't come up by itself, in words for the agent that
+    /// waits for it: it isn't installed yet, or it failed to start.
+    var startProblem: String? {
+        if case .failed(let why) = state {
+            return "The browser couldn't start: \(why) The user can choose Retry in this workspace's browser pane in Bromure."
+        }
+        if installWait {
+            return "Bromure is downloading its browser to the user's computer. Try again in a few minutes."
+        }
+        if state == .idle, !Self.hasImage {
+            return "Bromure's browser isn't installed on the user's computer yet. Ask them to open this workspace's "
+                + "browser pane in Bromure (the globe button) and install it, then try again."
+        }
+        return nil
+    }
 
     var isReady: Bool {
         guard state == .running, tabBridge != nil, vmAlive else { return false }
@@ -1075,6 +1095,8 @@ final class WorkspaceBrowserController {
         state = .idle
         start()
     }
+
+    func failForTests(_ message: String) { fail(message) }
 
     private func fail(_ message: String) {
         state = .failed(message)
