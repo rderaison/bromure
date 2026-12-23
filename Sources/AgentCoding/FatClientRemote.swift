@@ -56,7 +56,18 @@ enum RemoteTransport {
     static func loadHosts() -> [RemoteHost] {
         guard let data = try? Data(contentsOf: hostsFile),
               let list = try? JSONDecoder().decode([RemoteHost].self, from: data) else { return [] }
-        return list
+        return named(list)
+    }
+
+    /// A cloud environment saved under the server's own name for it is shown
+    /// by its server's; CloudServers numbers several once it knows them.
+    static func named(_ hosts: [RemoteHost]) -> [RemoteHost] {
+        hosts.map { h in
+            guard let c = h.cloud, h.name == c.env else { return h }
+            var h = h
+            h.name = c.displayName(among: [])
+            return h
+        }
     }
 
     /// Point every default `ControlClient()` in this process at a remote
@@ -68,7 +79,7 @@ enum RemoteTransport {
         let hosts = loadHosts()
         guard let host = hosts.first(where: {
             $0.id.uuidString.caseInsensitiveCompare(key) == .orderedSame
-                || $0.name.caseInsensitiveCompare(key) == .orderedSame
+                || $0.name.caseInsensitiveCompare(key) == .orderedSame || $0.cloud?.env == key
         }) else { return false }
         ControlClient.defaultRemote = { client(for: host) }
         return true
@@ -390,7 +401,7 @@ enum RemoteTransport {
     /// A Bromure Cloud environment's client. Each request is a connection of
     /// its own there, so there are no lanes.
     private static func cloudClient(for host: RemoteHost) -> ControlClient {
-        var c = ControlClient(socketPath: "cloud://\(host.connectLabel)") { CloudDialer.shared.dial(host: host) }
+        var c = ControlClient(socketPath: "cloud://\(host.name)") { CloudDialer.shared.dial(host: host) }
         c.linkStats = LinkStats.shared(for: host.id)
         let link = CloudLink.shared(for: host.id)
         c.answered = { link.answered($0, $1, $2, since: $3) }

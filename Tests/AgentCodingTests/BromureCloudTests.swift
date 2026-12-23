@@ -46,11 +46,34 @@ struct BromureCloudTests {
         let h = try JSONDecoder().decode([RemoteHost].self, from: Data(old.utf8))
         #expect(h[0].cloud == nil && h[0].kind == .direct && h[0].sshDestination == "me@10.0.0.2")
         let c = RemoteHost.cloudHost(.init(base: CloudEnvironment.bromure, env: "main"))
-        #expect(c.sshDestination == nil && c.connectLabel == "main on Bromure Cloud" && c.displayLabel == "main")
+        #expect(c.sshDestination == nil && c.connectLabel == "main on Bromure Cloud" && c.displayLabel == "Bromure Cloud")
         #expect(c.id == RemoteHost.cloudHost(c.cloud!).id && c.id != RemoteHost.cloudHost(.init(base: "https://b.example", env: "main")).id)
         #expect(try JSONDecoder().decode(RemoteHost.self, from: JSONEncoder().encode(c)) == c)
         // The ids peers already have.
         #expect(RemoteHost.stablePeerID("dev-1") == RemoteHost.stablePeerID("dev-1"))
+    }
+
+    @Test("An environment is called by its server, never by a name the server made up")
+    func names() throws {
+        let made = "ua98770ec3cc87b61", other = "u0123456789abcdef"
+        func name(_ env: String, _ envs: [String], _ base: String = CloudEnvironment.bromure) -> String {
+            CloudEnvironment(base: base, env: env).displayName(among: envs)
+        }
+        #expect(name(made, [made]) == "Bromure Cloud" && name("main", ["main"]) == "Bromure Cloud" && name(made, []) == "Bromure Cloud")
+        let all = [made, "experiments", other]
+        #expect(all.map { name($0, all) } == ["Bromure Cloud", "Bromure Cloud: experiments", "Bromure Cloud 2"])
+        #expect(name(other, all, "https://bromure.acme.example") == "bromure.acme.example 2")
+        // Not quite the server's own form: someone's.
+        for env in ["ua98770ec3cc87b6", "uA98770ec3cc87b61", "xa98770ec3cc87b61", "ua98770ec3cc87b61\n"] {
+            #expect(!CloudEnvironment.isGenerated(env))
+        }
+        // Saved before they had names; `cloud.env` stays what it was.
+        var old = RemoteHost.cloudHost(.init(base: CloudEnvironment.bromure, env: made))
+        old.name = made
+        let read = RemoteTransport.named([old])
+        #expect(read[0].name == "Bromure Cloud" && read[0].cloud?.env == made && read[0].id == old.id)
+        old.name = "Bromure Cloud 2"
+        #expect(RemoteTransport.named([old])[0].name == "Bromure Cloud 2")
     }
 
     // MARK: Sign-in

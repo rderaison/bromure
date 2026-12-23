@@ -218,7 +218,7 @@ struct FatClientProxy: ParsableCommand {
     func run() throws {
         guard let remote = RemoteTransport.loadHosts().first(where: {
             $0.id.uuidString.caseInsensitiveCompare(host) == .orderedSame
-                || $0.name.caseInsensitiveCompare(host) == .orderedSame
+                || $0.name.caseInsensitiveCompare(host) == .orderedSame || $0.cloud?.env == host
         }) else { throw ValidationError("unknown remote host: \(host)") }
 
         var addr = sockaddr_un()

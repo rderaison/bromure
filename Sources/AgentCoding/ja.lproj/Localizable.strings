@@ -5193,7 +5193,6 @@
 "It goes on if you close this." = "閉じても続行されます。";
 "Getting both workspaces ready…" = "両方のワークスペースを準備中…";
 "Copying the repository · %d%%" = "リポジトリをコピー中 · %d%%";
-"%1$@ has no environment “%2$@” for you." = "%1$@ にはあなた用の環境「%2$@」がありません。";
 "A minute or two." = "1〜2 分ほどです。";
 "A server that hosts Bromure environments for you, like your company's. Its address starts with https://." = "会社のサーバーなど、Bromure の環境をホストするサーバーです。アドレスは https:// で始まります。";
 "About %d minutes." = "約 %d 分です。";
@@ -5246,3 +5245,4 @@
 "Your plan runs one VM at once" = "プランで同時に実行できる VM は 1 台です";
 "Your sign-in to %@ has ended." = "%@ へのサインインの有効期限が切れました。";
 "Your subscription needs payment" = "サブスクリプションのお支払いが必要です";
+"%@ no longer has this environment for you." = "%@ にはこの環境がもうありません。";

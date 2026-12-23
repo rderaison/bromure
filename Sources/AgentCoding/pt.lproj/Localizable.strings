@@ -5193,7 +5193,6 @@
 "It goes on if you close this." = "Continua mesmo se você fechar isto.";
 "Getting both workspaces ready…" = "Preparando os dois workspaces…";
 "Copying the repository · %d%%" = "Copiando o repositório · %d%%";
-"%1$@ has no environment “%2$@” for you." = "%1$@ não tem nenhum ambiente “%2$@” para você.";
 "A minute or two." = "Um ou dois minutos.";
 "A server that hosts Bromure environments for you, like your company's. Its address starts with https://." = "Um servidor que hospeda ambientes do Bromure para você, como o da sua empresa. O endereço começa com https://.";
 "About %d minutes." = "Cerca de %d minutos.";
@@ -5246,3 +5245,4 @@
 "Your plan runs one VM at once" = "Seu plano permite uma VM por vez";
 "Your sign-in to %@ has ended." = "Sua sessão em %@ terminou.";
 "Your subscription needs payment" = "Sua assinatura precisa de pagamento";
+"%@ no longer has this environment for you." = "%@ não tem mais este ambiente para você.";

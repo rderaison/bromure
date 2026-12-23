@@ -5193,7 +5193,6 @@
 "It goes on if you close this." = "关闭后仍会继续。";
 "Getting both workspaces ready…" = "正在准备两个工作区…";
 "Copying the repository · %d%%" = "正在复制仓库 · %d%%";
-"%1$@ has no environment “%2$@” for you." = "%1$@ 上没有你的环境“%2$@”。";
 "A minute or two." = "一两分钟。";
 "A server that hosts Bromure environments for you, like your company's. Its address starts with https://." = "为你托管 Bromure 环境的服务器，例如公司的服务器。地址以 https:// 开头。";
 "About %d minutes." = "大约 %d 分钟。";
@@ -5246,3 +5245,4 @@
 "Your plan runs one VM at once" = "你的套餐一次可运行一台虚拟机";
 "Your sign-in to %@ has ended." = "你在 %@ 的登录已失效。";
 "Your subscription needs payment" = "你的订阅需要付款";
+"%@ no longer has this environment for you." = "%@ 上已没有你的这个环境。";

@@ -4807,7 +4807,6 @@
 "It goes on if you close this." = "It goes on if you close this.";
 "Getting both workspaces ready…" = "Getting both workspaces ready…";
 "Copying the repository · %d%%" = "Copying the repository · %d%%";
-"%1$@ has no environment “%2$@” for you." = "%1$@ has no environment “%2$@” for you.";
 "A minute or two." = "A minute or two.";
 "A server that hosts Bromure environments for you, like your company's. Its address starts with https://." = "A server that hosts Bromure environments for you, like your company's. Its address starts with https://.";
 "About %d minutes." = "About %d minutes.";
@@ -4860,3 +4859,4 @@
 "Your plan runs one VM at once" = "Your plan runs one VM at once";
 "Your sign-in to %@ has ended." = "Your sign-in to %@ has ended.";
 "Your subscription needs payment" = "Your subscription needs payment";
+"%@ no longer has this environment for you." = "%@ no longer has this environment for you.";

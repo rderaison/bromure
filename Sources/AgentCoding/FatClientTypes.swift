@@ -85,6 +85,21 @@ struct CloudEnvironment: Codable, Equatable, Hashable {
         if base == bromure { return "Bromure Cloud" }
         return base.range(of: "://").map { String(base[$0.upperBound...]) } ?? base
     }
+
+    /// What the environment is called, `envs` being all of its user's in the
+    /// server's order: the server's name when it's the only one, else that
+    /// with the name a person gave it, or a number in place of one the server
+    /// made up. Only shown: `env` is what everything goes by.
+    func displayName(among envs: [String]) -> String {
+        guard envs.count > 1 else { return serverLabel }
+        guard Self.isGenerated(env) else { return "\(serverLabel): \(env)" }
+        let n = envs.filter(Self.isGenerated).firstIndex(of: env) ?? 0
+        return n == 0 ? serverLabel : "\(serverLabel) \(n + 1)"
+    }
+
+    static func isGenerated(_ env: String) -> Bool {
+        env.range(of: #"^u[0-9a-f]{16}\z"#, options: .regularExpression) != nil
+    }
 }
 
 /// A configured remote bromure-ac instance the fat client can mirror.
@@ -111,8 +126,8 @@ struct RemoteHost: Codable, Identifiable, Equatable, Hashable {
     var cloud: CloudEnvironment? = nil
 
     /// A cloud environment as a host, the same at every sign-in.
-    static func cloudHost(_ c: CloudEnvironment) -> RemoteHost {
-        RemoteHost(id: stableID("bromure-cloud-host|\(c.base)|\(c.env)"), name: c.env,
+    static func cloudHost(_ c: CloudEnvironment, among envs: [String] = []) -> RemoteHost {
+        RemoteHost(id: stableID("bromure-cloud-host|\(c.base)|\(c.env)"), name: c.displayName(among: envs),
                    address: "", port: 0, user: "", cloud: c)
     }
 

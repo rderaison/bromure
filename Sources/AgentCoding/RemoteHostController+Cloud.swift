@@ -248,8 +248,7 @@ struct CloudStatusView: View {
             }
         case .noEnvironment:
             page("icloud.slash", NSLocalizedString("This environment is gone", comment: "cloud"),
-                 String(format: NSLocalizedString("%1$@ has no environment “%2$@” for you.", comment: "cloud: server, environment"),
-                        server, controller.host.name)) { leave }
+                 String(format: NSLocalizedString("%@ no longer has this environment for you.", comment: "cloud: server"), server)) { leave }
         case .asleep:
             page("moon.zzz", NSLocalizedString("Asleep", comment: "cloud"), Self.asleepText) {
                 Button("Wake") { controller.wakeCloud() }.keyboardShortcut(.defaultAction)

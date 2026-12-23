@@ -1063,7 +1063,7 @@ extension ACAppDelegate {
                 let host = hosts.first(where: {
                     $0.id.uuidString.caseInsensitiveCompare(key) == .orderedSame
                         || $0.name.caseInsensitiveCompare(key) == .orderedSame
-                        || $0.address == key
+                        || $0.address == key || $0.cloud?.env == key
                 }) ?? hosts.first
                 guard let host else { return ["error": "no remote host configured"] }
                 if (params["action"] as? String) == "close-mirror" {

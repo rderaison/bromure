@@ -49,8 +49,19 @@ final class CloudServers {
                 guard let kept = CloudTokenStore.load(base), !kept.isOver() else {
                     return Server(base: base, status: .signedOut(error: nil))
                 }
+                rename(base, kept.envs)
                 return Server(base: base, status: .signedIn, who: kept.who, envs: kept.envs, quota: old?.quota)
             }
+    }
+
+    /// The saved hosts called as the environments now are.
+    private func rename(_ base: String, _ envs: [String]) {
+        for h in RemoteHostStore.shared.hosts {
+            guard let c = h.cloud, c.base == base, envs.contains(c.env), h.name != c.displayName(among: envs) else { continue }
+            var h = h
+            h.name = c.displayName(among: envs)
+            RemoteHostStore.shared.upsert(h)
+        }
     }
 
     private func persist() {
@@ -116,6 +127,7 @@ final class CloudServers {
         for h in RemoteHostStore.shared.hosts where h.cloud?.base == base && !me.envs.contains(h.cloud!.env) {
             RemoteHostStore.shared.remove(h.id)
         }
+        rename(base, me.envs)
     }
 
     func signOut(_ base: String) async {
@@ -132,7 +144,7 @@ final class CloudServers {
     /// An environment as a host, kept with the others: a terminal's process
     /// finds it there by its id.
     static func open(_ e: CloudEnvironment) -> RemoteHost {
-        var h = RemoteHost.cloudHost(e)
+        var h = RemoteHost.cloudHost(e, among: CloudTokenStore.load(e.base)?.envs ?? [])
         h.lastConnected = Date()
         return RemoteHostStore.shared.upsert(h)
     }
@@ -174,7 +186,7 @@ struct CloudServerSection: View {
             case .signedIn:
                 ForEach(server.envs, id: \.self) { env in
                     let e = CloudEnvironment(base: server.base, env: env)
-                    row("icloud", env, server.label) { EmptyView() }
+                    row("icloud", e.displayName(among: server.envs), server.who.isEmpty ? server.label : server.who) { EmptyView() }
                         .contentShape(Rectangle())
                         .simultaneousGesture(TapGesture(count: 2).onEnded { open(e) })
                         .simultaneousGesture(TapGesture().onEnded { selection = Self.tag(e) })
@@ -187,7 +199,7 @@ struct CloudServerSection: View {
             }
         } header: {
             HStack {
-                Text(server.who.isEmpty ? server.label : "\(server.label) · \(server.who)")
+                Text(server.who.isEmpty || !server.envs.isEmpty ? server.label : "\(server.label) · \(server.who)")
                 Spacer()
                 if server.status == .signedIn {
                     Button("Sign Out") { Task { await servers.signOut(server.base) } }.buttonStyle(.link)
