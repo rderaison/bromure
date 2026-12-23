@@ -150,6 +150,9 @@ public struct ControlStream: Sendable {
     let channel: Channel
     // @port-skip linux-only: NIO stream handoff
     public func write(_ b: ByteBuffer) async throws { try await channel.writeAndFlush(b) }
+    /// No more writes: the client reads the end, and may still send.
+    // @port-skip linux-only: NIO stream handoff
+    public func finish() async throws { try await channel.close(mode: .output) }
 }
 
 /// A stream's inbound, with backpressure: while `InboundGate.high` bytes

@@ -253,6 +253,10 @@ extension Daemon {
                 }
                 g.addTask {
                     do { for try await b in inbound { try await client.write(b) } } catch {}
+                    // The guest's side is over (its VM turned off, for one):
+                    // the client hears it, or it keeps a dead channel and
+                    // never opens the next one.
+                    try? await client.finish()
                 }
             }
         }

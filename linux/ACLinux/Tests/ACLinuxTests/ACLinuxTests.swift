@@ -1095,6 +1095,45 @@ struct ControlStreamTests {
         #expect(PTYFrame.resizePayload(cols: 70_000, rows: -1) == [0xff, 0xff, 0, 0])
     }
 
+    /// A VM turned off under a client's channel (browser-mcp, forward): the
+    /// client reads the end, or it never opens the next one. Before that,
+    /// its own end still leaves the guest's answer to come.
+    @Test("a pumped stream ends for the client when the guest's side does")
+    func pumpEnds() async throws {
+        let path = NSTemporaryDirectory() + "acl-pump-\(UInt32.random(in: 0...UInt32.max)).sock"
+        var sp: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &sp) == 0)
+        let (guest, ours) = (sp[0], sp[1])
+        let server = try await ControlServer.start(path: path) { _ in .streaming { await Daemon.pump($0, ours) } }
+        let fd = try ControlClient(socketPath: path).openStream("POST", "/x", body: .object([:]))
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        for f in [fd, guest] { setsockopt(f, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size)) }
+        var buf = [UInt8](repeating: 0, count: 64)
+        #expect(ControlClient.writeAll(fd, Data("ask".utf8)))
+        #expect(read(guest, &buf, 64) == 3)
+        shutdown(fd, Int32(SHUT_WR))
+        #expect(read(guest, &buf, 64) == 0, "the client's end reaches the guest")
+        #expect(ControlClient.writeAll(guest, Data("late".utf8)))
+        close(guest)
+        #expect(read(fd, &buf, 64) == 4, "and its answer still comes")
+        #expect(read(fd, &buf, 64) == 0, "then the end (-1: the client was left waiting)")
+
+        // The client says nothing at all: it still hears it.
+        var sp2: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, Int32(SOCK_STREAM.rawValue), 0, &sp2) == 0)
+        let ours2 = sp2[1]
+        let path2 = path + "2"
+        let server2 = try await ControlServer.start(path: path2) { _ in .streaming { await Daemon.pump($0, ours2) } }
+        let fd2 = try ControlClient(socketPath: path2).openStream("POST", "/x", body: .object([:]))
+        defer { close(fd2) }
+        setsockopt(fd2, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        close(sp2[0])
+        #expect(read(fd2, &buf, 64) == 0, "the end (-1: the client was left waiting)")
+        await server.close()
+        await server2.close()
+    }
+
     @Test("a streaming reply: octet-stream header, then raw bytes both ways; an error reply throws its message")
     func stream() async throws {
         let path = NSTemporaryDirectory() + "acl-cs-\(UInt32.random(in: 0...UInt32.max)).sock"
