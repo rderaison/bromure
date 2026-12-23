@@ -39,6 +39,8 @@ SHARED = [
     "KubeCluster.swift",        # Kubernetes cluster records/status + mirror store
     "Profile.swift",
     "HermesHook.swift",          # Hermes's status hook script + transcript mirror the .bashrc installs
+    "MuseCode.swift",            # Muse Code's hosts, key variable and models
+    "MuseHook.swift",            # Muse Code's status hook + transcript mirror, as HermesHook
     "AgentConfigScan.swift",     # the config-import scan Profile.swift's Hermes import calls
     "Mitm/SubscriptionFakeMint.swift",   # the stand-in tokens Profile.swift stages
     "CodingTasks.swift",
