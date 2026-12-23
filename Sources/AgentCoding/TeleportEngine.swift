@@ -237,7 +237,8 @@ struct TeleportRelay {
             NSError(domain: "Teleport", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
         }
         try check()
-        guard source != target, let url = acResourceBundle.url(forResource: "vm-setup/teleport", withExtension: "py")
+        guard source != target, let url = acResourceBundle.url(forResource: "vm-setup/teleport", withExtension: "py"),
+              FileManager.default.fileExists(atPath: url.path)
         else { throw failure("Invalid destination or missing transfer helper.") }
         let helper = "python3 -c " + BranchMergeCommands.q(try String(contentsOf: url, encoding: .utf8))
         let file = "/tmp/teleport-" + UUID().uuidString

@@ -2,11 +2,13 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import zipfile
 
 LIMIT = 128 * 1024 * 1024
@@ -42,6 +44,34 @@ def current_head():
         return b""  # New AC session with an unborn branch.
     result.check_returncode()
     return result.stdout.strip()
+
+
+def plain_url(url):
+    """A remote's address without any secret in it; "" for one left behind:
+    a local path, or a transport that runs a command."""
+    if re.fullmatch(r"([\w.-]+@)?[\w.-]{2,}:(?!//|-)[\w./~+-]+", url) and not url.startswith("-"):
+        return url  # git@host:owner/project
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme not in ("https", "http", "ssh") or not u.hostname or u.query or u.fragment:
+            return ""
+        host = u.netloc.rpartition("@")[2]
+        if u.scheme == "ssh" and u.username:
+            host = u.username + "@" + host
+        return "" if host.startswith("-") else urllib.parse.urlunsplit((u.scheme, host, u.path, "", ""))
+    except ValueError:
+        return ""
+
+
+def remotes():
+    found = {}
+    for name in git("remote").decode().split("\n"):
+        if re.fullmatch(r"\w[\w./-]*", name):
+            r = subprocess.run(["git", "config", "--local", "--get", "remote." + name + ".url"], stdout=subprocess.PIPE)
+            url = plain_url(r.stdout.decode(errors="replace").rstrip("\n"))
+            if url:
+                found[name] = url
+    return found
 
 
 def export(folder, package):
@@ -87,6 +117,7 @@ def export(folder, package):
             z.writestr("edits", edits)
             z.writestr("ref", ref)
             z.writestr("head", head)
+            z.writestr("remotes", json.dumps(remotes()))
     return package.stat().st_size, digest(package)
 
 
@@ -94,6 +125,9 @@ def install(package, expected):
     require(digest(package) == expected, "Incomplete transfer.")
     root = Path(tempfile.mkdtemp(prefix="teleport-", dir=Path.home()))
     try:
+        # A checkout like any other: a web server or a container reads it.
+        root.chmod(0o755)
+        os.umask(0o022)
         os.chdir(root)
         with zipfile.ZipFile(package) as z, tempfile.TemporaryDirectory() as tmp:
             require(sum(i.file_size for i in z.infolist()) <= LIMIT, "Oversize package.")
@@ -114,6 +148,9 @@ def install(package, expected):
                 if patch.stat().st_size:
                     flags = ["--index"] if name == "staged" else []
                     git("apply", "--whitespace=nowarn", *flags, str(patch))
+            for name, url in json.loads(z.read("remotes")).items():
+                require(re.fullmatch(r"\w[\w./-]*", name) and url == plain_url(url), "Bad remote.")
+                git("remote", "add", name, url)
         return root.name
     except BaseException:
         os.chdir(root.parent)

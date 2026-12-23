@@ -141,9 +141,10 @@ AC copies the current branch and its reachable history, staged and unstaged
 changes and nonignored new files into a fresh checkout. It verifies the
 transfer before installing. Keep the source quiet while it runs. Check all
 history and files for secrets before sending them to another workspace.
-Ignored untracked files, remotes, Git configuration, provider login state and
-running processes stay behind. Set up remotes and dependencies in the new VM
-as needed. The original session and files remain available for recovery.
+The project's remotes come along too, without any password written in their
+address. Ignored untracked files, other Git configuration, provider login state
+and running processes stay behind. Set up dependencies in the new workspace as
+needed. The original session and files remain available for recovery.
 
 This research version supports ordinary local Git checkouts up to 128 MiB
 of transfer data, including repositories with no commits yet. Detached heads,

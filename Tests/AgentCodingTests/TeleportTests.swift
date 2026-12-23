@@ -343,7 +343,12 @@ struct TeleportEngineTests {
             mkdir "$0/repo"; cd "$0/repo"; git init -q -b main; echo one > a.txt; git add .
             git -c user.name=t -c user.email=t@example.test commit -qm first
             echo two >> a.txt; git add a.txt; echo new > b.txt
-            git remote add origin https://github.com/o/r
+            git remote add origin https://octocat:pasted-secret@github.com/o/r
+            git remote add fork git@github.com:me/r.git
+            git remote add keyed 'https://example.test/r?token=pasted-secret'
+            git remote add disk /srv/r.git
+            git remote add runs 'ext::sh -c true'
+            chmod 755 a.txt; git add a.txt
             """, host.home(a.id).path]
         try git.run(); git.waitUntilExit()
         try #require(git.terminationStatus == 0)
@@ -397,6 +402,12 @@ struct TeleportEngineTests {
         let there = x.host.home(x.b.id).appendingPathComponent(String(new.cwd.dropFirst(2)))
         #expect(try String(contentsOf: there.appendingPathComponent("a.txt"), encoding: .utf8) == "one\ntwo\n")
         #expect(try String(contentsOf: there.appendingPathComponent("b.txt"), encoding: .utf8) == "new\n")
+        // Its remotes come along, no secret and nothing that runs a command.
+        let remotes = try await x.host.guestExec(profileID: x.b.id, command: "cd '\(there.path)' && git remote -v && ls -ld . a.txt b.txt", timeout: 5)
+        #expect(remotes.contains("https://github.com/o/r (push)") && remotes.contains("git@github.com:me/r.git (fetch)"))
+        #expect(!remotes.contains("pasted-secret") && !remotes.contains("ext::") && !remotes.contains("/srv/r.git"))
+        // Files others may read, as in any checkout.
+        #expect(remotes.components(separatedBy: "-rwxr-xr-x").count == 2 && remotes.contains("-rw-r--r--") && remotes.contains("drwxr-xr-x"), "\(remotes)")
         #expect(FileManager.default.fileExists(atPath: x.host.home(x.a.id).appendingPathComponent("repo/b.txt").path))
     }
 
