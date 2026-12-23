@@ -238,3 +238,33 @@ describe('Decisions inbox: groups', () => {
     expect(m.openID).toBe(m.needsYou[2].id);
   });
 });
+
+describe('a conversation that could not be read at first', () => {
+  it('is read again, and folds; a read that fails later takes nothing back', async () => {
+    const h = new FakeHost();
+    const all = [0, 1, 2].map(i => h.add(`a${i}`, 'idle', { unread: true, ago: i }));
+    const asks = h.add('asks', 'needsYou', { ago: 9 }, s => { s.awaitingAnswer = true; });
+    h.screens.set(asks.id, box('make'));
+    let now = Date.now();
+    const m = new DecisionInboxModel(h, memoryStore(), () => now);
+    const groups = () => m.rows.flatMap(r => r.t === 'group' ? [r.g] : []);
+    m.refresh();
+    for (const id of m.needsYou.map(d => d.id)) await m.load(id, true);
+    // Not read isn't "says nothing"; a dialog needs no conversation.
+    for (const s of all) expect(m.details['s:' + s.id]).toBeUndefined();
+    expect(m.details['s:' + asks.id]?.prompt).toBeTruthy();
+    expect(m.loading.size).toBe(0);
+    for (const s of all) h.transcripts.set(s.id, [
+      { id: '0', kind: { t: 'userText', text: 'go' } }, { id: '1', kind: { t: 'assistantText', text: 'Shall I go ahead?' } },
+    ] as TranscriptItem[]);
+    for (let i = 0; i < 20 && groups()[0]?.members.length !== 3; i++) {
+      now += 5_000;
+      m.refresh();
+      await new Promise(r => setTimeout(r, 5));
+    }
+    expect(groups().map(g => [g.kind, g.members.length])).toEqual([['goAhead', 3]]);
+    h.transcripts.clear();
+    await m.load('s:' + all[0].id, true);
+    expect(groups()[0].members.length).toBe(3);
+  });
+});

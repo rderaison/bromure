@@ -375,6 +375,11 @@ final class DecisionInboxModel {
     /// How old a reading of what waits gets before it's read again.
     @ObservationIgnored var rereadInterval: TimeInterval = DecisionInboxModel.rereadAfter
 
+    /// Conversations that couldn't be read, for which read key, and when to
+    /// try again: after 4 s, then twice as long each time, up to a minute.
+    @ObservationIgnored private var missed: [String: (key: String, tries: Int, until: Date)] = [:]
+    @ObservationIgnored var retryAfter: TimeInterval = 4
+
     func start() {
         refresh()
         timer?.invalidate()
@@ -702,7 +707,27 @@ final class DecisionInboxModel {
         guard loading.insert(id).inserted else { return }
         defer { loading.remove(id) }
         let items = await host.inboxTranscript(s)
+        let was = details[id].flatMap { $0.signature == d.readKey ? $0 : nil }
         var detail = Self.detail(from: items, signature: d.readKey)
+        if items.isEmpty {
+            // Not read: a conversation that asks or answered something has
+            // words in it. A connection still coming up is the usual reason,
+            // and "it says nothing" would stand for good for a finished turn.
+            let tries = missed[id].flatMap { $0.key == d.readKey ? $0.tries : nil } ?? 0
+            missed[id] = (d.readKey, tries + 1, Date().addingTimeInterval(retryAfter * pow(2, Double(min(tries, 4)))))
+            guard d.kind != .turnDone else { return }
+            // What the last reading said of it stands; its screen is asked anew.
+            if var was {
+                was.readAt = Date()
+                guard was.questions.isEmpty else { details[id] = was; return }
+                was.prompt = nil
+                was.failure = nil
+                was.screenMissed = false
+                detail = was
+            }
+        } else {
+            missed[id] = nil
+        }
         if d.kind != .turnDone, d.kind != .taskAsk, detail.questions.isEmpty {
             if let screen = await host.inboxScreen(s) {
                 switch TerminalScan.classify(screen, agent: s.tool.rawValue) {
@@ -712,7 +737,7 @@ final class DecisionInboxModel {
                     detail.failure = f
                 default: break
                 }
-            } else if let was = details[id], was.signature == d.readKey, was.questions.isEmpty {
+            } else if let was, was.questions.isEmpty {
                 // A capture that failed (a timeout) says nothing changed:
                 // keep what the last reading of this key saw. Otherwise its
                 // signature drops the dialog and a dismissal of it no longer
@@ -806,6 +831,7 @@ final class DecisionInboxModel {
         let unread = needsYou.dropFirst(8).prefix(60).filter { details[$0.id]?.signature != $0.readKey }
         let todo = (Array(needsYou.prefix(8)) + away + unread).filter { d in
             guard d.sessionID != nil, d.kind != .taskAsk, !loading.contains(d.id) else { return false }
+            if let m = missed[d.id], m.key == d.readKey, now < m.until { return false }
             guard let read = details[d.id], read.signature == d.readKey else { return true }
             return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > rereadInterval
         }

@@ -166,6 +166,7 @@ export class DecisionInboxModel {
   static readonly freshWindow = 24 * 3600_000;
   static readonly doneWindow = 7 * 24 * 3600_000;
   static readonly rereadAfter = 15_000;
+  static readonly retryAfter = 4_000;
   /** The read key in a session decision's signature, "kind:replies:error:count:fingerprint". */
   static signatureKey(sig: string): string | undefined {
     const parts = sig.split(':');
@@ -184,6 +185,9 @@ export class DecisionInboxModel {
   inProgress: Decision[] = [];
   done: Decision[] = [];
   details: Record<string, DecisionDetail> = {};
+  /** Conversations that couldn't be read, for which read key, and when to try
+   *  again: after 4 s, then twice as long each time, up to a minute. */
+  private missed = new Map<string, { key: string; tries: number; until: number }>();
   loading = new Set<string>();
   sending = new Set<string>();
   errors: Record<string, string> = {};
@@ -600,7 +604,24 @@ export class DecisionInboxModel {
     this.changed();
     try {
       const items = await host.transcript(s);
-      const detail = DecisionInboxModel.detail(items, d.readKey, this.clock());
+      const read = this.details[id];
+      const was = read?.signature === d.readKey ? read : undefined;
+      let detail = DecisionInboxModel.detail(items, d.readKey, this.clock());
+      if (!items.length) {
+        // Not read: a conversation that asks or answered something has words
+        // in it. A connection still coming up is the usual reason, and "it
+        // says nothing" would stand for good for a finished turn.
+        const m = this.missed.get(id);
+        const tries = m?.key === d.readKey ? m.tries : 0;
+        this.missed.set(id, { key: d.readKey, tries: tries + 1, until: this.clock() + DecisionInboxModel.retryAfter * 2 ** Math.min(tries, 4) });
+        if (d.kind === 'turnDone') return;
+        // What the last reading said of it stands; its screen is asked anew.
+        if (was) {
+          const kept = { ...was, readAt: this.clock() };
+          if (was.questions.length) { this.details = { ...this.details, [id]: kept }; return; }
+          detail = { ...kept, prompt: undefined, failure: undefined, screenMissed: false };
+        }
+      } else this.missed.delete(id);
       if (d.kind !== 'turnDone' && d.kind !== 'taskAsk' && !detail.questions.length) {
         const screen = await host.screen(s);
         if (screen != null) {
@@ -611,8 +632,7 @@ export class DecisionInboxModel {
           // A capture that failed (a timeout) says nothing changed: keep what
           // the last reading of this key saw. Otherwise its signature drops
           // the dialog and a dismissal of it no longer matches.
-          const was = this.details[id];
-          if (was && was.signature === d.readKey && !was.questions.length) {
+          if (was && !was.questions.length) {
             detail.prompt = was.prompt; detail.failure = was.failure; detail.screenMissed = was.screenMissed;
           } else detail.screenMissed = true;
         }
@@ -620,6 +640,7 @@ export class DecisionInboxModel {
       this.details = { ...this.details, [id]: detail };
     } finally {
       this.loading.delete(id);
+      this.changed();
     }
     this.refresh();
     this.changed();
@@ -683,6 +704,8 @@ export class DecisionInboxModel {
     const unread = this.needsYou.slice(8, 68).filter(d => this.details[d.id]?.signature !== d.readKey);
     const todo = [...this.needsYou.slice(0, 8), ...away, ...unread].filter(d => {
       if (!d.sessionID || d.kind === 'taskAsk' || this.loading.has(d.id)) return false;
+      const m = this.missed.get(d.id);
+      if (m?.key === d.readKey && now < m.until) return false;
       const read = this.details[d.id];
       if (!read || read.signature !== d.readKey) return true;
       return d.kind !== 'turnDone' && now - read.readAt > DecisionInboxModel.rereadAfter;

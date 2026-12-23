@@ -1154,4 +1154,29 @@ struct DecisionInboxTests {
         m.step(1)
         #expect(m.openID == m.needsYou[2].id)
     }
+
+    @Test("a conversation that couldn't be read at first (a connection coming up) is read again, and folds")
+    func unreadAtFirst() async {
+        let h = FakeHost()
+        let all = (0..<3).map { h.add("a\($0)", .idle, unread: true, ago: Double($0)) }
+        let asks = h.add("asks", .needsYou, ago: 9) { $0.awaitingAnswer = true }
+        h.screens[asks.id] = box("make")
+        let m = model(h)
+        m.retryAfter = 0.02
+        await read(m)
+        // Not read isn't "says nothing"; a dialog needs no conversation.
+        #expect(all.allSatisfy { m.details["s:" + $0.id.uuidString] == nil })
+        #expect(m.details["s:" + asks.id.uuidString]?.prompt != nil)
+        #expect(groups(m).isEmpty)
+        for s in all { h.transcripts[s.id] = says("Shall I go ahead?") }
+        for _ in 0..<200 where groups(m).isEmpty || groups(m)[0].members.count < 3 {
+            m.refresh()
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(groups(m).map(\.kind) == [.goAhead] && groups(m).first?.members.count == 3)
+        // A read that fails later takes nothing back.
+        h.transcripts = [:]
+        await m.load("s:" + all[0].id.uuidString, force: true)
+        #expect(groups(m).first?.members.count == 3)
+    }
 }
