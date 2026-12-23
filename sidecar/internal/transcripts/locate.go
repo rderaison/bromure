@@ -195,7 +195,8 @@ func codex(w Where) string {
 		js, _ := json.Marshal(c)
 		needles = append(needles, append([]byte(`"cwd":`), js...))
 	}
-	for _, p := range codexRollouts(w.Since, 24) {
+	mains := 0
+	for _, p := range codexRollouts(w.Since, 400) {
 		fh, err := os.Open(p)
 		if err != nil {
 			continue
@@ -204,7 +205,8 @@ func codex(w Where) string {
 		n, _ := bufio.NewReader(fh).Read(head)
 		fh.Close()
 		// A subagent works in the same folder, and its file is the one being
-		// written while its parent waits.
+		// written while its parent waits: passed over, and not counted, or a
+		// crowd of them would hide the parent.
 		if bytes.Contains(head[:n], []byte(`"source":{"subagent"`)) {
 			continue
 		}
@@ -212,6 +214,9 @@ func codex(w Where) string {
 			if strings.Contains(string(head[:n]), string(nd)) {
 				return p
 			}
+		}
+		if mains++; mains == 24 {
+			break
 		}
 	}
 	return ""

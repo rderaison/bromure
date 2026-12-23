@@ -66,3 +66,32 @@ func TestSubagentsAnswerAsThePythonDoes(t *testing.T) {
 		})
 	}
 }
+
+// A crowd of subagents, all newer, doesn't hide the chat's own file.
+func TestLocatePassesOverSubagents(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	put := func(p, body string, at int64) string {
+		p = filepath.Join(home, p)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte(body), 0o644)
+		os.Chtimes(p, time.Unix(at, 0), time.Unix(at, 0))
+		return p
+	}
+	day, dir := ".codex/sessions/2026/12/20/", ".grok/sessions/"+GrokEncode("/w")+"/"
+	codexMain := put(day+"rollout-a.jsonl", `{"type":"session_meta","payload":{"id":"a","cwd":"/w","source":"cli"}}`+"\n", 1000)
+	grokMain := put(dir+"a/updates.jsonl", "{}\n", 1000)
+	for i := range 40 {
+		n := string(rune('0'+i/10)) + string(rune('0'+i%10))
+		put(day+"rollout-k"+n+".jsonl", `{"type":"session_meta","payload":{"id":"k","cwd":"/w","source":{"subagent":{}}}}`+"\n", 2000)
+		put(dir+"k"+n+"/updates.jsonl", "{}\n", 2000)
+		put(dir+"k"+n+"/summary.json", `{"session_kind": "subagent"}`, 2000)
+	}
+	if got := codex(Where{Cwd: "/w"}); got != codexMain {
+		t.Errorf("codex: %s", got)
+	}
+	if got := grok(Where{Cwd: "/w"}); got != grokMain {
+		t.Errorf("grok: %s", got)
+	}
+}

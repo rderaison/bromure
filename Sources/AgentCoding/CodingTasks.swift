@@ -1785,15 +1785,16 @@ enum AgentSessionLocator {
     /// probe cheap; beyond ~2 dozen rollouts the one we want is stale
     /// anyway (`since` already floors the search).
     nonisolated static func codexFragment(since: Int, into varName: String) -> String {
-        "\(varName)=\"\"; for c in $(find \"$HOME/.codex/sessions\" "
+        // A subagent works in the same folder, and its rollout is the one
+        // being written while its parent waits: passed over, and not
+        // counted, or a crowd of them would hide the parent.
+        "\(varName)=\"\"; n=0; for c in $(find \"$HOME/.codex/sessions\" "
             + "-name 'rollout-*.jsonl' -newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null "
-            + "| xargs -r ls -t 2>/dev/null | head -24); do "
-            + "head -c 8192 \"$c\" 2>/dev/null "
-            + "| grep -qF -e \"\\\"cwd\\\":\\\"$d\\\"\" -e \"\\\"cwd\\\":\\\"$r\\\"\" "
-            // Not a subagent's: it works in the same folder, and is the
-            // one being written while its parent waits.
-            + "&& ! head -c 8192 \"$c\" 2>/dev/null | grep -qF '\"source\":{\"subagent\"' "
-            + "&& { \(varName)=\"$c\"; break; }; done; "
+            + "| xargs -r ls -t 2>/dev/null | head -400); do "
+            + "h=$(head -c 8192 \"$c\" 2>/dev/null); "
+            + "case \"$h\" in *'\"source\":{\"subagent\"'*) continue;; "
+            + "*\"\\\"cwd\\\":\\\"$d\\\"\"*|*\"\\\"cwd\\\":\\\"$r\\\"\"*) \(varName)=\"$c\"; break;; esac; "
+            + "n=$((n+1)); [ $n -ge 24 ] && break; done; "
     }
 
     /// Grok CLI: ~/.grok/sessions/<pct-encoded-cwd>/<uuid>/updates.jsonl.
@@ -1810,7 +1811,7 @@ enum AgentSessionLocator {
             // Not a subagent's session, kept beside its parent's.
             + "\(varName)=\"\"; for c in $(find \"$g1\" ${g2:+\"$g2\"} -maxdepth 2 -name updates.jsonl "
             + "-newermt @\(AgentSessionLocator.findEpoch(since)) 2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null "
-            + "| head -24); do grep -qE '\"session_kind\": *\"subagent' \"${c%/*}/summary.json\" 2>/dev/null "
+            + "| head -400); do grep -qE '\"session_kind\": *\"subagent' \"${c%/*}/summary.json\" 2>/dev/null "
             + "|| { \(varName)=\"$c\"; break; }; done; "
     }
 

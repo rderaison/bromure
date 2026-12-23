@@ -112,6 +112,19 @@ struct SubagentsTests {
                 .appendingPathComponent("rollout-2026-12-20T10-00-30-01990000-0000-7000-8000-0000000000ff.jsonl")
             try FileManager.default.removeItem(at: other)
         }
+        // A crowd of them doesn't hide it.
+        let fm = FileManager.default
+        let kids = (fm.enumerator(at: h.home, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).filter {
+            agent == "codex" ? $0.lastPathComponent.hasSuffix("00a.jsonl") : $0.lastPathComponent.hasSuffix("2222222a")
+                && !$0.path.contains("/subagents/")
+        }
+        let kid = try #require(kids.first)
+        for n in 0..<40 {
+            let to = agent == "codex"
+                ? kid.deletingLastPathComponent().appendingPathComponent("rollout-2026-12-20T11-00-\(10 + n)-x.jsonl")
+                : kid.deletingLastPathComponent().appendingPathComponent("kid-\(n)")
+            try fm.copyItem(at: kid, to: to)
+        }
         var cmd = AgentSessionLocator.locatePrefix(path: "/w", since: 0, agent: agent, pinnedWindow: nil, pin: TranscriptPin())
         // BSD find has no `-newermt @epoch`; the floor isn't what's tested.
         cmd = cmd.replacingOccurrences(of: #"-newermt @\d+"#, with: "", options: .regularExpression)
