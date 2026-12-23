@@ -141,3 +141,27 @@ button { font: inherit; color: inherit; }
 
 :focus { outline: none; }
 :focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 50%, transparent); outline-offset: 0; border-radius: 5px; }
+
+/* ── Motion budget: every endless decoration's rate, and when it rests ──
+   Each costs about 1% of a core per distinct frame per second on screen:
+   Chromium composites the whole window for every frame of any running
+   animation. So they step at about 8 frames a second (the rates below),
+   rest while the window isn't focused (ui/seen.ts sets :root.unfocused;
+   drop that rule to keep them moving), and everything holds still while
+   the window can't be seen (:root.unseen). A resting dot is at its full
+   size and opacity, never at a dim point of its pulse. */
+:root {
+  --motion-orb: steps(48);        /* unread orb, 6 s a turn: 8 fps */
+  --motion-pulse: steps(6);       /* working dot, 0.98 s each way: 6 fps */
+  --motion-ring: steps(8);        /* subagent ring, 0.9 s a turn: 9 fps */
+  --motion-glimmer: steps(14);    /* subagent glimmer, 1.8 s a pass: 8 fps */
+  --motion-blink: steps(10);      /* a machine's waking dot, 1.6 s: 6 fps */
+}
+:root.unfocused .agent-dot.pulse, :root.unfocused .unread-mark::before, :root.unfocused .sa-ring,
+:root.unfocused .sb-vmicon-dot.pulse, :root.unfocused .chat-caret { animation: none !important; }
+:root.unfocused .sa-glimmer > .sa-shine { display: none !important; }
+:root.unseen *, :root.unseen *::before, :root.unseen *::after { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-dot.pulse, .unread-mark::before, .sa-ring, .sb-vmicon-dot.pulse, .chat-caret { animation: none !important; }
+  .sa-glimmer > .sa-shine { display: none !important; }
+}

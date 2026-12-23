@@ -29,6 +29,8 @@ export interface ElectronAPI extends ElectronNetBridge {
   openMod(hash: string): void;
   windowControl(action: 'fullscreen' | 'close' | 'minimize' | 'maximize'): void;
   onWindowState(cb: (s: { maximized: boolean; focused: boolean }) => void): void;
+  /** The window was hidden, minimised, shown or restored: whether it can be seen. */
+  onWindowSeen?(cb: (seen: boolean) => void): void;
   saveFile(name: string, data: Uint8Array): Promise<boolean>;
   /** A save written chunk by chunk (electron/saveStreams.ts); open → null
    *  when the user cancels the dialog. */

@@ -266,7 +266,8 @@ function SessionSections(p: FullProps & { filter: string }) {
   const roomIDs = new Set(activeRooms.map(r => r.id));
   const loose = list.filter(s => !s.roomID || !roomIDs.has(s.roomID));
   const archivedRoomIDs = new Set(archivedRooms.map(r => r.id));
-  const put = M.archivedSessions(matching).filter(s => !s.roomID || !archivedRoomIDs.has(s.roomID));
+  const archived = useMemo(() => M.archivedSessions(matching), [matching]);
+  const put = archived.filter(s => !s.roomID || !archivedRoomIDs.has(s.roomID));
   const needsYou = list.filter(s => M.bucket(s, m) === 'needsYou').length;
   const open = expanded || !!q;
   const shortcuts = useMemo(() => {
@@ -421,7 +422,7 @@ function SessionSections(p: FullProps & { filter: string }) {
                        help="Conversations you put away — still readable, back with one message"
                        onTitle={() => { if (archivedRevealed) { setArchivedRevealed(false); setArchivedExpanded(false); } else setArchivedExpanded(!archivedExpanded); }} />
         {openArchived && <>
-          {archivedRooms.map(r => roomBlock(r, M.archivedSessions(matching)))}
+          {archivedRooms.map(r => roomBlock(r, archived))}
           <Rows items={put.filter(s => !M.isGone(s, m))} render={s => row(s)} />
           {orphans.length > 0 && (
             <div className="sb-orphans">

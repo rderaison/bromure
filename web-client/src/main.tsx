@@ -5,6 +5,7 @@ import './ui/theme.css';
 import './ui/kit/kit.css';
 import { App } from './app/App';
 import './app/appearance';
+import './ui/seen';
 
 // Dev / shot only (`?shot=<name>`, scripts/shot.mjs): a surface over fixture
 // data, no server. Each is loaded on demand; a normal launch never fetches one.

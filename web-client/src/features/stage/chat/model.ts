@@ -15,6 +15,8 @@ import { seg } from '../../../core/remote/host';
 import type { AgentSession, RemoteState } from '../../../core/remote/types';
 import type { TranscriptItem, TranscriptQuestion } from '../transcript/types';
 import { questionResolved } from '../transcript/types';
+import { keepUnchanged } from '../transcript/identity';
+import { isSeen, seenDelay } from '../../../ui/seen';
 import { parseTranscript as parseRaw, unwrapPasted, rewriteSharePaths } from '../transcript/parse';
 
 /** AgentTranscript.parse + GuestSharePaths.rewrite (tool headers read the home as ~). */
@@ -133,6 +135,9 @@ export function notStagedText(names: string[]): string {
   return `Not sent: ${list} couldn't be copied to the workspace. Send again, or remove ${names.length > 1 ? 'them' : 'it'}.`;
 }
 
+/** How often an open chat is read while no one can see its window. */
+export const UNSEEN_POLL_MS = 5000;
+
 export class ChatModel {
   private listeners = new Set<() => void>();
   private snap: ChatSnapshot;
@@ -141,7 +146,10 @@ export class ChatModel {
   private buffer: { path: string; data: string; base: number; end: number } | null = null;
   private pq = '';
   private stopped = true;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  private wait: { cancel(): void } | null = null;
+  /** Which start() the poll loop belongs to: a loop from before a stop ends
+   *  even when start() came again while it was still in a read. */
+  private generation = 0;
   private interrupted = false;
   private seq = 0;
   /** The messages waiting, the session's: they outlive this model. */
@@ -174,7 +182,14 @@ export class ChatModel {
     this.snap = { ...this.snap, ...p };
     for (const l of [...this.listeners]) l();
   }
-  private rebuild() { this.set({ items: [...this.parsed, ...this.pending.map(p => p.item)] }); }
+  /** The rows shown: a new list only when one of them changed, so a poll
+   *  that brought nothing draws nothing. */
+  private rebuild() {
+    const next = [...this.parsed, ...this.pending.map(p => p.item)];
+    const cur = this.snap.items;
+    if (cur.length === next.length && next.every((x, i) => x === cur[i])) return;
+    this.set({ items: next });
+  }
 
   // ── session / tab ──
   private get session() { return this.getSession(); }
@@ -235,15 +250,22 @@ export class ChatModel {
       turns: () => this.userTurns().length,
     });
     if (this.mode === 'copy') { this.loadCopy(); return; }
+    const gen = ++this.generation;
+    const over = () => this.stopped || gen !== this.generation;
     const loop = async () => {
-      if (this.stopped) return;
+      if (over()) return;
       try { await this.poll(); } catch (e) { console.warn('chat poll', e); }
-      if (this.stopped) return;
-      this.timer = setTimeout(loop, this.snap.working ? 400 : 1200);
+      if (over()) return;
+      // While no one can see the window, every 5 s; back in sight, at once.
+      const w = seenDelay(this.snap.working ? 400 : 1200, UNSEEN_POLL_MS);
+      this.wait = w;
+      await w.done;
+      if (this.wait === w) this.wait = null;
+      loop();
     };
     loop();
   }
-  stop() { this.stopped = true; if (this.timer) clearTimeout(this.timer); this.unqueue?.(); this.unqueue = null; }
+  stop() { this.stopped = true; this.wait?.cancel(); this.wait = null; this.unqueue?.(); this.unqueue = null; }
 
   private async loadCopy() {
     const s = this.session;
@@ -358,7 +380,7 @@ export class ChatModel {
   /** Beside the poll, never in its way: the machine is asked in its own
    *  time, and not at all while the chat can't be seen. */
   private followSubagents(working: boolean) {
-    if (this.mode !== 'live' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    if (this.mode !== 'live' || !isSeen()) return;
     void this.subagents.poll({
       agent: this.session?.tool, path: this.buffer?.path, started: this.agentStarted, items: this.parsed, working,
       exec: (cmd, timeout) => this.stopped ? Promise.resolve(null) : this.exec(cmd, timeout),
@@ -366,7 +388,7 @@ export class ChatModel {
   }
 
   private applyParsed(items: TranscriptItem[]) {
-    this.parsed = items;
+    this.parsed = keepUnchanged(this.parsed, items);
     this.rebuild();
   }
 

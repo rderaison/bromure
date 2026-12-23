@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('bromureElectron', {
   },
   windowControl: (a: string) => ipcRenderer.send('win', a),
   onWindowState: (cb: any) => ipcRenderer.on('win:state', (_e, s) => cb(s)),
+  onWindowSeen: (cb: any) => ipcRenderer.on('win:seen', (_e, seen) => cb(seen === true)),
   saveFile: (name: string, data: Uint8Array) => ipcRenderer.invoke('save-file', name, data),
   saveStream: {
     open: (name: string) => ipcRenderer.invoke('save:open', name),

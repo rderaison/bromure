@@ -407,9 +407,13 @@ export function orderedAll(sessions: AgentSession[], m: ListModel): AgentSession
   return [...BUCKETS.flatMap(b => groups.get(b) ?? []), ...gone];
 }
 
+/** The archive, the latest first. Each date is read once (thousands of rows
+ *  on a busy host: reading two per comparison was most of a re-render). */
 export function archivedSessions(sessions: AgentSession[]): AgentSession[] {
   return sessions.filter(s => isArchived(s) && !isDeleted(s) && !isSwitchboard(s))
-    .sort((a, b) => (t(b.archivedAt) || 0) - (t(a.archivedAt) || 0));
+    .map(s => ({ s, at: t(s.archivedAt) || 0 }))
+    .sort((a, b) => b.at - a.at)
+    .map(x => x.s);
 }
 
 /** SessionSectionsView.nested — each delegate right under its delegator. */

@@ -29,6 +29,9 @@ app.setName('Bromure Client');
 app.setPath('userData', path.join(app.getPath('appData'), 'Bromure Client'));
 
 const SHOT = process.env.BROMURE_SHOT;            // screenshot mode (scripts/shot.mjs)
+// Measurement runs (scripts/perf.mjs), a kind of shot run: the window is a
+// real one on screen, and BROMURE_SHOT_CTL names a file of commands for it.
+const ONSCREEN = !!SHOT && process.env.BROMURE_SHOT_ONSCREEN === '1';
 
 // A closed stdout/stderr (launched from Finder/a desktop entry, or a shot run
 // whose parent pipe went away) must never surface as an "Uncaught Exception"
@@ -148,7 +151,7 @@ function createWindow(hash = '') {
   const w = new BrowserWindow({
     width: +(process.env.BROMURE_W || 1320), height: +(process.env.BROMURE_H || 944),
     minWidth: 720, minHeight: 480,
-    show: !SHOT,
+    show: !SHOT || ONSCREEN,
     frame: false,                       // the app draws its own titlebar strip
     backgroundColor: '#FCFCFB',
     title: 'Bromure',
@@ -159,7 +162,7 @@ function createWindow(hash = '') {
       // BROMURE_AS_WEB=1 (tests): no bridge — the page runs exactly as the hosted app.
       preload: process.env.BROMURE_AS_WEB ? undefined : path.join(__dirname, 'preload.cjs'),
       contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false,
-      offscreen: SHOT ? ({ deviceScaleFactor: +(process.env.BROMURE_SCALE || 2) } as any) : false,
+      offscreen: SHOT && !ONSCREEN ? ({ deviceScaleFactor: +(process.env.BROMURE_SCALE || 2) } as any) : false,
     },
   });
   const query = process.env.BROMURE_QUERY ? '?' + process.env.BROMURE_QUERY : '';
@@ -174,9 +177,26 @@ function createWindow(hash = '') {
   w.on('unmaximize', () => w.webContents.send('win:state', { maximized: false, focused: w.isFocused() }));
   w.on('focus', () => w.webContents.send('win:state', { maximized: w.isMaximized(), focused: true }));
   w.on('blur', () => w.webContents.send('win:state', { maximized: w.isMaximized(), focused: false }));
+  // Whether the window can be seen: Chromium doesn't tell the page when its
+  // window is hidden or minimised (document.visibilityState stays "visible").
+  // The window's own events miss the app being hidden (⌘H), so it's also
+  // looked at once a second; the page hears only a change.
+  let lastSeen: boolean | null = null;
+  const reportSeen = (force = false) => {
+    if (w.isDestroyed()) return;
+    const seen = w.isVisible() && !w.isMinimized() && !(process.platform === 'darwin' && app.isHidden());
+    if (seen === lastSeen && !force) return;
+    lastSeen = seen;
+    w.webContents.send('win:seen', seen);
+  };
+  for (const ev of ['show', 'hide', 'minimize', 'restore'] as const) w.on(ev as any, () => reportSeen());
+  w.webContents.on('did-finish-load', () => reportSeen(true));
+  const seenTimer = setInterval(() => reportSeen(), 1000);
+  w.on('closed', () => clearInterval(seenTimer));
   w.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   w.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('app://') && !(devURL && url.startsWith(devURL))) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
-  if (SHOT) {
+  if (ONSCREEN) followShotControl(w);
+  else if (SHOT) {
     const delay = +(process.env.BROMURE_SHOT_DELAY || 4000);
     w.webContents.once('did-finish-load', () => setTimeout(async () => {
       const js = process.env.BROMURE_SHOT_JS;
@@ -189,6 +209,47 @@ function createWindow(hash = '') {
     w.webContents.on('console-message', (e: any) => { if ((e?.level === 'error' || e?.level === 'warning')) log('[page]', e.message); });
   }
   return w;
+}
+
+/** ONSCREEN runs: each line appended to BROMURE_SHOT_CTL is a command —
+ *  hide, minimize, show, quit, or `js <code>` (its result goes to stdout). */
+function followShotControl(w: BrowserWindow) {
+  const file = process.env.BROMURE_SHOT_CTL;
+  if (!file) return;
+  let done = 0;
+  setInterval(async () => {
+    let lines: string[];
+    try { lines = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean); } catch { return; }
+    for (const cmd of lines.slice(done)) {
+      done++;
+      if (cmd === 'hide') app.hide?.() ?? w.hide();
+      else if (cmd === 'minimize') w.minimize();
+      else if (cmd === 'show') { app.show?.(); w.restore(); w.show(); }
+      else if (cmd === 'quit') app.quit();
+      else if (cmd === 'focus') { app.focus({ steal: true }); w.focus(); }
+      else if (cmd === 'blur') w.blur();
+      else if (cmd === 'state') console.log('ctl', JSON.stringify({ visible: w.isVisible(), minimized: w.isMinimized(), focused: w.isFocused(), throttling: w.webContents.getBackgroundThrottling(), occluded: (w as any).isOccluded?.() }));
+      else if (cmd.startsWith('profile ')) {
+        // `profile <seconds> <file>`: the renderer's JS, sampled (DevTools' .cpuprofile).
+        const [, secs, out] = cmd.split(' ');
+        const dbg = w.webContents.debugger;
+        try {
+          if (!dbg.isAttached()) dbg.attach('1.3');
+          await dbg.sendCommand('Profiler.enable');
+          await dbg.sendCommand('Profiler.setSamplingInterval', { interval: 200 });
+          await dbg.sendCommand('Profiler.start');
+          await new Promise(r => setTimeout(r, +secs * 1000));
+          const { profile } = await dbg.sendCommand('Profiler.stop');
+          fs.writeFileSync(out, JSON.stringify(profile));
+          console.log('ctl', JSON.stringify('profiled'));
+        } catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd.startsWith('js ')) {
+        const r = await w.webContents.executeJavaScript(cmd.slice(3)).catch(e => String(e));
+        try { console.log('ctl', JSON.stringify(r ?? null)); } catch {}
+      }
+    }
+  }, 250).unref?.();
 }
 
 // ── TCP bridge (direct hosts) ─────────────────────────────────────────────

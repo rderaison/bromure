@@ -49,7 +49,7 @@
 .sa-chev.open { transform: rotate(90deg); }
 .sa-mark { width: 14px; height: 14px; flex: none; display: grid; place-items: center; }
 .sa-markdisk { border-radius: 50%; }
-.sa-ring { animation: sa-turn .9s linear infinite; }
+.sa-ring { animation: sa-turn .9s var(--motion-ring) infinite; }
 @keyframes sa-turn { to { transform: rotate(360deg); } }
 
 .sa-steps { padding: 0 0 4px 6px; display: flex; flex-direction: column; }
@@ -63,7 +63,7 @@
   position: absolute; inset: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000, transparent); mask-image: linear-gradient(90deg, transparent, #000, transparent);
   -webkit-mask-size: 50% 100%; mask-size: 50% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
-  animation: sa-glimmer 1.8s linear infinite;
+  animation: sa-glimmer 1.8s var(--motion-glimmer) infinite;
 }
 @keyframes sa-glimmer { from { -webkit-mask-position: -110% 0; mask-position: -110% 0; } to { -webkit-mask-position: 210% 0; mask-position: 210% 0; } }
 .sa-starting { width: 120px; height: 6px; }

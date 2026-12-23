@@ -5,7 +5,7 @@ import {ModSession, ModShelf, ModDashboard} from './ModPanel';
 // ChatComposer, the "/" command palette and "@" mentions, file drops/paste,
 // and the strip of messages that couldn't be typed.
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useDraft } from './drafts';
 import { resumeWithFiles as resumeFiles } from './resumeFiles';
 import { SF } from '../../../ui/icons';
@@ -15,7 +15,8 @@ import { useRemote } from '../../../app/store';
 import type { AgentSession } from '../../../core/remote/types';
 import type { TranscriptItem } from '../transcript/types';
 import { ChatModel, dropImagePaths, notStagedText } from './model';
-import { layoutRows, isActivity, isHostAside, switchboardStrip, type Row } from './rows';
+import { layoutRows, isActivity, isHostAside, switchboardStrip, type Row, type LongMessage, type TurnChanges } from './rows';
+import { equal } from '../transcript/identity';
 import { analyzeSwitchboard, switchboardAliases, itemsIn, effectiveFilter, threadHeaders, threadInk, type ThreadedConversation, type SwitchboardThread } from './switchboard';
 import { appearance } from '../../../app/appearance';
 import {
@@ -161,21 +162,24 @@ function Rows({ items, working, model, conv, onPick, indicators, newSince }: {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const snap = useSyncExternalStore(model.subscribe, model.get);
   const { select, setViewMode } = useHostCtx();
-  const live = model.pendingQuestions(items);
-  const liveIDs = new Set(live.map(i => i.id));
-  const visible = items.filter(i => i.kind.t !== 'todo' && !liveIDs.has(i.id));
+  // Laid out again only when the rows or what is folded changed; each row
+  // below is drawn again only when what it shows changed.
+  const { live, visible } = useMemo(() => {
+    const live = model.pendingQuestions(items);
+    const liveIDs = new Set(live.map(i => i.id));
+    return { live, visible: items.filter(i => i.kind.t !== 'todo' && !liveIDs.has(i.id)) };
+  }, [model, items]);
   const layout = useMemo(() => layoutRows(visible, expanded), [visible, expanded]);
   const last = layout.rows[layout.rows.length - 1];
   const liveRun = working && last?.t === 'activity' ? last.id : null;
-  const lastUser = [...visible].reverse().find(i => i.kind.t === 'userText' && !isHostAside(i.kind.text))?.id;
-  const toggle = (id: string) => setExpanded(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  void select; void setViewMode; void lastUser;
+  const toggle = useCallback((id: string) => setExpanded(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }), []);
+  void select; void setViewMode;
   const headers = useMemo(() => conv && !conv.filtered ? threadHeaders(conv.c, layout.rows) : null, [conv, layout]);
   const markers = useMemo(() => indicators ? timeMarkers(layout.rows) : new Map<string, TimeMarker>(), [indicators, layout]);
   const newRow = indicators && newSince != null ? firstNewRow(layout.rows, newSince) : undefined;
   const rowView = (r: Row): React.ReactNode => {
-    if (r.t === 'activity') return <ActivityGroupView key={r.id} items={r.items} live={r.id === liveRun} />;
-    if (r.t === 'changes') return <TurnChangesView key={r.id} changes={r.changes} onOpen={() => openSurface('review', { sessionID: model['sessionID'], files: r.changes.files, since: r.changes.since })} />;
+    if (r.t === 'activity') return <ActivityRow key={r.id} items={r.items} live={r.id === liveRun} />;
+    if (r.t === 'changes') return <ChangesRow key={r.id} changes={r.changes} sessionID={model['sessionID']} />;
     const k = r.item.kind;
     if (conv && k.t === 'userText') {
       const notice = switchboardStrip(k.text);
@@ -186,12 +190,7 @@ function Rows({ items, working, model, conv, onPick, indicators, newSince }: {
     }
     const long = layout.longs.get(r.item.id);
     const imgs = k.t === 'userText' ? dropImagePaths(k.text).map(p => snap.images[p]).filter(Boolean) : [];
-    return (
-      <MessageChrome key={r.id} item={r.item} copy={long?.whole ?? layout.replies.get(r.item.id)}>
-        <TranscriptItemView item={r.item} images={imgs} />
-        {long && <LongMessageBar m={long} onToggle={() => toggle(long.itemID)} />}
-      </MessageChrome>
-    );
+    return <ItemRow key={r.id} item={r.item} copy={long?.whole ?? layout.replies.get(r.item.id)} long={long} images={imgs} onToggle={toggle} />;
   };
   return (
     <>
@@ -219,6 +218,38 @@ function Rows({ items, working, model, conv, onPick, indicators, newSince }: {
   );
 }
 
+const sameList = <T,>(a: readonly T[] | undefined, b: readonly T[] | undefined) =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((x, i) => x === b[i]));
+/** The same row: the same object, or (a long message's shortened copy, made
+ *  again at each layout) the same id, time and content. */
+const sameItem = (a: TranscriptItem, b: TranscriptItem) =>
+  a === b || (a.id === b.id && a.timestamp === b.timestamp && equal(a.kind, b.kind));
+const sameLong = (a?: LongMessage, b?: LongMessage) =>
+  a === b || (!!a && !!b && a.itemID === b.itemID && a.whole === b.whole && a.total === b.total && a.expanded === b.expanded);
+
+/** One message, drawn again only when it changed. */
+const ItemRow = React.memo(function ItemRow({ item, copy, long, images, onToggle }: {
+  item: TranscriptItem; copy?: string; long?: LongMessage; images: string[]; onToggle: (id: string) => void;
+}) {
+  return (
+    <MessageChrome item={item} copy={copy}>
+      <TranscriptItemView item={item} images={images} />
+      {long && <LongMessageBar m={long} onToggle={() => onToggle(long.itemID)} />}
+    </MessageChrome>
+  );
+}, (a, b) => sameItem(a.item, b.item) && a.copy === b.copy && sameLong(a.long, b.long) && sameList(a.images, b.images) && a.onToggle === b.onToggle);
+
+const ActivityRow = React.memo(function ActivityRow({ items, live }: { items: TranscriptItem[]; live: boolean }) {
+  return <ActivityGroupView items={items} live={live} />;
+}, (a, b) => a.live === b.live && sameList(a.items, b.items));
+
+const ChangesRow = React.memo(function ChangesRow({ changes, sessionID }: { changes: TurnChanges; sessionID: string }) {
+  return <TurnChangesView changes={changes} onOpen={() => openSurface('review', { sessionID, files: changes.files, since: changes.since })} />;
+}, (a, b) => a.sessionID === b.sessionID && equal(a.changes, b.changes));
+
+/** One formatter for every message's time (toLocaleTimeString builds one a call). */
+const messageTime = new Intl.DateTimeFormat([], { hour: 'numeric', minute: '2-digit' });
+
 /** MessageChrome: on hover, the time and Copy. */
 function MessageChrome({ item, copy, children }: { item: TranscriptItem; copy?: string; children: React.ReactNode }) {
   const [copied, setCopied] = useState(false);
@@ -229,7 +260,7 @@ function MessageChrome({ item, copy, children }: { item: TranscriptItem; copy?: 
     <div className="chat-msg" data-ts={scrubDate(item)}>
       {children}
       <div className="chat-msg-tools">
-        {item.timestamp != null && <span className="chat-msg-time">{new Date(item.timestamp).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
+        {item.timestamp != null && <span className="chat-msg-time">{messageTime.format(item.timestamp)}</span>}
         <button title={k.t === 'assistantText' ? 'Copy the whole reply as Markdown' : 'Copy'}
                 onClick={() => { navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1200); }}>
           <SF name={copied ? 'checkmark' : 'doc.on.doc'} size={11} />
