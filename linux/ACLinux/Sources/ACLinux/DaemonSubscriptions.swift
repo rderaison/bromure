@@ -88,7 +88,7 @@ extension Daemon {
     // partial: no per-launch auth notes (launchAuth) on Linux
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSubscriptionStatus h=5c8157cbeab23b4c @d7bd69f51
     // partial: health is merged into /state's subscriptions per provider (store.health(for:))
-    // @port ACAppDelegate.localSubscriptionHealth(_: ModelProvider, profileID: UUID?) h=39da4f81646131ac @d7bd69f51
+    // @port ACAppDelegate.localSubscriptionHealth(_: ModelProvider, profileID: UUID?) h=09b0ce754e964a06 @3d0daf295
     @MainActor
     static func subscriptionStatus(mitm: MitmProxy?, profileID pid: UUID? = nil) -> [String: Any] {
         guard let mitm else { return [:] }

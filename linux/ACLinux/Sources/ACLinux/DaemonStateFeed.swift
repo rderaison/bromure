@@ -9,7 +9,7 @@ extension Daemon {
     /// read before building: a mutation landing during the build marks it
     /// stale (conservative), never a stale build fresh. The TTL is under the
     /// feed's 0.5 s wake, so a lone subscriber still sees each change.
-    // @port ACAutomationServer.stampedStateSnapshot() h=08d4b45d5578dc13 @7bba07fcc
+    // @port ACAutomationServer.stampedStateSnapshot() h=c98b827df05629fc @3d0daf295
     func cachedStateBody() async -> JSONValue {
         let generation = StateGeneration.current
         if let c = stateCache, c.generation == generation, ContinuousClock.now - c.at < .milliseconds(400) {
