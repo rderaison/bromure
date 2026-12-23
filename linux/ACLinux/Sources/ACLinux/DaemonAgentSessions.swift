@@ -422,7 +422,7 @@ extension Daemon {
         return ControlResponse(SwitchboardEngine.httpStatus(r), JSONValue(foundation: r) ?? .object([:]))
     }
 
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionTeleport h=0 @0
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionTeleport h=6adcb2b7f48731be @2057f574e
     @MainActor func agentSessionTeleport(_ sid: UUID, _ body: [String: Any]) async -> [String: Any] {
         guard let host = LinuxSessionHost.shared else { return ["error": "no session host"] }
         return await host.teleportEngine.command(sid, body, remotely: true)
