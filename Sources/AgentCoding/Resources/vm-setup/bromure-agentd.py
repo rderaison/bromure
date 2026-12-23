@@ -3887,6 +3887,13 @@ def _loopback_handle(vs):
     t.start()
     _loopback_pipe(tcp, vs, label="resp[%d]" % port)
     t.join(timeout=1)
+    # Closing alone does nothing while the other thread waits in recv(): the
+    # host never heard the end, and a page that ends with its connection
+    # (HTTP/1.0, no Content-Length) went on loading.
+    try:
+        vs.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
     try:
         vs.close()
     except OSError:
