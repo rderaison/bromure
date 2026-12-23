@@ -433,7 +433,9 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 	for i := range e.sessions {
 		s := &e.sessions[i]
 		if t, ok := e.touched[s.ID]; ok {
-			if t.After(e.listedAt) {
+			// Not Before: Windows' clock moves in ~0.5 ms steps, so a tab opened
+			// just after the listing began can carry the listing's own time.
+			if !t.Before(e.listedAt) {
 				// Its new tab isn't in this list, or its closed one still is.
 				if previous, seen := e.replyBaseline[s.ID]; seen {
 					baseline[s.ID] = previous

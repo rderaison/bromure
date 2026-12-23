@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rderaison/bromure/sidecar/internal/logx"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 )
 
@@ -12,7 +13,7 @@ func TestBrokenFileIsKeptAside(t *testing.T) {
 	was := paths.DataDir()
 	paths.SetDataDirForTest(t.TempDir())
 	ResetForTest()
-	t.Cleanup(func() { paths.SetDataDirForTest(was); ResetForTest() })
+	t.Cleanup(func() { logx.ResetForTest(); paths.SetDataDirForTest(was); ResetForTest() })
 	p := paths.SettingsFile()
 	os.WriteFile(p, []byte(`{"sshPort": 2224,`), 0o600)
 	if err := Set(MachineName, "pc"); err != nil {
