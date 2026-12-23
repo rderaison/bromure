@@ -23,6 +23,25 @@ const domainsReady = fetch(chrome.runtime.getURL("top-domains.json"))
   });
 
 // ---------------------------------------------------------------------------
+// Known malware and phishing domains (malicious-domains.json, fetched when the
+// image is built). Source: NetAPI (https://netapi.com/compromised-urls/).
+// ---------------------------------------------------------------------------
+
+let MALICIOUS_DOMAINS = new Set();
+
+const maliciousReady = fetch(chrome.runtime.getURL("malicious-domains.json"))
+  .then((r) => r.json())
+  .then((domains) => {
+    MALICIOUS_DOMAINS = new Set(domains);
+    console.log(
+      `[Phishing Guard] Loaded ${MALICIOUS_DOMAINS.size} malicious domains`
+    );
+  })
+  .catch((err) => {
+    console.error("[Phishing Guard] Failed to load malicious domains:", err);
+  });
+
+// ---------------------------------------------------------------------------
 // Blocklist: regex patterns for obvious phishing domains
 // ---------------------------------------------------------------------------
 
@@ -392,8 +411,20 @@ function isDomainPopular(hostname) {
   return false;
 }
 
+// True when the host itself or a parent domain is on the malicious list.
+function isDomainMalicious(domain) {
+  const parts = domain.toLowerCase().split(".");
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (MALICIOUS_DOMAINS.has(parts.slice(i).join("."))) return true;
+  }
+  return false;
+}
+
 function isDomainBlocked(domain) {
-  return BLOCKLIST_PATTERNS.some((pattern) => pattern.test(domain));
+  return (
+    isDomainMalicious(domain) ||
+    BLOCKLIST_PATTERNS.some((pattern) => pattern.test(domain))
+  );
 }
 
 function isAuthProvider(hostname) {
@@ -546,8 +577,8 @@ async function handlePasswordDetection(message, sender) {
   const tabId = sender.tab?.id;
   if (!tabId) return { verdict: "safe", domain };
 
-  // Wait for the domain list to finish loading
-  await domainsReady;
+  // Wait for the domain lists to finish loading
+  await Promise.all([domainsReady, maliciousReady]);
 
   // 1. User-trusted domains — skip the warning banner but still run LLM analysis
   const trusted = await getTrustedDomains();
@@ -568,7 +599,7 @@ async function handlePasswordDetection(message, sender) {
     return { verdict: "trusted", domain };
   }
 
-  // 2. Known-blocked (phishing patterns)
+  // 2. Known-blocked (malicious domains list, phishing patterns)
   if (isDomainBlocked(domain)) {
     console.log(`[Phishing Guard] domain ${domain} matched blocklist — blocking`);
     pendingWarnings.set(tabId, { domain, url: message.url, verdict: "blocked" });
