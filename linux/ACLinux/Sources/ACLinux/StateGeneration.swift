@@ -24,7 +24,7 @@ enum StateGeneration {
     /// update changes says so itself. Nor a machine's streams (`…/browser-calls`,
     /// parked again every few minutes; `…/tunnel`, one per connection a page
     /// opens), which this server only passes to the machine.
-    // @port ACAutomationServer.static isMutating(_: String, path: String) h=56801eaa270faf30 @678df1d36
+    // @port ACAutomationServer.static isMutating(_: String, path: String) h=ca82cafbd042f58c @c73c6c986
     static func isMutating(_ method: String, path: String) -> Bool {
         guard method != "GET", method != "HEAD" else { return false }
         let bare = path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? path
