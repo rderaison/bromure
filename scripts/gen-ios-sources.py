@@ -84,6 +84,8 @@ SHARED = [
     # screen reading + guarded tmux answers it shares with the Switchboard
     "DecisionInbox.swift",
     "DecisionInboxView.swift",
+    "DecisionGroups.swift",
+    "DecisionGroupViews.swift",
     "DecisionInboxPreview.swift",  # the demo fixture (BROMURE_DEBUG_INBOX_DEMO)
     "DecisionInbox+Remote.swift",
     "SessionScreenOps.swift",

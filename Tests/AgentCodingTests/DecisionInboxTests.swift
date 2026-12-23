@@ -984,4 +984,174 @@ struct DecisionInboxTests {
         #expect(byTitle["plain"]?.nickname == nil)
         #expect(byTitle["plain"]?.sender == Profile.Tool.claude.displayName)
     }
+
+    // MARK: Groups
+
+    private func box(_ command: String, title: String = "Bash command") -> String {
+        """
+        ╭──────────────────────────────────────────────────────────────────────╮
+        │ \(title.padding(toLength: 69, withPad: " ", startingAt: 0))│
+        │                                                                      │
+        │   \(command.padding(toLength: 67, withPad: " ", startingAt: 0))│
+        │                                                                      │
+        │ Do you want to proceed?                                              │
+        │ ❯ 1. Yes                                                             │
+        │   2. No, and tell Claude what to do differently (esc)                │
+        ╰──────────────────────────────────────────────────────────────────────╯
+        """
+    }
+
+    private func says(_ text: String) -> [TranscriptItem] {
+        [TranscriptItem(id: 0, kind: .userText("go"), timestamp: Date()),
+         TranscriptItem(id: 1, kind: .assistantText(text), timestamp: Date())]
+    }
+
+    private func read(_ m: DecisionInboxModel) async {
+        m.refresh()
+        for id in m.needsYou.map(\.id) { await m.load(id, force: true) }
+    }
+
+    private func groups(_ m: DecisionInboxModel) -> [DecisionGroup] {
+        m.rows.compactMap { if case .group(let g) = $0 { return g }; return nil }
+    }
+
+    private func settle(_ m: DecisionInboxModel) async {
+        for _ in 0..<200 where m.batch?.left != 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
+    }
+
+    @Test("what takes the same answer is one row; consents, tasks and lone messages stay their own")
+    func grouping() async {
+        let h = FakeHost()
+        for i in 0..<3 {
+            let s = h.add("approve \(i)", .needsYou, ago: 10 + Double(i)) { $0.awaitingAnswer = true }
+            h.screens[s.id] = box("npm test \(i)")
+        }
+        for i in 0..<2 { h.add("quota \(i)", .needsYou, ago: 30) { $0.providerError = "quota" } }
+        h.add("blocked", .needsYou, ago: 40) { $0.providerError = "blocked" }
+        for i in 0..<2 {
+            let s = h.add("asks \(i)", .idle, unread: true, ago: 50)
+            h.transcripts[s.id] = says("Pushed v5.8 to `x`. Want me to open the PR?")
+        }
+        for i in 0..<2 {
+            let s = h.add("done \(i)", .idle, unread: true, ago: 60)
+            h.transcripts[s.id] = says("All done.")
+        }
+        h.consents = (0..<2).map { _ in
+            DecisionConsent(id: UUID(), profileID: nil, title: "Install x?", message: "m", choices: ["Allow", "Deny"],
+                            denyIndex: 1, deadline: nil, askedAt: Date())
+        }
+        let m = model(h)
+        await read(m)
+        #expect(groups(m).map(\.kind) == [.approval, .limit, .goAhead])
+        #expect(groups(m).map(\.members.count) == [3, 2, 2])
+        // Two consents, the blocked one, two finished turns (three fold).
+        #expect(m.rows.count == 3 + 5)
+        #expect(groups(m)[0].actions == [.pick("Yes")])
+        m.grouping = false
+        #expect(groups(m).isEmpty)
+        #expect(m.rows.count == m.needsYou.count)
+    }
+
+    @Test("a closing question: its last sentence, in any script; none when it ends otherwise")
+    func closingQuestions() {
+        #expect(DecisionGroup.closingQuestion("Pushed v5.8 to app.ts. Want me to open it?") == "Want me to open it?")
+        #expect(DecisionGroup.closingQuestion("Done.\n\n**Shall I merge?**\n") == "Shall I merge?")
+        #expect(DecisionGroup.closingQuestion("完成了。要我合并吗？") == "要我合并吗？")
+        #expect(DecisionGroup.closingQuestion("Why did it fail? A race.") == nil)
+        #expect(DecisionGroup.closingQuestion("") == nil)
+    }
+
+    @Test("an answer to a group is held for Undo: nothing pressed, and taken back it's all there again")
+    func undoGroup() async {
+        let h = FakeHost()
+        for i in 0..<3 {
+            let s = h.add("a\(i)", .needsYou) { $0.awaitingAnswer = true }
+            h.screens[s.id] = box("make \(i)")
+        }
+        let m = model(h)
+        m.undoWindow = 60
+        await read(m)
+        let g = groups(m)[0]
+        m.answer(group: g, g.actions[0])
+        #expect(m.needsYou.isEmpty)
+        m.refresh()
+        #expect(m.needsYou.isEmpty)
+        #expect(h.pressed.isEmpty)
+        m.undoBatch()
+        #expect(m.needsYou.count == 3)
+        #expect(m.batch == nil)
+        #expect(h.pressed.isEmpty)
+    }
+
+    @Test("an approval of a group goes to each still asking the same; one that changed comes back unanswered, one left out stays")
+    func commitGroup() async {
+        let h = FakeHost()
+        let s = (0..<4).map { i in
+            let s = h.add("a\(i)", .needsYou, ago: Double(i)) { $0.awaitingAnswer = true }
+            h.screens[s.id] = box("make \(i)")
+            return s
+        }
+        let m = model(h)
+        m.undoWindow = 0.05
+        await read(m)
+        let g = groups(m)[0]
+        m.skipped = ["s:" + s[3].id.uuidString]
+        m.answer(group: g, g.actions[0])
+        // Another command on its screen before the answer goes out.
+        h.screens[s[1].id] = box("rm -rf /")
+        await settle(m)
+        #expect(Set(h.pressed.map(\.0)) == [s[0].id, s[2].id])
+        #expect(m.batch?.failed == 1)
+        #expect(Set(m.needsYou.compactMap(\.sessionID)) == [s[1].id, s[3].id])
+        #expect(m.errors["s:" + s[1].id.uuidString] != nil)
+    }
+
+    @Test("a reply to a group reaches every agent; a second answer sends the held one first")
+    func replyGroup() async {
+        let h = FakeHost()
+        for i in 0..<2 {
+            let s = h.add("asks \(i)", .idle, unread: true)
+            h.transcripts[s.id] = says("Shall I?")
+        }
+        for i in 0..<3 {
+            let s = h.add("done \(i)", .idle, unread: true)
+            h.transcripts[s.id] = says("Done.")
+        }
+        let m = model(h)
+        m.undoWindow = 60
+        await read(m)
+        let ask = groups(m).first { $0.kind == .goAhead }!, fin = groups(m).first { $0.kind == .finished }!
+        m.answer(group: ask, .reply("Yes, squash first."))
+        #expect(h.sent.isEmpty)
+        m.undoWindow = 0.05
+        m.answer(group: fin, .done)
+        await settle(m)
+        for _ in 0..<100 where h.sent.count < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(h.sent.map(\.1) == ["Yes, squash first.", "Yes, squash first."])
+        #expect(m.needsYou.isEmpty)
+        #expect(m.done.count == 5)
+    }
+
+    @Test("the keyboard steps over a folded group as one row, and into an open one")
+    func groupKeys() async {
+        let h = FakeHost()
+        for i in 0..<2 {
+            let s = h.add("a\(i)", .needsYou, ago: Double(i)) { $0.awaitingAnswer = true }
+            h.screens[s.id] = box("make \(i)")
+        }
+        h.add("blocked", .needsYou, ago: 90) { $0.providerError = "blocked" }
+        let m = model(h)
+        await read(m)
+        let g = groups(m)[0]
+        #expect(m.focusID == g.id)
+        m.step(1)
+        #expect(m.focusID == m.needsYou[2].id)
+        m.toggle(group: g.id)
+        m.step(1)
+        #expect(m.focusID == g.members[0].id)
+        // The reader goes through its messages too.
+        m.open(g.members[1].id)
+        m.step(1)
+        #expect(m.openID == m.needsYou[2].id)
+    }
 }

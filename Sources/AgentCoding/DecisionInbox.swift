@@ -108,6 +108,9 @@ struct Decision: Identifiable, Equatable {
     /// What the detail is read for: a new key reads it again. Without the
     /// detail's own content, which the signature carries.
     var readKey: String = ""
+    /// Why it failed, when trying again may be all it takes.
+    var cause: Cause?
+    enum Cause: String, Equatable { case limit, unreachable }
 
     /// "@nick" when the session has one, else its agent.
     var sender: String {
@@ -242,6 +245,25 @@ final class DecisionInboxModel {
     /// next message, an agent that went on by itself).
     var drafts: [String: String] = [:]
 
+    /// Messages one answer settles fold into one row (`DecisionGroup`).
+    var grouping: Bool {
+        didSet { defaults.set(grouping, forKey: Self.groupingKey) }
+    }
+    /// The groups open in the list.
+    var expanded: Set<String> = []
+    /// Members left out of their group's answer.
+    var skipped: Set<String> = []
+    /// The group a reply to all is being written for, and the reply.
+    var groupReply: (id: String, text: String)?
+    /// The last answer given to a group: held for its Undo, then going out.
+    private(set) var batch: InboxBatch?
+    @ObservationIgnored private var batchTask: Task<Void, Never>?
+    /// The messages answers are held or on their way for, as they stand now:
+    /// out of the list, and back in it if the answer didn't go.
+    private var held: [String: Decision?] = [:]
+    /// How long an answer to a group can be undone.
+    @ObservationIgnored var undoWindow: TimeInterval = 6
+
     private(set) var needsYou: [Decision] = []
     private(set) var inProgress: [Decision] = []
     private(set) var done: [Decision] = []
@@ -264,10 +286,12 @@ final class DecisionInboxModel {
 
     static let dismissedKey = "decisionInbox.dismissed"
     static let seenKey = "decisionInbox.seen"
+    static let groupingKey = "decisionInbox.grouping"
 
     init(host: (any DecisionInboxHost)?, defaults: UserDefaults = .standard) {
         self.host = host
         self.defaults = defaults
+        grouping = defaults.object(forKey: Self.groupingKey) as? Bool ?? true
         dismissed = defaults.dictionary(forKey: Self.dismissedKey) as? [String: String] ?? [:]
         seen = defaults.dictionary(forKey: Self.seenKey) as? [String: String] ?? [:]
     }
@@ -283,6 +307,37 @@ final class DecisionInboxModel {
         }
         guard let toolFilter else { return l }
         return l.filter { $0.tool == toolFilter }
+    }
+
+    /// The list as it's drawn: what takes the same answer in one row.
+    var rows: [InboxRow] {
+        guard grouping, tab == .needsYou else { return visibleList.map { .one($0) } }
+        return DecisionGroup.rows(visibleList, details: details)
+    }
+
+    /// What the keyboard steps through: the rows, and an open group's own.
+    private func rowIDs(_ rows: [InboxRow]) -> [String] {
+        rows.flatMap { row -> [String] in
+            guard case .group(let g) = row, expanded.contains(g.id) else { return [row.id] }
+            return [g.id] + g.members.map(\.id)
+        }
+    }
+
+    /// The messages in the order the list shows them.
+    private var ordered: [Decision] {
+        rows.flatMap { row -> [Decision] in
+            switch row { case .one(let d): return [d]; case .group(let g): return g.members }
+        }
+    }
+
+    func group(_ id: String) -> DecisionGroup? {
+        for case .group(let g) in rows where g.id == id { return g }
+        return nil
+    }
+
+    func toggle(group id: String) {
+        if expanded.remove(id) == nil { expanded.insert(id) }
+        focusID = id
     }
 
     /// The agents in the current tab, with how many each has.
@@ -306,7 +361,7 @@ final class DecisionInboxModel {
 
     func decision(_ id: String) -> Decision? {
         needsYou.first { $0.id == id } ?? inProgress.first { $0.id == id } ?? done.first { $0.id == id }
-            ?? heldUnread[id]
+            ?? heldUnread[id] ?? (held[id] ?? nil)
     }
 
     /// Put away before they were read, so in no list — but still to read
@@ -436,6 +491,12 @@ final class DecisionInboxModel {
             if d.sessionID != nil, d.kind != .turnDone, d.kind != .taskAsk { putAway[d.id] = d }
             return true
         }
+        if !held.isEmpty {
+            // Gone from the records meanwhile: nothing left to answer.
+            let now = Dictionary(needs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            for id in held.keys { held[id] = .some(now[id]) }
+            needs.removeAll { held[$0.id] != nil }
+        }
         needs.sort(by: Self.ranked)
         working.sort { $0.at > $1.at }
         // Answered here: on top of Done until it reads as something else.
@@ -458,8 +519,16 @@ final class DecisionInboxModel {
         // Dropped from under the reader: back to the list unless it's
         // still somewhere to read.
         if let o = openID, decision(o) == nil { openID = nil }
-        if let f = focusID, !visibleList.contains(where: { $0.id == f }) { focusID = visibleList.first?.id }
-        if focusID == nil { focusID = visibleList.first?.id }
+        let shown = rows
+        let ids = rowIDs(shown)
+        if focusID.map({ !ids.contains($0) }) ?? true {
+            // Folded into a group since: the group's row.
+            let f = focusID
+            focusID = shown.first { if case .group(let g) = $0 { return g.members.contains { $0.id == f } }; return false }?.id
+                ?? ids.first
+        }
+        let waiting = Set(needsYou.map(\.id))
+        if !skipped.isSubset(of: waiting) { skipped.formIntersection(waiting) }
         prefetch()
     }
 
@@ -510,6 +579,7 @@ final class DecisionInboxModel {
         let kind: Decision.Kind
         let priority: Decision.Priority
         var preview: String
+        var cause: Decision.Cause?
         if s.needsSignIn == true || s.providerError == "auth" {
             kind = .signIn; priority = .high
             preview = NSLocalizedString("Its sign-in expired. Sign in again to let it carry on.", comment: "inbox preview")
@@ -519,9 +589,9 @@ final class DecisionInboxModel {
         } else if let pe = s.providerError {
             kind = .failure; priority = .high
             switch pe {
-            case "quota": preview = NSLocalizedString("It reached its usage limit.", comment: "inbox preview")
+            case "quota": cause = .limit; preview = NSLocalizedString("It reached its usage limit.", comment: "inbox preview")
             case "blocked": preview = NSLocalizedString("Bromure blocked one of its requests.", comment: "inbox preview")
-            default: preview = NSLocalizedString("Its model provider can't be reached.", comment: "inbox preview")
+            default: cause = .unreachable; preview = NSLocalizedString("Its model provider can't be reached.", comment: "inbox preview")
             }
         } else {
             // A question or a dialog: which one is in the detail, once read.
@@ -550,7 +620,7 @@ final class DecisionInboxModel {
         return Decision(id: base, kind: kind, priority: priority, subject: s.title, preview: preview,
                         tool: s.tool, workspace: workspace, at: s.activeAt ?? s.createdAt,
                         unread: seen[base] != sig && (s.isUnread || seen[base] == nil),
-                        sessionID: s.id, signature: sig, readKey: key)
+                        sessionID: s.id, signature: sig, readKey: key, cause: cause)
     }
 
     private func turnDecision(_ s: AgentSession, workspace: String) -> Decision {
@@ -564,7 +634,7 @@ final class DecisionInboxModel {
                         unread: seen[id] != sig, sessionID: s.id, signature: sig, readKey: sig)
     }
 
-    static func oneLine(_ s: String) -> String {
+    nonisolated static func oneLine(_ s: String) -> String {
         // A fence's insides (code, a diagram's source) aren't words, unless
         // there's nothing else.
         var fenced = false, outside: [Substring] = [], inside: [Substring] = []
@@ -606,12 +676,12 @@ final class DecisionInboxModel {
 
     /// The message after (or before) the open one in the list on show.
     func step(_ delta: Int) {
-        let l = visibleList
+        let l = openID != nil ? ordered.map(\.id) : rowIDs(rows)
         guard !l.isEmpty else { return }
         let current = openID ?? focusID
-        let i = current.flatMap { c in l.firstIndex { $0.id == c } } ?? (delta > 0 ? -1 : l.count)
+        let i = current.flatMap { l.firstIndex(of: $0) } ?? (delta > 0 ? -1 : l.count)
         let j = min(max(i + delta, 0), l.count - 1)
-        if openID != nil { open(l[j].id) } else { focusID = l[j].id }
+        if openID != nil { open(l[j]) } else { focusID = l[j] }
     }
 
     private func markSeen(_ d: Decision) {
@@ -731,7 +801,10 @@ final class DecisionInboxModel {
         // Put away is read again too: the next ask in its turn is new.
         let now = Date()
         let away = putAway.values.sorted { $0.at > $1.at }
-        let todo = (Array(needsYou.prefix(8)) + away).filter { d in
+        // Read once further down than what's read again: what groups them is
+        // in what they say.
+        let unread = needsYou.dropFirst(8).prefix(60).filter { details[$0.id]?.signature != $0.readKey }
+        let todo = (Array(needsYou.prefix(8)) + away + unread).filter { d in
             guard d.sessionID != nil, d.kind != .taskAsk, !loading.contains(d.id) else { return false }
             guard let read = details[d.id], read.signature == d.readKey else { return true }
             return d.kind != .turnDone && now.timeIntervalSince(read.readAt) > rereadInterval
@@ -750,6 +823,9 @@ final class DecisionInboxModel {
         Task {
             await load(first.id, force: true)
             prefetching = false
+            // The next one not read yet, at once: rows folding one a second
+            // would never sit still.
+            if details[first.id]?.signature == first.readKey, unread.contains(where: { $0.id != first.id }) { prefetch() }
         }
     }
 
@@ -780,7 +856,7 @@ final class DecisionInboxModel {
 
     /// What opens after `id` is handled: the next one down, else the one above.
     private func nextAfter(_ id: String) -> String? {
-        let l = visibleList
+        let l = ordered
         guard let i = l.firstIndex(where: { $0.id == id }) else { return nil }
         if i + 1 < l.count { return l[i + 1].id }
         return i > 0 ? l[i - 1].id : nil
@@ -967,6 +1043,86 @@ final class DecisionInboxModel {
         } catch {
             errors[d.id] = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             return false
+        }
+    }
+
+    // MARK: Answering a group
+
+    /// The messages of `g` its answer goes to.
+    func chosen(_ g: DecisionGroup) -> [Decision] { g.members.filter { !skipped.contains($0.id) } }
+
+    /// Give `action` to every chosen message of `g`, once Undo has had its
+    /// time. An answer still held from before goes out now.
+    func answer(group g: DecisionGroup, _ action: DecisionGroup.Action) {
+        let members = chosen(g).filter { !sending.contains($0.id) }
+        guard !members.isEmpty else { return }
+        if let b = batch, !b.sending { batchTask?.cancel(); commit(b) }
+        let b = InboxBatch(members: members, action: action, left: members.count)
+        batch = b
+        for d in members { held[d.id] = .some(d) }
+        groupReply = nil
+        refresh()
+        batchTask = Task { [weak self, undoWindow] in
+            try? await Task.sleep(nanoseconds: UInt64(undoWindow * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.commit(b)
+        }
+    }
+
+    /// Take back the answer that's still held.
+    func undoBatch() {
+        guard let b = batch, !b.sending else { return }
+        batchTask?.cancel()
+        for d in b.members { held.removeValue(forKey: d.id) }
+        batch = nil
+        refresh()
+    }
+
+    func clearBatch() { if batch.map({ $0.left == 0 }) == true { batch = nil } }
+
+    private func commit(_ b: InboxBatch) {
+        guard b.members.contains(where: { held[$0.id] != nil }) else { return }
+        if batch?.id == b.id { batch?.sending = true }
+        refresh()
+        for d in b.members {
+            Task { [weak self] in await self?.give(b, to: d) }
+        }
+    }
+
+    private func give(_ b: InboxBatch, to d: Decision) async {
+        var ok = true
+        // Gone meanwhile (it went on by itself): nothing to answer.
+        if let now = held[d.id] ?? nil {
+            if now.signature != d.signature {
+                errors[d.id] = NSLocalizedString("The agent asked something else since — here is what it asks now.", comment: "inbox error")
+                ok = false
+            } else {
+                switch b.action {
+                case .done:
+                    dismiss(d.id)
+                case .reply(let text):
+                    ok = await reply(d.id, text)
+                case .answer(let i, _):
+                    ok = await answer(d.id, picks: [[i]], round: details[d.id]?.questions)
+                case .pick(let label):
+                    // Its own number for the same words.
+                    if let p = details[d.id]?.prompt, let o = p.options.first(where: { $0.label == label }) {
+                        ok = await pick(d.id, option: o.index)
+                    } else { ok = false }
+                }
+            }
+        }
+        held.removeValue(forKey: d.id)
+        refresh()
+        guard batch?.id == b.id else { return }
+        batch?.left -= 1
+        if !ok { batch?.failed += 1 }
+        guard batch?.left == 0 else { return }
+        // Said, then out of the way (a failure stays longer).
+        let hold: UInt64 = (batch?.failed ?? 0) > 0 ? 8 : 1
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: hold * 1_000_000_000)
+            if self?.batch?.id == b.id { self?.clearBatch() }
         }
     }
 }

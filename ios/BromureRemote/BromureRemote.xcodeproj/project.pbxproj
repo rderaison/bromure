@@ -61,6 +61,8 @@
 		8E457A83AB41E210BF09C3C6 /* Conversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */; };
 		B878DE1A106F71E141BE1166 /* ConversationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDCC7578E83999395F752CAF /* ConversationView.swift */; };
 		E31EF24D923EE48420A57342 /* DashboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = B311E06198C3E8DD704BF617 /* DashboardLayout.swift */; };
+		C8EABED705503122AE4A2986 /* DecisionGroupViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE1D388AE514E889CA739DEE /* DecisionGroupViews.swift */; };
+		F1433DD4802AFD92C1CC1030 /* DecisionGroups.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA41FE978AC1D25D73F64769 /* DecisionGroups.swift */; };
 		FF91CCCDBDE37A7A99A3C876 /* DecisionInbox+Remote.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182CEF10197809284718D392 /* DecisionInbox+Remote.swift */; };
 		2C493EC6F3C42C3787EC57CE /* DecisionInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A29BAB64E0E43665655B8EC /* DecisionInbox.swift */; };
 		A35D3F13C6E4F016F8AD4436 /* DecisionInboxPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B7DA42899B47A5E9DC0DED4 /* DecisionInboxPreview.swift */; };
@@ -263,6 +265,8 @@
 		F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Conversation.swift"; path = "Sources/BromureRemote/_shared/Conversation.swift"; sourceTree = "<group>"; };
 		EDCC7578E83999395F752CAF /* ConversationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ConversationView.swift"; path = "Sources/BromureRemote/_shared/ConversationView.swift"; sourceTree = "<group>"; };
 		B311E06198C3E8DD704BF617 /* DashboardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DashboardLayout.swift"; path = "Sources/BromureRemote/_shared/DashboardLayout.swift"; sourceTree = "<group>"; };
+		EE1D388AE514E889CA739DEE /* DecisionGroupViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionGroupViews.swift"; path = "Sources/BromureRemote/_shared/DecisionGroupViews.swift"; sourceTree = "<group>"; };
+		FA41FE978AC1D25D73F64769 /* DecisionGroups.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionGroups.swift"; path = "Sources/BromureRemote/_shared/DecisionGroups.swift"; sourceTree = "<group>"; };
 		182CEF10197809284718D392 /* DecisionInbox+Remote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInbox+Remote.swift"; path = "Sources/BromureRemote/_shared/DecisionInbox+Remote.swift"; sourceTree = "<group>"; };
 		9A29BAB64E0E43665655B8EC /* DecisionInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInbox.swift"; path = "Sources/BromureRemote/_shared/DecisionInbox.swift"; sourceTree = "<group>"; };
 		2B7DA42899B47A5E9DC0DED4 /* DecisionInboxPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DecisionInboxPreview.swift"; path = "Sources/BromureRemote/_shared/DecisionInboxPreview.swift"; sourceTree = "<group>"; };
@@ -489,6 +493,8 @@
 				F6B5B14E7A18F5F6E0EC08A4 /* Conversation.swift */,
 				EDCC7578E83999395F752CAF /* ConversationView.swift */,
 				B311E06198C3E8DD704BF617 /* DashboardLayout.swift */,
+				EE1D388AE514E889CA739DEE /* DecisionGroupViews.swift */,
+				FA41FE978AC1D25D73F64769 /* DecisionGroups.swift */,
 				182CEF10197809284718D392 /* DecisionInbox+Remote.swift */,
 				9A29BAB64E0E43665655B8EC /* DecisionInbox.swift */,
 				2B7DA42899B47A5E9DC0DED4 /* DecisionInboxPreview.swift */,
@@ -769,6 +775,8 @@
 				8E457A83AB41E210BF09C3C6 /* Conversation.swift in Sources */,
 				B878DE1A106F71E141BE1166 /* ConversationView.swift in Sources */,
 				E31EF24D923EE48420A57342 /* DashboardLayout.swift in Sources */,
+				C8EABED705503122AE4A2986 /* DecisionGroupViews.swift in Sources */,
+				F1433DD4802AFD92C1CC1030 /* DecisionGroups.swift in Sources */,
 				FF91CCCDBDE37A7A99A3C876 /* DecisionInbox+Remote.swift in Sources */,
 				2C493EC6F3C42C3787EC57CE /* DecisionInbox.swift in Sources */,
 				A35D3F13C6E4F016F8AD4436 /* DecisionInboxPreview.swift in Sources */,

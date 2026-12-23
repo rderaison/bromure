@@ -59,7 +59,7 @@ extension EnvironmentValues {
 
 // MARK: - Shared bits
 
-private enum InboxStyle {
+enum InboxStyle {
     static let column: CGFloat = 760
     static let rowRadius: CGFloat = 12
     static let cardRadius: CGFloat = 18
@@ -99,7 +99,7 @@ private enum InboxStyle {
 }
 
 /// Signal-strength bars: how pressing it is, at a glance.
-private struct PriorityBars: View {
+struct InboxPriorityBars: View {
     let priority: Decision.Priority
     var body: some View {
         HStack(alignment: .bottom, spacing: 1.5) {
@@ -166,7 +166,7 @@ private struct Chip: View {
 }
 
 /// A key's label, drawn like the key.
-private struct Keycap: View {
+struct InboxKeycap: View {
     let key: String
     var inverted = false
     var body: some View {
@@ -181,7 +181,7 @@ private struct Keycap: View {
 }
 
 /// The big rounded button of the action bar.
-private struct PillButton: View {
+struct InboxPillButton: View {
     let title: String
     var key: String? = nil
     var primary = true
@@ -196,7 +196,7 @@ private struct PillButton: View {
             HStack(spacing: 8) {
                 if busy { ProgressView().controlSize(.small).tint(primary ? .white : .secondary) }
                 Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                if let key, chrome.keyHints { Keycap(key: key, inverted: primary) }
+                if let key, chrome.keyHints { InboxKeycap(key: key, inverted: primary) }
             }
             .padding(.horizontal, 16)
             .frame(height: 36)
@@ -225,30 +225,31 @@ private struct DecisionList: View {
             header
             tabBar
             Rectangle().fill(Color.acHairline).frame(height: 1).padding(.horizontal, chrome.margin - 4)
-            let list = model.visibleList
-            if list.isEmpty {
+            let rows = model.rows
+            if rows.isEmpty {
                 InboxEmpty(model: model)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 2) {
-                            let firstFresh = model.tab == .needsYou ? list.first { !$0.isAsk }?.id : nil
-                            ForEach(list) { d in
-                                if d.id == firstFresh {
-                                    JustFinishedHeader(afterAsks: list.first?.isAsk == true)
+                            let firstFresh = model.tab == .needsYou ? rows.first { !$0.isAsk }?.id : nil
+                            ForEach(rows) { row in
+                                if row.id == firstFresh {
+                                    JustFinishedHeader(afterAsks: rows.first?.isAsk == true)
                                 }
-                                DecisionRow(decision: d, focused: chrome.keyHints && model.focusID == d.id,
-                                            sending: model.sending.contains(d.id))
-                                    .id(d.id)
-                                    .onTapGesture { model.open(d.id) }
-                                    .contextMenu { rowMenu(d) }
-                                    .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)),
-                                                            removal: .opacity.combined(with: .scale(scale: 0.98))))
+                                Group {
+                                    switch row {
+                                    case .one(let d): messageRow(d)
+                                    case .group(let g): groupRows(g)
+                                    }
+                                }
+                                .transition(.asymmetric(insertion: .opacity.combined(with: .move(edge: .top)),
+                                                        removal: .opacity.combined(with: .scale(scale: 0.98))))
                             }
                         }
                         .padding(.horizontal, chrome.margin - 14)
                         .padding(.vertical, 10)
-                        .animation(.spring(response: 0.35, dampingFraction: 0.88), value: list.map(\.id))
+                        .animation(.spring(response: 0.35, dampingFraction: 0.88), value: rows.map(\.id))
                     }
                     .onChange(of: model.focusID) { _, id in
                         if let id { withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) } }
@@ -256,24 +257,101 @@ private struct DecisionList: View {
                 }
             }
         }
+        .overlay(alignment: .bottomTrailing) { InboxBatchNote(model: model) }
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
         .onAppear { focused = true }
-        .onKeyPress(keys: [.upArrow, "k"]) { _ in model.step(-1); return .handled }
-        .onKeyPress(keys: [.downArrow, "j"]) { _ in model.step(1); return .handled }
-        .onKeyPress(keys: [.return, .rightArrow]) { _ in
-            if let f = model.focusID { model.open(f) }
+        .onKeyPress(keys: [.upArrow, "k"]) { _ in
+            guard model.groupReply == nil else { return .ignored }
+            model.step(-1); return .handled
+        }
+        .onKeyPress(keys: [.downArrow, "j"]) { _ in
+            guard model.groupReply == nil else { return .ignored }
+            model.step(1); return .handled
+        }
+        // Writing a reply to a group: every key is text there.
+        .onKeyPress(keys: [.return, .rightArrow]) { press in
+            guard model.groupReply == nil else { return .ignored }
+            if let f = model.focusID {
+                if model.group(f) == nil { model.open(f) }
+                else if press.key == .return || !model.expanded.contains(f) { withAnimation(Self.fold) { model.toggle(group: f) } }
+            }
+            return .handled
+        }
+        .onKeyPress(.leftArrow) {
+            guard model.groupReply == nil, let f = model.focusID else { return .ignored }
+            guard let g = model.rows.first(where: { row in
+                guard case .group(let g) = row, model.expanded.contains(g.id) else { return false }
+                return g.id == f || g.members.contains { $0.id == f }
+            }) else { return .ignored }
+            withAnimation(Self.fold) { model.toggle(group: g.id) }
+            return .handled
+        }
+        .onKeyPress("z") {
+            guard model.groupReply == nil, model.batch?.sending == false else { return .ignored }
+            withAnimation(Self.fold) { model.undoBatch() }
+            return .handled
+        }
+        .onKeyPress("x") {
+            guard model.groupReply == nil, let f = model.focusID, model.decision(f) != nil else { return .ignored }
+            skip(f)
             return .handled
         }
         .onKeyPress("e") {
-            if model.tab == .needsYou, let f = model.focusID { withAnimation { model.dismiss(f) } }
+            guard model.groupReply == nil else { return .ignored }
+            if model.tab == .needsYou, let f = model.focusID {
+                withAnimation(Self.fold) {
+                    if let g = model.group(f) { model.answer(group: g, .done) } else { model.dismiss(f) }
+                }
+            }
             return .handled
         }
         .onKeyPress(.tab) {
+            guard model.groupReply == nil else { return .ignored }
             let all = DecisionInboxModel.Tab.allCases
             model.tab = all[((all.firstIndex(of: model.tab) ?? 0) + 1) % all.count]
             return .handled
+        }
+    }
+
+    private static let fold = Animation.spring(response: 0.34, dampingFraction: 0.88)
+
+    private func messageRow(_ d: Decision) -> some View {
+        DecisionRow(decision: d, focused: chrome.keyHints && model.focusID == d.id,
+                    sending: model.sending.contains(d.id), error: model.errors[d.id])
+            .id(d.id)
+            .onTapGesture { model.open(d.id) }
+            .contextMenu { rowMenu(d) }
+    }
+
+    @ViewBuilder
+    private func groupRows(_ g: DecisionGroup) -> some View {
+        let open = model.expanded.contains(g.id)
+        VStack(spacing: 0) {
+            DecisionGroupRow(group: g, open: open, focused: chrome.keyHints && model.focusID == g.id) {
+                withAnimation(Self.fold) { model.toggle(group: g.id) }
+            }
+            .id(g.id)
+            if open {
+                ForEach(g.members) { d in
+                    DecisionMemberRow(decision: d, kind: g.kind, detail: model.details[d.id], error: model.errors[d.id],
+                                      last: d.id == g.members.last?.id,
+                                      focused: chrome.keyHints && model.focusID == d.id,
+                                      chosen: !model.skipped.contains(d.id),
+                                      choose: { skip(d.id) }, open: { model.open(d.id) })
+                        .id(d.id)
+                        .contextMenu { rowMenu(d) }
+                }
+                DecisionGroupBar(model: model, group: g)
+            }
+        }
+        .clipped()
+    }
+
+    private func skip(_ id: String) {
+        withAnimation(.easeOut(duration: 0.15)) {
+            if model.skipped.remove(id) == nil { model.skipped.insert(id) }
         }
     }
 
@@ -298,6 +376,7 @@ private struct DecisionList: View {
                     .tracking(-0.3)
                 Spacer()
                 if counts.count > 1 { filterChips(counts) }
+                if model.tab == .needsYou { groupingButton }
             }
             .padding(.horizontal, chrome.margin)
             .padding(.top, 26)
@@ -313,6 +392,22 @@ private struct DecisionList: View {
         } else {
             Color.clear.frame(height: 10)
         }
+    }
+
+    private var groupingButton: some View {
+        Button { withAnimation(Self.fold) { model.grouping.toggle() } } label: {
+            Image(systemName: "rectangle.stack")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(model.grouping ? Color.primary : Color.secondary)
+                .frame(width: 32, height: 26)
+                .background(Capsule().fill(model.grouping ? Color.primary.opacity(0.09) : Color.clear))
+                .overlay(Capsule().strokeBorder(model.grouping ? Color.clear : Color.acHairline, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(NSLocalizedString("Group messages one answer settles", comment: "inbox"))
+        .accessibilityLabel(NSLocalizedString("Group messages one answer settles", comment: "inbox"))
+        .accessibilityAddTraits(model.grouping ? .isSelected : [])
     }
 
     private func filterChips(_ counts: [(tool: Profile.Tool, count: Int)]) -> some View {
@@ -400,6 +495,7 @@ private struct DecisionRow: View {
     let decision: Decision
     let focused: Bool
     let sending: Bool
+    var error: String? = nil
     @State private var hover = false
 
     var body: some View {
@@ -420,7 +516,7 @@ private struct DecisionRow: View {
                     if let dl = decision.deadline {
                         Countdown(deadline: dl).font(InboxStyle.meta.weight(.semibold))
                     }
-                    PriorityBars(priority: decision.priority)
+                    InboxPriorityBars(priority: decision.priority)
                     Text(InboxStyle.relative(decision.at))
                         .font(InboxStyle.meta)
                         .monospacedDigit()
@@ -431,8 +527,11 @@ private struct DecisionRow: View {
                     Text(senderLine)
                         .foregroundStyle(.secondary)
                     Text("  ")
-                    Text(decision.preview)
-                        .foregroundStyle(.tertiary)
+                    if let error {
+                        Text(error).foregroundStyle(Color(hex: "#E5484D"))
+                    } else {
+                        Text(decision.preview).foregroundStyle(.tertiary)
+                    }
                 }
                 .font(InboxStyle.body)
                 .lineLimit(1)
@@ -779,7 +878,7 @@ private struct DecisionReader: View {
                 .textSelection(.enabled)
             HStack(spacing: 6) {
                 Chip(text: decision.kind.label, symbol: decision.kind.symbol, tint: InboxStyle.kindTint(decision.kind))
-                Chip(text: decision.priority.label, leading: AnyView(PriorityBars(priority: decision.priority)))
+                Chip(text: decision.priority.label, leading: AnyView(InboxPriorityBars(priority: decision.priority)))
                 if !decision.workspace.isEmpty {
                     Chip(text: decision.workspace, symbol: "shippingbox")
                 }
@@ -1134,7 +1233,7 @@ private struct DecisionReader: View {
     private var actionButtons: some View {
         if let qs = detail?.questions, !qs.isEmpty {
             if questionsAnswered {
-                PillButton(title: NSLocalizedString("Send answer", comment: "inbox"), key: "↵", busy: busy) {
+                InboxPillButton(title: NSLocalizedString("Send answer", comment: "inbox"), key: "↵", busy: busy) {
                     Task { await model.answer(decision.id, picks: picks, texts: answerTexts, round: pickedRound) }
                 }
             } else {
@@ -1143,7 +1242,7 @@ private struct DecisionReader: View {
                     Text(NSLocalizedString("Pick an answer", comment: "inbox"))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.secondary)
-                    if qs.count == 1, chrome.keyHints { Keycap(key: "1–\(qs[0].options.count)") }
+                    if qs.count == 1, chrome.keyHints { InboxKeycap(key: "1–\(qs[0].options.count)") }
                 }
                 .padding(.horizontal, 16)
                 .frame(height: 36)
@@ -1151,29 +1250,29 @@ private struct DecisionReader: View {
             chatButton
         } else if let p = detail?.prompt {
             if p.kind == .trust, p.canAnswerTrust {
-                PillButton(title: NSLocalizedString("Trust this folder", comment: "inbox"), key: "↵", busy: busy) {
+                InboxPillButton(title: NSLocalizedString("Trust this folder", comment: "inbox"), key: "↵", busy: busy) {
                     Task { await model.pick(decision.id, option: 0) }
                 }
             } else if p.kind == .picker, let h = p.cardHighlight,
                       let o = p.options.first(where: { $0.index == h }) {
-                PillButton(title: o.label, key: "↵", busy: busy) {
+                InboxPillButton(title: o.label, key: "↵", busy: busy) {
                     Task { await model.pick(decision.id, option: h) }
                 }
             }
-            PillButton(title: NSLocalizedString("Decline", comment: "inbox: press Esc on the agent's dialog"),
+            InboxPillButton(title: NSLocalizedString("Decline", comment: "inbox: press Esc on the agent's dialog"),
                        primary: false, busy: false, disabled: busy) {
                 Task { await model.decline(decision.id) }
             }
             chatButton
         } else if decision.kind == .consent {
             ForEach(Array(decision.choices.enumerated()), id: \.offset) { i, c in
-                PillButton(title: c, key: "\(i + 1)", primary: i != decision.denyIndex,
+                InboxPillButton(title: c, key: "\(i + 1)", primary: i != decision.denyIndex,
                            tint: Color(hex: "#E5484D")) {
                     _ = model.choose(decision.id, choice: i)
                 }
             }
         } else if decision.kind == .signIn {
-            PillButton(title: NSLocalizedString("Sign in", comment: "inbox"), key: "↵") {
+            InboxPillButton(title: NSLocalizedString("Sign in", comment: "inbox"), key: "↵") {
                 if let sid = decision.sessionID { model.host?.inboxOpenChat(sid) }
             }
         } else {
@@ -1187,7 +1286,7 @@ private struct DecisionReader: View {
     @ViewBuilder
     private var chatButton: some View {
         if let sid = decision.sessionID {
-            PillButton(title: NSLocalizedString("Open session", comment: "inbox"), key: "O", primary: false) {
+            InboxPillButton(title: NSLocalizedString("Open session", comment: "inbox"), key: "O", primary: false) {
                 model.host?.inboxOpenChat(sid)
             }
         }
@@ -1229,12 +1328,12 @@ private struct DecisionReader: View {
                 }
                 Spacer()
                 if decision.kind != .consent, model.tab == .needsYou {
-                    PillButton(title: NSLocalizedString("Done", comment: "inbox: put away"), key: "E",
+                    InboxPillButton(title: NSLocalizedString("Done", comment: "inbox: put away"), key: "E",
                                primary: false) {
                         withAnimation { model.dismiss(decision.id) }
                     }
                 }
-                PillButton(title: decision.kind == .taskAsk ? NSLocalizedString("Answer", comment: "inbox")
+                InboxPillButton(title: decision.kind == .taskAsk ? NSLocalizedString("Answer", comment: "inbox")
                                                             : NSLocalizedString("Reply", comment: "inbox"),
                            key: "⌘↵", busy: busy,
                            disabled: draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) { send() }

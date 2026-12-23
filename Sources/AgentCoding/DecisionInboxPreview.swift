@@ -44,7 +44,7 @@ enum DecisionInboxPreview {
     /// The fixture's inbox, on `which` shot's message (the iOS app's demo
     /// shows it too).
     static func model(_ which: String) -> DecisionInboxModel {
-        let (host, ids) = fixture(empty: which == "inbox-zero")
+        let (host, ids) = which.hasPrefix("inbox-group") ? (crowd(), IDs()) : fixture(empty: which == "inbox-zero")
         Self.host = host
         let model = DecisionInboxModel(host: host, defaults: UserDefaults(suiteName: "inbox-preview-\(UUID().uuidString)")!)
         model.refresh()
@@ -55,6 +55,26 @@ enum DecisionInboxPreview {
         case "inbox-rich": model.open("s:" + ids.rich.uuidString)
         case "inbox-consent": model.open("c:" + ids.consent.uuidString)
         default: break
+        }
+        if which.hasPrefix("inbox-group") {
+            Task {
+                for id in model.needsYou.map(\.id) { await model.load(id) }
+                let groups = model.rows.compactMap { row -> DecisionGroup? in if case .group(let g) = row { return g }; return nil }
+                switch which {
+                case "inbox-group-approvals": model.expanded = Set(groups.filter { $0.kind == .approval }.map(\.id))
+                case "inbox-group-goahead": model.expanded = Set(groups.filter { $0.kind == .goAhead }.map(\.id))
+                case "inbox-group-reply":
+                    if let g = groups.first(where: { $0.kind == .goAhead }) {
+                        model.expanded = [g.id]
+                        model.groupReply = (g.id, "Yes, but squash your commits first.")
+                    }
+                case "inbox-group-undo":
+                    model.undoWindow = 600
+                    if let g = groups.first(where: { $0.kind == .approval }), let a = g.actions.first { model.answer(group: g, a) }
+                default: break
+                }
+            }
+            return model
         }
         // Prefetch the questions' text for the list.
         Task { for id in model.needsYou.map(\.id) { await model.load(id) } }
@@ -93,6 +113,60 @@ enum DecisionInboxPreview {
     #endif
 
     struct IDs { var question = UUID(), approval = UUID(), turn = UUID(), consent = UUID(), rich = UUID() }
+
+    /// Many agents, few decisions.
+    static func crowd() -> InboxPreviewHost {
+        let h = InboxPreviewHost()
+        let api = UUID(), web = UUID(), infra = UUID()
+        h.names = [api: "api", web: "web", infra: "infra"]
+        let now = Date()
+        func add(_ title: String, _ tool: Profile.Tool, _ ws: UUID, _ bucket: SessionBucket, ago: TimeInterval,
+                 says: String? = nil, runs: String? = nil, change: (inout AgentSession) -> Void = { _ in }) {
+            var s = AgentSession(profileID: ws, tool: tool, title: title)
+            s.activeAt = now.addingTimeInterval(-ago)
+            s.replies = 3; s.readReplies = 2
+            change(&s)
+            h.sessions.append(s); h.buckets[s.id] = bucket
+            if let says {
+                h.transcripts[s.id] = [
+                    TranscriptItem(id: 0, kind: .userText("Go."), timestamp: now.addingTimeInterval(-ago - 600)),
+                    TranscriptItem(id: 1, kind: .assistantText(says), timestamp: now.addingTimeInterval(-ago))]
+                h.replies[s.id] = says
+            }
+            if let runs {
+                h.screens[s.id] = """
+                ╭──────────────────────────────────────────────────────────────────────╮
+                │ Bash command                                                         │
+                │                                                                      │
+                │   \(runs.padding(toLength: 67, withPad: " ", startingAt: 0))│
+                │                                                                      │
+                │ Do you want to proceed?                                              │
+                │ ❯ 1. Yes                                                             │
+                │   2. No, and tell Claude what to do differently (esc)                │
+                ╰──────────────────────────────────────────────────────────────────────╯
+                """
+            }
+        }
+        add("Index the audit log by tenant", .codex, infra, .working, ago: 40)
+        add("Port the billing cron to Temporal", .claude, api, .working, ago: 300)
+        add("Payment webhook retries", .claude, api, .needsYou, ago: 70, runs: "npm test -- webhooks")
+        add("Rate limits per tenant", .claude, api, .needsYou, ago: 160, runs: "npm test -- rate-limit")
+        add("Split the users table", .claude, infra, .needsYou, ago: 260, runs: "make test-migrations")
+        add("Nightly e2e suite", .codex, web, .needsYou, ago: 420) { $0.providerError = "quota" }
+        add("Bundle size report", .codex, web, .needsYou, ago: 900) { $0.providerError = "quota" }
+        add("Landing page hero copy", .kimi, web, .idle, ago: 300,
+            says: "The hero is rewritten and pushed to `feat/hero-copy`. Want me to open the pull request?")
+        add("Dark mode for settings", .claude, web, .idle, ago: 500,
+            says: "Dark mode works in every settings pane, and the tests pass. Shall I open the pull request?")
+        add("Cache the price list", .grok, api, .idle, ago: 800,
+            says: "The cache cuts p95 from 420 ms to 38 ms. Should I merge it into main?")
+        add("Retry flaky uploads", .omp, web, .idle, ago: 1300,
+            says: "Uploads now resume where they stopped. Do you want me to add a test for it?")
+        add("Refresh the API reference", .hermes, web, .idle, ago: 1500, says: "The reference is regenerated; 14 endpoints gained examples.")
+        add("Update the changelog", .claude, api, .idle, ago: 2400, says: "The changelog covers every pull request since 5.6.")
+        add("Remove dead feature flags", .codex, api, .idle, ago: 3000, says: "Eleven flags are gone, along with 640 lines.")
+        return h
+    }
 
     static func fixture(empty: Bool) -> (InboxPreviewHost, IDs) {
         let h = InboxPreviewHost()
