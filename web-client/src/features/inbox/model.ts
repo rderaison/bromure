@@ -14,6 +14,7 @@ import { questionResolved } from '../stage/transcript/types';
 import { confirmKey, overLimit, textKey } from '../stage/transcript/guestCommands';
 import { classify, failureStands, keysPicking, normalize, type TerminalPrompt, type SessionFailure, liveMenu, matches } from './screen';
 import { screenShowsBusy } from '../stage/chat/interrupt';
+import { groupRows, rowID, type DecisionGroup, type GroupAction, type InboxBatch, type InboxRow } from './groups';
 
 export type DecisionKind = 'question' | 'approval' | 'signIn' | 'failure' | 'turnDone' | 'taskAsk' | 'consent';
 
@@ -53,6 +54,8 @@ export interface Decision {
   deadline?: number;
   signature: string;
   readKey: string;
+  /** Why it failed, when trying again may be all it takes. */
+  cause?: 'limit' | 'unreachable';
 }
 
 export const isAsk = (d: Decision) => d.kind !== 'turnDone';
@@ -155,6 +158,8 @@ export interface InboxSnapshot {
   needsYou: Decision[]; inProgress: Decision[]; done: Decision[];
   details: Record<string, DecisionDetail>; loading: ReadonlySet<string>; sending: ReadonlySet<string>;
   errors: Record<string, string>;
+  grouping: boolean; expanded: ReadonlySet<string>; skipped: ReadonlySet<string>;
+  groupReply?: { id: string; text: string }; batch?: InboxBatch;
 }
 
 export class DecisionInboxModel {
@@ -169,6 +174,7 @@ export class DecisionInboxModel {
   static readonly unreadMark = '~';
   static readonly dismissedKey = 'decisionInbox.dismissed';
   static readonly seenKey = 'decisionInbox.seen';
+  static readonly groupingKey = 'decisionInbox.grouping';
 
   tab: Tab = 'needsYou';
   toolFilter?: string;
@@ -181,6 +187,24 @@ export class DecisionInboxModel {
   loading = new Set<string>();
   sending = new Set<string>();
   errors: Record<string, string> = {};
+  /** Messages one answer settles fold into one row (groups.ts). */
+  grouping: boolean;
+  /** The groups open in the list. */
+  expanded = new Set<string>();
+  /** Members left out of their group's answer. */
+  skipped = new Set<string>();
+  /** The group a reply to all is being written for, and the reply. */
+  groupReply?: { id: string; text: string };
+  /** The last answer given to a group: held for its Undo, then going out. */
+  batch?: InboxBatch;
+  /** How long an answer to a group can be undone (ms). */
+  undoWindow = 6000;
+  private batchTimer: ReturnType<typeof setTimeout> | null = null;
+  private batchSeq = 0;
+  /** The messages answers are held or on their way for, as they stand now
+   *  (null: gone from the records): out of the list, and back in it if the
+   *  answer didn't go. */
+  private held = new Map<string, Decision | null>();
 
   private dismissed: Record<string, string>;
   private seen: Record<string, string>;
@@ -198,6 +222,7 @@ export class DecisionInboxModel {
   constructor(public host: DecisionInboxHost | null, private store: InboxStore = memoryStore(), private clock: () => number = Date.now) {
     this.dismissed = store.get(DecisionInboxModel.dismissedKey);
     this.seen = store.get(DecisionInboxModel.seenKey);
+    this.grouping = store.get(DecisionInboxModel.groupingKey).on !== '0';
     this.snap = this.makeSnap();
   }
 
@@ -209,6 +234,8 @@ export class DecisionInboxModel {
       tab: this.tab, toolFilter: this.toolFilter, openID: this.openID, focusID: this.focusID,
       needsYou: this.needsYou, inProgress: this.inProgress, done: this.done, details: this.details,
       loading: new Set(this.loading), sending: new Set(this.sending), errors: { ...this.errors },
+      grouping: this.grouping, expanded: new Set(this.expanded), skipped: new Set(this.skipped),
+      groupReply: this.groupReply, batch: this.batch && { ...this.batch },
     };
   }
   /** Publish a change (a new snapshot, so React sees it). */
@@ -230,6 +257,41 @@ export class DecisionInboxModel {
     for (const d of this.listFor(this.tab)) if (d.tool) counts.set(d.tool, (counts.get(d.tool) ?? 0) + 1);
     return order.filter(t => counts.has(t)).map(t => ({ tool: t, count: counts.get(t)! }));
   }
+  /** The list as it's drawn: what takes the same answer in one row. */
+  get rows(): InboxRow[] {
+    if (!this.grouping || this.tab !== 'needsYou') return this.visibleList.map(d => ({ t: 'one', d }));
+    return groupRows(this.visibleList, this.details, DecisionInboxModel.oneLine);
+  }
+  /** What the keyboard steps through: the rows, and an open group's own. */
+  private rowIDs(rows: InboxRow[]): string[] {
+    return rows.flatMap(r => r.t === 'group' && this.expanded.has(r.g.id) ? [r.g.id, ...r.g.members.map(d => d.id)] : [rowID(r)]);
+  }
+  /** The messages in the order the list shows them. */
+  private get ordered(): Decision[] {
+    return this.rows.flatMap(r => r.t === 'one' ? [r.d] : r.g.members);
+  }
+  group(id: string): DecisionGroup | undefined {
+    for (const r of this.rows) if (r.t === 'group' && r.g.id === id) return r.g;
+    return undefined;
+  }
+  toggleGroup(id: string) {
+    if (!this.expanded.delete(id)) this.expanded.add(id);
+    this.focusID = id;
+    this.changed();
+  }
+  setGrouping(on: boolean) {
+    this.grouping = on;
+    this.store.set(DecisionInboxModel.groupingKey, { on: on ? '1' : '0' });
+    this.reconcileFocus();
+    this.changed();
+  }
+  /** Leave a member out of its group's answer, or take it back in. */
+  toggleSkipped(id: string) {
+    if (!this.skipped.delete(id)) this.skipped.add(id);
+    this.changed();
+  }
+  setGroupReply(r?: { id: string; text: string }) { this.groupReply = r; this.changed(); }
+
   get unreadCount() { return this.needsYou.filter(d => d.unread).length; }
   /** What waits on the user (the badge); finished turns aside. */
   get askCount() { return this.needsYou.filter(isAsk).length; }
@@ -237,7 +299,7 @@ export class DecisionInboxModel {
 
   decision(id: string): Decision | undefined {
     return this.needsYou.find(d => d.id === id) ?? this.inProgress.find(d => d.id === id)
-      ?? this.done.find(d => d.id === id) ?? this.heldUnread[id];
+      ?? this.done.find(d => d.id === id) ?? this.heldUnread[id] ?? this.held.get(id) ?? undefined;
   }
 
   start() {
@@ -245,7 +307,9 @@ export class DecisionInboxModel {
     if (this.timer) clearInterval(this.timer);
     this.timer = setInterval(() => this.refresh(), 1000);
   }
-  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; }
+  /** Thrown away: an answer still held for its Undo goes nowhere (the Mac
+   *  cancels its batch task with the model). */
+  stop() { if (this.timer) clearInterval(this.timer); this.timer = null; this.cancelBatchTimer(); }
 
   private persist() {
     this.store.set(DecisionInboxModel.dismissedKey, this.dismissed);
@@ -350,6 +414,12 @@ export class DecisionInboxModel {
       if (d.sessionID && d.kind !== 'turnDone' && d.kind !== 'taskAsk') this.putAway[d.id] = d;
       return false;
     });
+    if (this.held.size) {
+      // Gone from the records meanwhile: nothing left to answer.
+      const now = new Map(needs.map(d => [d.id, d] as const));
+      for (const id of [...this.held.keys()]) this.held.set(id, now.get(id) ?? null);
+      needs = needs.filter(d => !this.held.has(d.id));
+    }
     needs.sort(DecisionInboxModel.rankedCmp);
     working.sort((a, b) => b.at - a.at);
     const liveIDs = new Set(needs.map(d => d.id));
@@ -374,9 +444,16 @@ export class DecisionInboxModel {
 
   private reconcileFocus(): boolean {
     const before = this.focusID;
-    const l = this.visibleList;
-    if (this.focusID && !l.some(d => d.id === this.focusID)) this.focusID = l[0]?.id;
-    if (!this.focusID) this.focusID = l[0]?.id;
+    const shown = this.rows;
+    const ids = this.rowIDs(shown);
+    if (!this.focusID || !ids.includes(this.focusID)) {
+      // Folded into a group since: the group's row.
+      const f = this.focusID;
+      const g = shown.find(r => r.t === 'group' && r.g.members.some(d => d.id === f));
+      this.focusID = g ? rowID(g) : ids[0];
+    }
+    const waiting = new Set(this.needsYou.map(d => d.id));
+    for (const id of [...this.skipped]) if (!waiting.has(id)) this.skipped.delete(id);
     return before !== this.focusID;
   }
 
@@ -403,6 +480,7 @@ export class DecisionInboxModel {
     let kind: DecisionKind;
     let priority: Priority;
     let preview: string;
+    let cause: Decision['cause'];
     const pe = s.providerError as string | undefined;
     const le = s.lastError as string | undefined;
     if (s.needsSignIn === true || pe === 'auth') {
@@ -413,6 +491,7 @@ export class DecisionInboxModel {
       preview = DecisionInboxModel.oneLine(le);
     } else if (pe) {
       kind = 'failure'; priority = 3;
+      cause = pe === 'quota' ? 'limit' : pe === 'blocked' ? undefined : 'unreachable';
       preview = pe === 'quota' ? 'It reached its usage limit.'
         : pe === 'blocked' ? 'Bromure blocked one of its requests.'
         : "Its model provider can't be reached.";
@@ -438,7 +517,7 @@ export class DecisionInboxModel {
     return base({
       id: baseID, kind, priority, subject: s.title, preview, tool: s.tool, workspace, at: sessionAt(s),
       unread: this.seen[baseID] !== sig && (isUnread(s) || this.seen[baseID] === undefined),
-      sessionID: s.id, signature: sig, readKey: key,
+      sessionID: s.id, signature: sig, readKey: key, ...(cause ? { cause } : {}),
     });
   }
 
@@ -492,14 +571,14 @@ export class DecisionInboxModel {
 
   /** The message after (or before) the open one in the list on show. */
   step(delta: number) {
-    const l = this.visibleList;
+    const l = this.openID ? this.ordered.map(d => d.id) : this.rowIDs(this.rows);
     if (!l.length) return;
     const current = this.openID ?? this.focusID;
-    let i = current ? l.findIndex(d => d.id === current) : -1;
+    let i = current ? l.indexOf(current) : -1;
     if (i < 0) i = delta > 0 ? -1 : l.length;
     const j = Math.min(Math.max(i + delta, 0), l.length - 1);
-    if (this.openID) this.open(l[j].id);
-    else { this.focusID = l[j].id; this.changed(); }
+    if (this.openID) this.open(l[j]);
+    else { this.focusID = l[j]; this.changed(); }
   }
 
   private markSeen(d: Decision) {
@@ -599,7 +678,10 @@ export class DecisionInboxModel {
     const now = this.clock();
     // Put away is read again too: the next ask in its turn is new.
     const away = Object.values(this.putAway).sort((a, b) => b.at - a.at);
-    const todo = [...this.needsYou.slice(0, 8), ...away].filter(d => {
+    // Read once further down than what's read again: what groups them is in
+    // what they say.
+    const unread = this.needsYou.slice(8, 68).filter(d => this.details[d.id]?.signature !== d.readKey);
+    const todo = [...this.needsYou.slice(0, 8), ...away, ...unread].filter(d => {
       if (!d.sessionID || d.kind === 'taskAsk' || this.loading.has(d.id)) return false;
       const read = this.details[d.id];
       if (!read || read.signature !== d.readKey) return true;
@@ -616,7 +698,12 @@ export class DecisionInboxModel {
     const first = todo.reduce<Decision | undefined>((a, d) => (a === undefined || lastRead(d) < lastRead(a) ? d : a), undefined);
     if (!first) return;
     this.prefetching = true;
-    void Promise.resolve().then(() => this.load(first.id, true)).finally(() => { this.prefetching = false; });
+    void Promise.resolve().then(() => this.load(first.id, true)).finally(() => {
+      this.prefetching = false;
+      // The next one not read yet, at once: rows folding one a second would
+      // never sit still.
+      if (this.details[first.id]?.signature === first.readKey && unread.some(d => d.id !== first.id)) this.prefetch();
+    });
   }
 
   // ── answering ──
@@ -642,7 +729,7 @@ export class DecisionInboxModel {
   }
 
   private nextAfter(id: string): string | undefined {
-    const l = this.visibleList;
+    const l = this.ordered;
     const i = l.findIndex(d => d.id === id);
     if (i < 0) return undefined;
     if (i + 1 < l.length) return l[i + 1].id;
@@ -800,6 +887,83 @@ export class DecisionInboxModel {
     this.errors = rest;
     this.resolve(d);
     return true;
+  }
+
+  // ── answering a group ──
+
+  /** The messages of `g` its answer goes to. */
+  chosen(g: DecisionGroup): Decision[] { return g.members.filter(d => !this.skipped.has(d.id)); }
+
+  /** Give `action` to every chosen message of `g`, once Undo has had its
+   *  time. An answer still held from before goes out now. */
+  answerGroup(g: DecisionGroup, action: GroupAction) {
+    const members = this.chosen(g).filter(d => !this.sending.has(d.id));
+    if (!members.length) return;
+    const was = this.batch;
+    if (was && !was.sending) { this.cancelBatchTimer(); this.commit(was); }
+    const b: InboxBatch = { id: ++this.batchSeq, members, action, sending: false, left: members.length, failed: 0 };
+    this.batch = b;
+    for (const d of members) this.held.set(d.id, d);
+    this.groupReply = undefined;
+    this.refresh();
+    this.changed();
+    this.batchTimer = setTimeout(() => { this.batchTimer = null; this.commit(b); }, this.undoWindow);
+  }
+
+  /** Take back the answer that's still held. */
+  undoBatch() {
+    const b = this.batch;
+    if (!b || b.sending) return;
+    this.cancelBatchTimer();
+    for (const d of b.members) this.held.delete(d.id);
+    this.batch = undefined;
+    this.refresh();
+    this.changed();
+  }
+
+  clearBatch() { if (this.batch?.left === 0) { this.batch = undefined; this.changed(); } }
+
+  private cancelBatchTimer() { if (this.batchTimer) clearTimeout(this.batchTimer); this.batchTimer = null; }
+
+  private commit(b: InboxBatch) {
+    if (!b.members.some(d => this.held.has(d.id))) return;
+    if (this.batch?.id === b.id) this.batch = { ...this.batch, sending: true };
+    this.refresh();
+    this.changed();
+    for (const d of b.members) void this.give(b, d);
+  }
+
+  private async give(b: InboxBatch, d: Decision) {
+    let ok = true;
+    // Gone meanwhile (it went on by itself): nothing to answer.
+    const now = this.held.get(d.id);
+    if (now) {
+      if (now.signature !== d.signature) {
+        this.errors = { ...this.errors, [d.id]: 'The agent asked something else since — here is what it asks now.' };
+        ok = false;
+      } else {
+        const a = b.action;
+        switch (a.t) {
+          case 'done': this.dismiss(d.id); break;
+          case 'reply': ok = await this.reply(d.id, a.text); break;
+          case 'answer': ok = await this.answer(d.id, [[a.index]], this.details[d.id]?.questions); break;
+          case 'pick': {
+            // Its own number for the same words.
+            const o = this.details[d.id]?.prompt?.options.find(x => x.label === a.label);
+            ok = o ? await this.pick(d.id, o.index) : false;
+            break;
+          }
+        }
+      }
+    }
+    this.held.delete(d.id);
+    this.refresh();
+    if (this.batch?.id !== b.id) { this.changed(); return; }
+    this.batch = { ...this.batch, left: this.batch.left - 1, failed: this.batch.failed + (ok ? 0 : 1) };
+    this.changed();
+    if (this.batch.left !== 0) return;
+    // Said, then out of the way (a failure stays longer).
+    setTimeout(() => { if (this.batch?.id === b.id) this.clearBatch(); }, this.batch.failed > 0 ? 8000 : 1000);
   }
 
   /** Read it again on the next turn (Swift's `Task { await load(…) }`):

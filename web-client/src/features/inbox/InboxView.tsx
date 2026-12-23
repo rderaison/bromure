@@ -20,6 +20,8 @@ import {
   type Decision, type DecisionKind, type InboxSnapshot, type Priority, type Tab,
 } from './model';
 import { keyOwnedByControl, composing } from '../../ui/keys';
+import { rowID, rowIsAsk } from './groups';
+import { DecisionGroupBar, DecisionGroupRow, DecisionMemberRow, GroupingButton, InboxBatchNote } from './InboxGroupViews';
 import './inbox.css';
 
 /** Profile.Tool.allCases: the filter chips' order. */
@@ -58,7 +60,7 @@ export function letterDate(at: number): string {
     + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 }
 
-const senderName = (d: Decision) => senderOf(d, toolDisplayName);
+export const senderName = (d: Decision) => senderOf(d, toolDisplayName);
 
 export function useInbox(model: DecisionInboxModel): InboxSnapshot {
   return useSyncExternalStore(model.subscribe, model.getSnapshot);
@@ -67,7 +69,7 @@ export function useInbox(model: DecisionInboxModel): InboxSnapshot {
 // ── shared bits ──
 
 /** Signal-strength bars: how pressing it is, at a glance. */
-function PriorityBars({ priority }: { priority: Priority }) {
+export function PriorityBars({ priority }: { priority: Priority }) {
   const lit = priority >= 3 ? 3 : priority === 2 ? 2 : 1;
   return (
     <span className="ib-bars" aria-label={PRIORITY_LABEL[priority]}>
@@ -151,12 +153,12 @@ function Chip({ text, symbol, tint, leading }: { text: string; symbol?: string; 
 }
 
 /** A key's label, drawn like the key. */
-function Keycap({ k, inverted }: { k: string; inverted?: boolean }) {
+export function Keycap({ k, inverted }: { k: string; inverted?: boolean }) {
   return <span className={'ib-keycap' + (inverted ? ' inv' : '')}>{k}</span>;
 }
 
 /** The big rounded button of the action bar. */
-function PillButton({ title, k, primary = true, tint, busy, disabled, onClick }: {
+export function PillButton({ title, k, primary = true, tint, busy, disabled, onClick }: {
   title: string; k?: string; primary?: boolean; tint?: string; busy?: boolean; disabled?: boolean; onClick: () => void;
 }) {
   return (
@@ -207,39 +209,74 @@ function DecisionList({ model, snap }: { model: DecisionInboxModel; snap: InboxS
     if (!snap.focusID) return;
     ref.current?.querySelector(`[data-id="${CSS.escape(snap.focusID)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [snap.focusID]);
-  const list = model.visibleList;
-  const firstFresh = snap.tab === 'needsYou' ? list.find(x => !isAsk(x))?.id : undefined;
+  const rows = model.rows;
+  const firstFresh = snap.tab === 'needsYou' ? rows.find(r => !rowIsAsk(r)) : undefined;
   const onKey = (e: React.KeyboardEvent) => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+    // Writing a reply to a group: every key is text there.
+    if (snap.groupReply) return;
     if (keyOwnedByControl(e, e.currentTarget)) return;   // a focused button takes its own Enter/Space/Tab
-    const k = e.key;
+    const k = e.key, f = snap.focusID;
     if (k === 'ArrowUp' || k === 'k') model.step(-1);
     else if (k === 'ArrowDown' || k === 'j') model.step(1);
-    else if ((k === 'Enter' || k === 'ArrowRight') && snap.focusID) model.open(snap.focusID);
-    else if (k === 'e') { if (snap.tab === 'needsYou' && snap.focusID) model.dismiss(snap.focusID); }
-    else if (k === 'Tab' && !e.shiftKey) model.setTab(TABS[(TABS.indexOf(snap.tab) + 1) % TABS.length]);
+    else if ((k === 'Enter' || k === 'ArrowRight') && f) {
+      if (!model.group(f)) model.open(f);
+      else if (k === 'Enter' || !snap.expanded.has(f)) model.toggleGroup(f);
+    } else if (k === 'ArrowLeft') {
+      const g = rows.find(r => r.t === 'group' && snap.expanded.has(r.g.id) && (r.g.id === f || r.g.members.some(d => d.id === f)));
+      if (!g) return;
+      model.toggleGroup(rowID(g));
+    } else if (k === 'z') {
+      if (snap.batch?.sending !== false) return;
+      model.undoBatch();
+    } else if (k === 'x') {
+      if (!f || !model.decision(f)) return;
+      model.toggleSkipped(f);
+    } else if (k === 'e') {
+      if (snap.tab === 'needsYou' && f) {
+        const g = model.group(f);
+        if (g) model.answerGroup(g, { t: 'done' }); else model.dismiss(f);
+      }
+    } else if (k === 'Tab' && !e.shiftKey) model.setTab(TABS[(TABS.indexOf(snap.tab) + 1) % TABS.length]);
     else return;
     e.preventDefault();
   };
+  const menuFor = (d: Decision) => (e: React.MouseEvent) => { e.preventDefault(); setMenu({ d, x: e.clientX, y: e.clientY }); };
   return (
     <div className="ib-list" ref={ref} tabIndex={0} onKeyDown={onKey}>
       <ListHeader model={model} snap={snap} />
       <TabBar model={model} snap={snap} />
       <div className="ib-rule" />
-      {list.length === 0 ? <InboxEmpty model={model} snap={snap} /> : (
+      {rows.length === 0 ? <InboxEmpty model={model} snap={snap} /> : (
         <div className="ib-scroll">
           <div className="ib-rows">
-            {list.map(d => (
-              <React.Fragment key={d.id}>
-                {d.id === firstFresh && <JustFinishedHeader afterAsks={isAsk(list[0])} />}
-                <DecisionRow decision={d} focused={snap.focusID === d.id} sending={snap.sending.has(d.id)}
-                             onOpen={() => model.open(d.id)}
-                             onMenu={e => { e.preventDefault(); setMenu({ d, x: e.clientX, y: e.clientY }); }} />
+            {rows.map(r => (
+              <React.Fragment key={rowID(r)}>
+                {r === firstFresh && <JustFinishedHeader afterAsks={rowIsAsk(rows[0])} />}
+                {r.t === 'one'
+                  ? <DecisionRow decision={r.d} focused={snap.focusID === r.d.id} sending={snap.sending.has(r.d.id)}
+                                 error={snap.errors[r.d.id]} onOpen={() => model.open(r.d.id)} onMenu={menuFor(r.d)} />
+                  : (
+                    <div className="ib-group">
+                      <DecisionGroupRow group={r.g} open={snap.expanded.has(r.g.id)} focused={snap.focusID === r.g.id}
+                                        onToggle={() => model.toggleGroup(r.g.id)} />
+                      {snap.expanded.has(r.g.id) && <>
+                        {r.g.members.map(d => (
+                          <DecisionMemberRow key={d.id} decision={d} kind={r.g.kind} detail={snap.details[d.id]} error={snap.errors[d.id]}
+                                             last={d.id === r.g.members[r.g.members.length - 1].id} focused={snap.focusID === d.id}
+                                             chosen={!snap.skipped.has(d.id)} onChoose={() => model.toggleSkipped(d.id)}
+                                             onOpen={() => model.open(d.id)} onMenu={menuFor(d)} />
+                        ))}
+                        <DecisionGroupBar model={model} snap={snap} group={r.g} />
+                      </>}
+                    </div>
+                  )}
               </React.Fragment>
             ))}
           </div>
         </div>
       )}
+      <InboxBatchNote model={model} snap={snap} />
       {menu && (
         <RowMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)} items={[
           { title: 'Open', run: () => model.open(menu.d.id) },
@@ -280,8 +317,11 @@ function ListHeader({ model, snap }: { model: DecisionInboxModel; snap: InboxSna
   return (
     <div className="ib-head">
       <h1 className="ib-title">Inbox</h1>
-      {counts.length > 1 && (
-        <div className="ib-filters">{chip(undefined, 'All', undefined)}{counts.map(c => chip(c.tool, undefined, c.count))}</div>
+      {(counts.length > 1 || snap.tab === 'needsYou') && (
+        <div className="ib-filters">
+          {counts.length > 1 && <>{chip(undefined, 'All', undefined)}{counts.map(c => chip(c.tool, undefined, c.count))}</>}
+          {snap.tab === 'needsYou' && <GroupingButton model={model} on={snap.grouping} />}
+        </div>
       )}
     </div>
   );
@@ -317,8 +357,8 @@ function TabBar({ model, snap }: { model: DecisionInboxModel; snap: InboxSnapsho
   );
 }
 
-function DecisionRow({ decision: d, focused, sending, onOpen, onMenu }: {
-  decision: Decision; focused: boolean; sending: boolean; onOpen: () => void; onMenu: (e: React.MouseEvent) => void;
+function DecisionRow({ decision: d, focused, sending, error, onOpen, onMenu }: {
+  decision: Decision; focused: boolean; sending: boolean; error?: string; onOpen: () => void; onMenu: (e: React.MouseEvent) => void;
 }) {
   // "@nick · Grok · workspace": the agent too when the session goes by a nickname.
   const parts = [senderName(d)];
@@ -343,7 +383,8 @@ function DecisionRow({ decision: d, focused, sending, onOpen, onMenu }: {
           <span className="ib-time">{relative(d.at)}</span>
         </div>
         <div className="ib-row-l2">
-          <span className="ib-sender">{parts.join(' · ')}</span>{'  '}<span className="ib-preview">{d.preview}</span>
+          <span className="ib-sender">{parts.join(' · ')}</span>{'  '}
+          {error ? <span style={{ color: RED }}>{error}</span> : <span className="ib-preview">{d.preview}</span>}
         </div>
       </div>
     </div>

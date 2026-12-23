@@ -1,4 +1,4 @@
-// `?shot=inbox[-question|-approval|-turn|-consent|-zero]`: the decisions
+// `?shot=inbox[-question|-approval|-turn|-consent|-zero|-group[-approvals|-goahead|-reply|-undo]]`: the decisions
 // inbox over a fixture — sessions in every state, a board task's question,
 // a supply-chain consent — no server. A port of DecisionInboxPreview.swift,
 // so the web and Mac renders show the same data.
@@ -148,9 +148,80 @@ export function inboxFixture(empty: boolean) {
   return { h, ids };
 }
 
+/** Many agents, few decisions (DecisionInboxPreview.crowd). */
+export function inboxCrowd() {
+  const h = new PreviewHost();
+  const api = id(), web = id(), infra = id();
+  h.names.set(api, 'api'); h.names.set(web, 'web'); h.names.set(infra, 'infra');
+  const now = Date.now();
+  let seq = 0;
+  const add = (title: string, tool: string, ws: string, bucket: SessionBucket, ago: number,
+               o: { says?: string; runs?: string; change?: (s: AgentSession) => void } = {}) => {
+    const s: AgentSession = { id: id(), profileID: ws, tool, title, activeAt: new Date(now - ago * 1000).toISOString(), replies: 3, readReplies: 2 };
+    o.change?.(s);
+    h.ss.push(s); h.buckets.set(s.id, bucket);
+    if (o.says) {
+      h.transcripts.set(s.id, [
+        { id: 'u' + ++seq, kind: { t: 'userText', text: 'Go.' }, timestamp: now - (ago + 600) * 1000 },
+        { id: 'a' + ++seq, kind: { t: 'assistantText', text: o.says }, timestamp: now - ago * 1000 }]);
+      h.replies.set(s.id, o.says);
+    }
+    if (o.runs) {
+      h.screens.set(s.id, [
+        '╭──────────────────────────────────────────────────────────────────────╮',
+        '│ Bash command                                                         │',
+        '│                                                                      │',
+        `│   ${(o.runs + ' '.repeat(67)).slice(0, 67)}│`,
+        '│                                                                      │',
+        '│ Do you want to proceed?                                              │',
+        '│ ❯ 1. Yes                                                             │',
+        '│   2. No, and tell Claude what to do differently (esc)                │',
+        '╰──────────────────────────────────────────────────────────────────────╯',
+      ].join('\n'));
+    }
+  };
+  add('Index the audit log by tenant', 'codex', infra, 'working', 40);
+  add('Port the billing cron to Temporal', 'claude', api, 'working', 300);
+  add('Payment webhook retries', 'claude', api, 'needsYou', 70, { runs: 'npm test -- webhooks' });
+  add('Rate limits per tenant', 'claude', api, 'needsYou', 160, { runs: 'npm test -- rate-limit' });
+  add('Split the users table', 'claude', infra, 'needsYou', 260, { runs: 'make test-migrations' });
+  add('Nightly e2e suite', 'codex', web, 'needsYou', 420, { change: s => { s.providerError = 'quota'; } });
+  add('Bundle size report', 'codex', web, 'needsYou', 900, { change: s => { s.providerError = 'quota'; } });
+  add('Landing page hero copy', 'kimi', web, 'idle', 300,
+    { says: 'The hero is rewritten and pushed to `feat/hero-copy`. Want me to open the pull request?' });
+  add('Dark mode for settings', 'claude', web, 'idle', 500,
+    { says: 'Dark mode works in every settings pane, and the tests pass. Shall I open the pull request?' });
+  add('Cache the price list', 'grok', api, 'idle', 800, { says: 'The cache cuts p95 from 420 ms to 38 ms. Should I merge it into main?' });
+  add('Retry flaky uploads', 'omp', web, 'idle', 1300, { says: 'Uploads now resume where they stopped. Do you want me to add a test for it?' });
+  add('Refresh the API reference', 'hermes', web, 'idle', 1500, { says: 'The reference is regenerated; 14 endpoints gained examples.' });
+  add('Update the changelog', 'claude', api, 'idle', 2400, { says: 'The changelog covers every pull request since 5.6.' });
+  add('Remove dead feature flags', 'codex', api, 'idle', 3000, { says: 'Eleven flags are gone, along with 640 lines.' });
+  return h;
+}
+
 export function InboxShot({ which }: { which: string }) {
   useSyncExternalStore(appearance.subscribe, appearance.effective);
   const model = useMemo(() => {
+    if (which.startsWith('inbox-group')) {
+      const m = new DecisionInboxModel(inboxCrowd(), memoryStore());
+      m.refresh();
+      void (async () => {
+        for (const d of [...m.needsYou]) await m.load(d.id);
+        const groups = m.rows.flatMap(r => r.t === 'group' ? [r.g] : []);
+        const ap = groups.find(g => g.kind === 'approval'), ga = groups.find(g => g.kind === 'goAhead');
+        if (which === 'inbox-group-approvals' && ap) m.toggleGroup(ap.id);
+        if ((which === 'inbox-group-goahead' || which === 'inbox-group-reply') && ga) m.toggleGroup(ga.id);
+        if (which === 'inbox-group-reply' && ga) m.setGroupReply({ id: ga.id, text: 'Yes, but squash your commits first.' });
+        // An offscreen shot window never holds focus: the composer's focused look is raised by hand.
+        if (which === 'inbox-group-reply') setTimeout(() => document.querySelector('.ib-gcomposer textarea')
+          ?.dispatchEvent(new FocusEvent('focusin', { bubbles: true })), 300);
+        if (which === 'inbox-group-undo' && ap) { m.undoWindow = 600_000; m.answerGroup(ap, ap.actions[0]); }
+        // The keyboard's focus rests on the first row, as on the Mac.
+        const first = m.rows[0];
+        if (first) m.setFocus(first.t === 'one' ? first.d.id : first.g.id);
+      })();
+      return m;
+    }
     const { h, ids } = inboxFixture(which === 'inbox-zero');
     const m = new DecisionInboxModel(h, memoryStore());
     m.refresh();

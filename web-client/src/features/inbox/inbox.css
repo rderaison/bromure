@@ -223,3 +223,72 @@
 .ib-words::placeholder { color: var(--label-tertiary); }
 .ib-words:focus { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .ib-words:disabled { opacity: 0.55; }
+
+/* groups (DecisionGroupViews.swift) */
+/* .regularMaterial over the inbox's canvas, as the Mac renders it: (241,241,241) light, (35,35,35) dark. */
+:root { --ib-gmaterial: rgba(240, 240, 240, 0.92); }
+:root[data-theme="dark"] { --ib-gmaterial: rgba(36, 36, 36, 0.95); }
+.ib-group { display: flex; flex-direction: column; }
+.ib-gcount { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; height: 17px; line-height: 17px; padding: 0 6px;
+  border-radius: 9px; color: var(--label-secondary); background: rgb(var(--ib-fg) / 0.07); flex-shrink: 0; }
+.ib-gchev { width: 12px; flex-shrink: 0; color: var(--label-tertiary); transition: transform .34s cubic-bezier(.2, .9, .3, 1); }
+.ib-gchev.open { transform: rotate(90deg); }
+.ib-gmarks { position: relative; width: 30px; height: 30px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; }
+.ib-gmark { position: absolute; display: inline-flex; }
+.ib-gmark-back { position: absolute; inset: -1.5px; background: var(--ac-canvas); }
+.ib-gmark .agent-avatar { position: relative; }
+.ib-grouping { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 26px; margin-left: 2px; border-radius: 13px;
+  color: var(--label-secondary); box-shadow: inset 0 0 0 1px var(--ac-hairline); }
+.ib-grouping.on { color: var(--label); background: rgb(var(--ib-fg) / 0.09); box-shadow: none; }
+
+/* a member: 22 in, the branch 14 further, the row 26 past the trunk */
+.ib-member { position: relative; padding-left: 48px; animation: ib-row-in .34s cubic-bezier(.2, .9, .3, 1); }
+.ib-branch { position: absolute; left: 36px; top: 0; bottom: 0; width: 14px; color: rgb(var(--ib-fg) / 0.14); pointer-events: none; }
+.ib-branch svg { display: block; overflow: visible; }
+.ib-mrow { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 10px; transition: background .12s ease-out; }
+.ib-mrow:hover { background: rgb(var(--ib-fg) / 0.035); }
+.ib-mrow.focused { background: var(--ac-selection); }
+.ib-mbody { flex: 1 1 auto; min-width: 0; display: flex; align-items: flex-start; gap: 10px; transition: opacity .15s ease-out; }
+.ib-mtextcol { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+.ib-ml1 { display: flex; align-items: center; gap: 8px; align-self: stretch; min-width: 0; }
+.ib-msubject { font-size: 13px; font-weight: 500; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.ib-mplace, .ib-mtime { font-size: 11.5px; color: var(--label-tertiary); white-space: nowrap; }
+.ib-mplace { overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
+.ib-mtime { font-variant-numeric: tabular-nums; flex-shrink: 0; }
+.ib-mtext { font-size: 12.5px; line-height: 15px; color: var(--label-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ib-mtext.three { white-space: normal; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+.ib-mcmd { font-family: var(--font-mono); letter-spacing: var(--ib-mono-track, 0); font-size: 11.5px; line-height: 14px; color: var(--label-secondary); white-space: pre-wrap; word-break: break-word;
+  padding: 5px 8px; border-radius: 6px; background: rgb(var(--ib-fg) / 0.045); }
+.ib-merror { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #E5484D; }
+.ib-choose { width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; opacity: 0;
+  color: var(--label-secondary); transition: opacity .15s ease-out; }
+.ib-choose.on { color: var(--accent); }
+.ib-mrow:hover .ib-choose, .ib-choose.shown, .ib-choose.off { opacity: 1; }
+
+/* the bar that answers them all */
+.ib-gbarwrap { padding: 6px 0 14px 48px; }
+.ib-gbar { display: inline-flex; align-items: center; gap: 4px; padding: 4px; border-radius: 19px; max-width: 100%; overflow-x: auto;
+  background: var(--ib-gmaterial); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow: inset 0 0 0 1px var(--ac-hairline), 0 5px 12px rgba(0, 0, 0, 0.10); }
+.ib-gbar.off { opacity: 0.5; pointer-events: none; }
+.ib-gbtn { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 13px; border-radius: 15px; white-space: nowrap;
+  font-size: 12.5px; font-weight: 500; color: var(--label); }
+.ib-gbtn:hover { background: rgb(var(--ib-fg) / 0.05); }
+.ib-gbtn.primary { background: var(--accent); color: #fff; font-weight: 600; }
+.ib-gbtn.primary:hover { background: color-mix(in srgb, var(--accent) 90%, #000); }
+.ib-gcomposer { max-width: 520px; border-radius: 14px; background: var(--ib-gmaterial); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow: inset 0 0 0 1px var(--ac-hairline), 0 6px 14px rgba(0, 0, 0, 0.10); transition: box-shadow .15s; }
+.ib-gcomposer.focused { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent), 0 6px 14px rgba(0, 0, 0, 0.10); }
+.ib-gcomposer textarea { display: block; width: 100%; box-sizing: border-box; resize: none; border: 0; outline: none; background: none;
+  font: inherit; font-size: 13px; line-height: 17px; color: var(--label); padding: 11px 14px; }
+.ib-gcomposer textarea::placeholder { color: var(--label-tertiary); }
+.ib-gcomposer-foot { display: flex; align-items: center; padding: 0 8px 8px 14px; }
+.ib-gcancel { font-size: 12px; font-weight: 500; color: var(--label-secondary); }
+
+/* "“Yes” to 4 agents  Undo" */
+.ib-note { position: absolute; right: 18px; bottom: 18px; display: inline-flex; align-items: center; gap: 10px; min-height: 40px; padding: 0 16px;
+  box-sizing: border-box; border-radius: 20px; background: var(--ib-gmaterial); backdrop-filter: blur(30px) saturate(1.6); -webkit-backdrop-filter: blur(30px) saturate(1.6);
+  box-shadow: inset 0 0 0 1px var(--ac-hairline), 0 8px 18px rgba(0, 0, 0, 0.14); animation: ib-note-in .35s cubic-bezier(.2, .9, .3, 1); }
+@keyframes ib-note-in { from { opacity: 0; transform: translateY(30px); } }
+.ib-note-text { font-size: 12.5px; font-weight: 500; max-width: 420px; }
+.ib-undo { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--accent); }
