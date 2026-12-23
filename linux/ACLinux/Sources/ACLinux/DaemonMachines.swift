@@ -115,7 +115,9 @@ final class LinuxMachines {
     /// machines asking to join are kept in the state dir.
     // partial: under the daemon state dir
     // @port ACAppDelegate.var machineSessionRoomsURL h=3dc270a4bc8180f7 @d3ebbda2
-    // @port ACAppDelegate.watchAttachedMachines() h=6a8582698e02ffd0 @1a4adce28
+    // partial: no browser here, so a machine's agents' browser calls are never taken (no serveMachineBrowser,
+    // nothing to tear down): a client parks for them through this server (POST /vms/<machine>/browser-calls)
+    // @port ACAppDelegate.watchAttachedMachines() h=bb666f5356d592f2 @605b1c3b
     init(stateDir: String) {
         let dir = URL(fileURLWithPath: stateDir, isDirectory: true)
         MachineLinkHub.shared.storeURL = dir.appendingPathComponent("machines.json")
