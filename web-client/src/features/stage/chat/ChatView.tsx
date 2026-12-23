@@ -37,6 +37,8 @@ import {
 import { TimeMarkerRow, NewDivider, WhileAwayPanel, ScrubLabel, JumpToLatest, UnresponsiveBanner, usePresence, NEW_DIVIDER_ID } from './IndicatorViews';
 import './chat.css';
 import { composing } from '../../../ui/keys';
+import { SubagentsPanel } from './SubagentsPanel';
+import { lastPrompt } from './subagents';
 
 /** The chat root's ref: code keeps SF Mono's columns. */
 const chatMonoTrack = (el: HTMLElement | null) => applyMonoTrack(el, '--chat-mono-track');
@@ -722,6 +724,8 @@ export function ChatView({ dashboard, session, accent, mode, parts = 'all', plac
       {todo && todo.kind.t === 'todo' && composerMode === 'live' && (
         <div className="chat-todo-pin"><TodoListView title={todo.kind.title} rows={todo.kind.rows} /></div>
       )}
+      {/* The agents this one started, at work. */}
+      {parts === 'all' && composerMode === 'live' && <SubagentsPanel model={model.subagents} since={lastPrompt(snap.items)} />}
       {parts === 'all' && composer}
     </div>
   );

@@ -8,6 +8,7 @@
 // the server's copy (GET /agent-sessions/<id>/transcript) — or, in dev with
 // `?fixtures=<base>`, from the demo fixture's JSONL over HTTP.
 
+import { SubagentsModel } from './subagents';
 import { TAIL_BYTES, TranscriptCopies } from '../../../core/remote/transcriptSync';
 import type { RemoteHost } from '../../../core/remote/host';
 import { seg } from '../../../core/remote/host';
@@ -146,6 +147,10 @@ export class ChatModel {
   /** The messages waiting, the session's: they outlive this model. */
   private queue: HeldQueue;
   private unqueue: (() => void) | null = null;
+  /** The agents this session's agent started, and what they're doing. */
+  readonly subagents = new SubagentsModel();
+  /** When the tab's agent process started (the floor probe's), epoch seconds. */
+  private agentStarted = 0;
 
   constructor(private host: RemoteHost, private sessionID: string, readonly mode: 'live' | 'copy',
               private getSession: () => AgentSession | undefined) {
@@ -276,6 +281,7 @@ export class ChatModel {
     try { meta = await this.exec(floorProbeCommand(w), 8); } catch { return 'failed'; }
     const probe = parseFloorProbe(meta);
     if (!probe) return 'none';
+    if (probe.started > 0) this.agentStarted = probe.started;
     const agent = this.session?.tool ?? null;
     let pin = this.pin();
     if (agent === 'kimi' && !pin.kimiSession) pin = kimiUnpinnedPin(probe.kimiSession, probe.resumed, probe.since, pin.kimiExclude ?? []);
@@ -346,6 +352,17 @@ export class ChatModel {
     this.reconcileQueued();
     this.rebuild();
     this.setWorking(working);
+    this.followSubagents(working);
+  }
+
+  /** Beside the poll, never in its way: the machine is asked in its own
+   *  time, and not at all while the chat can't be seen. */
+  private followSubagents(working: boolean) {
+    if (this.mode !== 'live' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+    void this.subagents.poll({
+      agent: this.session?.tool, path: this.buffer?.path, started: this.agentStarted, items: this.parsed, working,
+      exec: (cmd, timeout) => this.stopped ? Promise.resolve(null) : this.exec(cmd, timeout),
+    });
   }
 
   private applyParsed(items: TranscriptItem[]) {

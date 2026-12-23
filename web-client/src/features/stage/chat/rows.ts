@@ -260,7 +260,8 @@ function countText(c: Category, n: number): string {
     case 'delegation': return one ? '1 delegation call' : `${n} delegation calls`;
   }
 }
-function doing(c: Category, what: string): string {
+/** ActivitySummary.Category.doing. */
+export function categoryDoing(c: Category, what: string): string {
   switch (c) {
     case 'command': return `Running ${what}`;
     case 'read': return `Reading ${what}`;
@@ -285,9 +286,10 @@ export function category(tool: string): Category {
       return 'edit';
     case 'grep': case 'glob': case 'find': case 'search': case 'ls': case 'list': case 'list_dir': case 'toolsearch': case 'codebase_search': case 'rg':
       return 'search';
-    case 'webfetch': case 'websearch': case 'fetch': case 'web_search': case 'browse': case 'web_fetch':
+    case 'webfetch': case 'websearch': case 'fetch': case 'web_search': case 'browse': case 'web_fetch': case 'web_extract':
       return 'web';
-    case 'task': case 'agent': case 'subagent': case 'spawn_agent':
+    case 'task': case 'agent': case 'subagent': case 'spawn_agent': case 'spawn_subagent': case 'subagent_spawn': case 'delegate_task':
+    case 'agentswarm': case 'workflow':
       return 'agent';
     default: return 'other';
   }
@@ -403,7 +405,7 @@ export function currentStep(items: TranscriptItem[]): string {
     if (k.t === 'toolUse') {
       const what = k.summary ? k.summary.replace(/\n/g, ' ') : humanTool(k.name);
       if (isPhrase(what)) return what.endsWith('…') ? what : what + '…';
-      return doing(category(k.name), what) + '…';
+      return categoryDoing(category(k.name), what) + '…';
     }
     if (k.t === 'toolResult' || k.t === 'thinking') return 'Thinking…';
   }
