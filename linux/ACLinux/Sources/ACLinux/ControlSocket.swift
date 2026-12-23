@@ -568,8 +568,9 @@ public struct ControlClient: Sendable {
     /// A streaming request: returns the connected fd once a 200 header has
     /// been read (byte by byte, so no stream byte is consumed); any other
     /// status throws the reply's `error`. The header read is bounded at 12 s.
-    // partial: no link-stats-scaled handshake timeout (fixed 12 s), Unix socket only, no extra request headers
-    // @port ControlClient.openStream(_: String, _: String, body: [String:Any], headers: [String:String]) h=ade14be1b219a4b9 @1b984d09
+    // partial: no link-stats-scaled handshake timeout (fixed 12 s), Unix socket only, no extra request headers,
+    // no Bromure Cloud retry (`answered`) or `patience` (Linux has no cloud client)
+    // @port ControlClient.openStream(_: String, _: String, body: [String:Any], headers: [String:String]) h=bd8cb392355c71d6 @8f20daa52
     public func openStream(_ method: String, _ path: String, body: JSONValue) throws -> Int32 {
         let fd = try Self.connect(to: socketPath)
         let payload = try JSONEncoder().encode(body)
