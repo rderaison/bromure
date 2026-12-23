@@ -209,6 +209,8 @@ struct LayerPulse: View {
     var scale: ClosedRange<Double> = 1...1
     /// A glow in the dot's colour, this wide at the brightest.
     var glow: CGFloat = 0
+    /// How far to the right it goes and comes back from.
+    var travel: CGFloat = 0
     /// One way, in seconds.
     var duration: Double
     // Read so that the layer's colours are resolved again on a change.
@@ -240,6 +242,7 @@ final class PulseLayerView: OrbBaseView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func apply(_ look: LayerPulse) {
+        if look.travel != self.look.travel { dot.removeAnimation(forKey: Self.animationKey) }
         self.look = look
         #if os(macOS)
         effectiveAppearance.performAsCurrentDrawingAppearance { paint() }
@@ -281,6 +284,7 @@ final class PulseLayerView: OrbBaseView {
             all.animations?.append(move("transform.scale", look.scale.lowerBound, look.scale.upperBound))
         }
         if look.glow > 0 { all.animations?.append(move("shadowRadius", 0, look.glow)) }
+        if look.travel > 0 { all.animations?.append(move("transform.translation.x", 0, look.travel)) }
         all.duration = look.duration
         all.autoreverses = true
         all.repeatCount = .infinity

@@ -403,7 +403,6 @@ private struct TeleportProgress: View {
     let from: String
     let to: String
     @Environment(\.accessibilityReduceMotion) private var still
-    @State private var flow = false
 
     private var part: CGFloat { status.phase == .waking ? 0 : CGFloat(status.percent) / 100 }
 
@@ -451,9 +450,9 @@ private struct TeleportProgress: View {
                 Capsule().fill(Color.primary.opacity(0.09))
                 Capsule().fill(Color.accentColor).frame(width: g.size.width * part)
                 if status.phase == .waking, !still {
-                    Capsule().fill(Color.accentColor.opacity(0.6)).frame(width: 26)
-                        .offset(x: flow ? g.size.width - 26 : 0)
-                        .onAppear { withAnimation(.easeInOut(duration: 1).repeatForever()) { flow = true } }
+                    LayerPulse(color: .accentColor, diameter: 5, opacity: 0.6...1,
+                               travel: max(0, g.size.width - 5), duration: 1)
+                        .frame(width: 5, height: 5)
                 }
             }
         }
