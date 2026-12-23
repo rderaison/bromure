@@ -1554,14 +1554,30 @@ final class BeautifiedSessionModel: ObservableObject {
             if let seedID { await self?.showCopy(seedID) }
             while !Task.isCancelled {
                 await self?.poll()
-                if Task.isCancelled { break }
+                if Task.isCancelled || self == nil { break }
                 if self?.catchingUp == true { self?.catchingUp = false }
-                let busy = self?.working ?? false
-                let background = self?.background ?? false
-                try? await Task.sleep(nanoseconds: background ? 5_000_000_000 : busy ? 400_000_000 : 1_200_000_000)
+                // Asked again every 0.4 s, so a chat that comes back in sight
+                // is brought current at once.
+                let since = ContinuousClock.now
+                while !Task.isCancelled {
+                    guard let self else { return }
+                    let wait = Self.pollWait(working: self.working, background: self.background, unseen: Self.unseen)
+                    let left = wait - (ContinuousClock.now - since)
+                    guard left > .zero else { break }
+                    try? await Task.sleep(for: min(left, .milliseconds(400)))
+                }
             }
         }
     }
+
+    /// How long until the next poll. Nobody looking (the screen is locked,
+    /// every window is covered or in the Dock) counts as off stage: each poll
+    /// that brings something lays the conversation out again.
+    nonisolated static func pollWait(working: Bool, background: Bool, unseen: Bool) -> Duration {
+        background || unseen ? .seconds(5) : working ? .milliseconds(400) : .milliseconds(1200)
+    }
+
+    private static var unseen: Bool { NSApp.map { !$0.occlusionState.contains(.visible) } ?? false }
 
     /// The downloaded history, parsed and shown before any network round trip.
     private func showCached() async {

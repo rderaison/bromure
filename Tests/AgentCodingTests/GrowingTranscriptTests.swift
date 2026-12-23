@@ -95,4 +95,12 @@ struct GrowingTranscriptTests {
             #expect(transcriptRecords(t, limit: 3) == Array(reference(t).prefix(3)))
         }
     }
+
+    @Test("a chat nobody can see is read as seldom as one off stage")
+    func unseenChat() {
+        #expect(BeautifiedSessionModel.pollWait(working: true, background: false, unseen: false) == .milliseconds(400))
+        #expect(BeautifiedSessionModel.pollWait(working: false, background: false, unseen: false) == .milliseconds(1200))
+        #expect(BeautifiedSessionModel.pollWait(working: true, background: false, unseen: true) == .seconds(5))
+        #expect(BeautifiedSessionModel.pollWait(working: true, background: true, unseen: false) == .seconds(5))
+    }
 }
