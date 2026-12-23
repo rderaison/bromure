@@ -327,17 +327,17 @@ enum ClaudeTranscriptParser {
     /// say the same as if all had been read at once (`GrowingTranscript`).
     struct Reading {
         var cleared = false
-            var items: [TranscriptItem] = []
-            /// tool_use id → tool name, so results can name their tool.
-            var toolNames: [String: String] = [:]
-            /// AskUserQuestion tool_use id → its question items, so the
-            /// result can mark them answered.
-            var questionItems: [String: [Int]] = [:]
-            /// Question texts of the last AskUserQuestion seen in the
-            /// transcript proper — a pq hook dump matching that round is
-            /// stale or already displayed, not pending.
-            var lastAskedQuestions: [String] = []
-            var pendingDumps: [[TranscriptQuestion]] = []
+        var items: [TranscriptItem] = []
+        /// tool_use id → tool name, so results can name their tool.
+        var toolNames: [String: String] = [:]
+        /// AskUserQuestion tool_use id → its question items, so the
+        /// result can mark them answered.
+        var questionItems: [String: [Int]] = [:]
+        /// Question texts of the last AskUserQuestion seen in the
+        /// transcript proper — a pq hook dump matching that round is
+        /// stale or already displayed, not pending.
+        var lastAskedQuestions: [String] = []
+        var pendingDumps: [[TranscriptQuestion]] = []
 
         mutating func read(_ text: String) {
             let iso = ISO8601DateFormatter()
