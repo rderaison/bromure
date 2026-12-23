@@ -642,6 +642,7 @@ enum SubagentReader {
         if "model_config" not in have:
             return []
         said, runs = {}, {}
+        told = {r[1] for r in con.execute("PRAGMA table_info(async_delegations)")}
 
         def hear(sid):
             """What a delegator's own messages say of the ones it started."""
@@ -652,6 +653,13 @@ enum SubagentReader {
                 for e in o.get("results") or []:
                     if isinstance(e, dict) and e.get("subagent_id"):
                         said[str(e["subagent_id"])] = e
+            # Those left in the background report here.
+            if {"parent_session_id", "event_json", "result_json"} <= told:
+                for d in con.execute("SELECT coalesce(result_json, event_json) FROM async_delegations WHERE parent_session_id = ? "
+                                     "ORDER BY rowid DESC LIMIT 60", (sid,)).fetchall():
+                    for e in load(d[0] or "").get("results") or []:
+                        if isinstance(e, dict) and e.get("subagent_id"):
+                            said.setdefault(str(e["subagent_id"]), e)
 
         def walk(sid, up, depth):
             if depth > 4 or len(runs) >= AGENTS:
@@ -674,6 +682,7 @@ enum SubagentReader {
                 goal = con.execute("SELECT content FROM messages WHERE session_id = ? AND role = 'user' "
                                    "ORDER BY id LIMIT 1", (s["id"],)).fetchone()
                 r.title = r.title or next((l for l in flat(goal and goal[0]).splitlines() if l.strip()), "")
+                gave_up = ""
                 for m in reversed(con.execute("SELECT * FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 60",
                                               (s["id"],)).fetchall()):
                     t = ms(m["timestamp"])
@@ -686,11 +695,16 @@ enum SubagentReader {
                         for k in calls if isinstance(calls, list) else []:
                             fn = k.get("function") or k
                             r.call(k.get("id"), fn.get("name"), fn.get("arguments"), t)
-                        r.text = m["content"] if str(m["content"] or "").strip() else r.text
+                        # The turn's own error, where its answer would be.
+                        gave_up = m["display_metadata"] if "display_kind" in m.keys() \
+                            and m["display_kind"] == "failed_turn" else None
+                        if not gave_up:
+                            r.text = m["content"] if str(m["content"] or "").strip() else r.text
                     elif m["role"] == "tool":
                         r.result(m["tool_call_id"], False, t)
                 if s["ended_at"]:
-                    r.finish("done", ms(s["ended_at"]))
+                    r.finish("failed" if gave_up else "done", ms(s["ended_at"]))
+                    r.error = flat(load(gave_up).get("error")) if gave_up else ""
                 elif r.state != "running" and ms(s["started_at"]) >= r.end:
                     r.state = "running"
                 walk(s["id"], id, depth + 1)
@@ -732,7 +746,7 @@ enum SubagentReader {
                 if not id:
                     continue
                 k = known.setdefault(id, {"by": by})
-                for f in ("description", "objective", "role", "task_name", "definition_name", "error_kind", "model"):
+                for f in ("description", "objective", "role", "task_name", "definition_name", "agent_path", "model"):
                     if rec.get(f):
                         k[f] = rec[f]
                 k["start"] = k.get("start") or ms(o.get("recorded_at"))
@@ -746,7 +760,11 @@ enum SubagentReader {
         for log in logs:
             id = os.path.basename(os.path.dirname(log))
             k = who.get(id, {})
-            r = runs[id] = Run(id, k.get("description") or k.get("task_name") or k.get("objective") or "",
+            # "main/count-files/1": the name it was given, unless that's only its role.
+            name = ([p for p in str(k.get("agent_path") or "").split("/") if not p.isdigit()] or [""])[-1]
+            name = "" if name in ("main", k.get("role")) else name.replace("-", " ").replace("_", " ")
+            r = runs[id] = Run(id, k.get("description") or k.get("task_name") or name[:1].upper() + name[1:]
+                               or k.get("objective") or "",
                                k.get("definition_name") or k.get("role") or "", k.get("model") or "", k.get("start") or 0,
                                k.get("by") if k.get("by") in {os.path.basename(os.path.dirname(l)) for l in logs} else "")
             if not r.start:

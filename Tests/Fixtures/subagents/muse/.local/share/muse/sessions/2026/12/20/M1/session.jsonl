@@ -1,4 +1,4 @@
 {"retained_frame":1,"children":[{"record_json":"{\"recorded_at\": 1797760805000000, \"payload_type\": \"subagent.control.spawn_accepted\", \"payload\": {\"record\": {\"subagent_id\": \"s1\", \"role\": \"explore\", \"objective\": \"Find where\", \"description\": \"Map the checkout flow\"}}}"}]}
 {"recorded_at":1797760805000000,"payload_type":"subagent.control.child_session_bound","payload":{"record":{"subagent_id":"s1","child_session_id":"c1"}}}
-{"recorded_at":1797760806000000,"payload_type":"subagent.control.spawn_accepted","payload":{"record":{"subagent_id":"s2","role":"worker","task_name":"Fix the discount"}}}
+{"recorded_at":1797760806000000,"payload_type":"subagent.control.spawn_accepted","payload":{"record":{"subagent_id":"s2","role":"worker","objective":"Fix it, please","agent_path":"main/fix-the_discount/1"}}}
 {"recorded_at":1797760806000000,"payload_type":"subagent.control.child_session_bound","payload":{"record":{"subagent_id":"s2","child_session_id":"c2"}}}

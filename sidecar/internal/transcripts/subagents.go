@@ -701,11 +701,7 @@ func (s *subReader) codex() []*subRun {
 		spawn := spawnOf(th.m)
 		path := first(str(th.m["agent_path"]), str(spawn["agent_path"]))
 		name := strings.ReplaceAll(path[strings.LastIndex(path, "/")+1:], "_", " ")
-		name = first(name, str(th.m["agent_nickname"]), str(spawn["agent_nickname"]))
-		if name != "" {
-			c := []rune(name)
-			name = strings.ToUpper(string(c[:1])) + string(c[1:])
-		}
+		name = capital(first(name, str(th.m["agent_nickname"]), str(spawn["agent_nickname"])))
 		up := th.up
 		if up == me {
 			up = ""
@@ -1049,6 +1045,28 @@ func museEvents(p string, n int64, need ...string) []rec {
 	return out
 }
 
+// museName is the name in "main/count-files/1", unless it's only its role.
+func museName(k map[string]string) string {
+	parts := strings.Split(k["agent_path"], "/")
+	for i := len(parts) - 1; i >= 0; i-- {
+		if p := parts[i]; strings.Trim(p, "0123456789") != "" || p == "" && len(parts) == 1 {
+			if p == "main" || p == k["role"] {
+				return ""
+			}
+			return capital(strings.NewReplacer("-", " ", "_", " ").Replace(p))
+		}
+	}
+	return ""
+}
+
+func capital(s string) string {
+	c := []rune(s)
+	if len(c) == 0 {
+		return ""
+	}
+	return strings.ToUpper(string(c[:1])) + string(c[1:])
+}
+
 func (s *subReader) muse() []*subRun {
 	home, _ := os.UserHomeDir()
 	data := first(os.Getenv("XDG_DATA_HOME"), filepath.Join(home, ".local", "share"))
@@ -1092,7 +1110,7 @@ func (s *subReader) muse() []*subRun {
 				k = map[string]string{"by": parentName(log)}
 				known[id] = k
 			}
-			for _, f := range []string{"description", "objective", "role", "task_name", "definition_name", "model"} {
+			for _, f := range []string{"description", "objective", "role", "task_name", "definition_name", "agent_path", "model"} {
 				if v := get(f); v != "" {
 					k[f] = v
 				}
@@ -1124,7 +1142,7 @@ func (s *subReader) muse() []*subRun {
 		if !ids[by] {
 			by = ""
 		}
-		r := newRun(id, first(k["description"], k["task_name"], k["objective"]), first(k["definition_name"], k["role"]),
+		r := newRun(id, first(k["description"], k["task_name"], museName(k), k["objective"]), first(k["definition_name"], k["role"]),
 			k["model"], at[id][0], by)
 		if r.Start == 0 {
 			r.Start = fileMs(log)
