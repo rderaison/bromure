@@ -110,6 +110,7 @@ struct MobileSessionScreen: View {
     @State private var confirmEnd = false
     @State private var confirmDelete = false
     @State private var worktreeSheet = false
+    @State private var teleporting: AgentSession?
     /// The session's machine settings (the workspace editor).
     @State private var machineSettings = false
     /// The software keyboard is up: the navigation bar and the status strip
@@ -174,6 +175,7 @@ struct MobileSessionScreen: View {
                 .presentationDetents([.medium, .large])
             }
         }
+        .teleportSheet(controller, $teleporting, onOpen: onOpen)
         .sheet(isPresented: $machineSettings) {
             if let s = session {
                 WorkspaceEditorSheet(controller: controller, editing: s.profileID) { machineSettings = false }
@@ -277,6 +279,7 @@ struct MobileSessionScreen: View {
                         Label("New worktree…", systemImage: "arrow.triangle.branch")
                     }
                 }
+                TeleportMenuItem(controller: controller, session: s) { teleporting = s }
                 if !MobileSessions.workspaceName(model, s).isEmpty {
                     Button { machineSettings = true } label: {
                         Label(String(format: NSLocalizedString("“%@” Settings…", comment: "session menu: machine settings"),
@@ -527,6 +530,7 @@ struct MobileSessionsSection: View {
     @State private var pendingDelete: AgentSession?
     /// A long-press "New worktree…": the session to branch off.
     @State private var pendingWorktree: AgentSession?
+    @State private var pendingTeleport: AgentSession?
 
     private var model: SessionListModel { controller.listModel }
 
@@ -661,6 +665,7 @@ struct MobileSessionsSection: View {
                 }
             }
         }
+        .teleportSheet(controller, $pendingTeleport, onOpen: onSelect)
         .sheet(item: $pendingWorktree) { s in
             NewWorktreeSheet(parent: s, hostOffer: controller.hostOffer, gitState: { await controller.sessionGitState($0) }) { req in
                 Task {
@@ -696,6 +701,7 @@ struct MobileSessionsSection: View {
                     Label("New worktree…", systemImage: "arrow.triangle.branch")
                 }
             }
+            TeleportMenuItem(controller: controller, session: s) { pendingTeleport = s }
             if s.isArchived {
                 Button { controller.sessionCommand(s.id, "unarchive") } label: {
                     Label("Unarchive", systemImage: "tray.and.arrow.up")
@@ -831,6 +837,7 @@ struct PadSessionSections<Boards: View>: View {
     @State private var pendingDelete: AgentSession?
     /// A right-click / long-press "New worktree…": the session to branch off.
     @State private var pendingWorktree: AgentSession?
+    @State private var pendingTeleport: AgentSession?
 
     /// The board rows, between New session and the sessions — as on the
     /// desktop sidebar.
@@ -896,6 +903,7 @@ struct PadSessionSections<Boards: View>: View {
             .foregroundStyle(.tint)
             .tag(PadSelection.newSession)
             // The rows' "New worktree…" presents its sheet here too.
+            .teleportSheet(controller, $pendingTeleport, onOpen: onOpen)
             .sheet(item: $pendingWorktree) { s in
                 NewWorktreeSheet(parent: s, hostOffer: controller.hostOffer, gitState: { await controller.sessionGitState($0) }) { req in
                     Task {
@@ -1025,6 +1033,7 @@ struct PadSessionSections<Boards: View>: View {
                     Label("New worktree…", systemImage: "arrow.triangle.branch")
                 }
             }
+            TeleportMenuItem(controller: controller, session: s) { pendingTeleport = s }
             if s.isArchived {
                 Button { controller.sessionCommand(s.id, "unarchive") } label: {
                     Label("Unarchive", systemImage: "tray.and.arrow.up")

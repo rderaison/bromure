@@ -766,7 +766,7 @@ struct SessionSectionsView: View {
                 }
                 Button(NSLocalizedString("Nickname…", comment: "session menu")) { nicknameFor = s }
                 if !s.isArchived, !s.isSwitchboard, let teleport = actions.teleport?(s.id) {
-                    Button("Teleport…", systemImage: "arrow.right.to.line", action: teleport)
+                    Button(NSLocalizedString("Teleport…", comment: "teleport: asks first"), systemImage: "arrow.right.to.line", action: teleport)
                 }
                 if SessionHome.hasFolder(s) {
                     Button(NSLocalizedString("New Branch…", comment: "session menu")) { worktreeFor = s }

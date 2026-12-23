@@ -1276,6 +1276,8 @@ public actor Daemon {
             // Takes files attached to a task (DaemonTasks): clients offer
             // attaching only when this says so (macOS: the same key).
             "taskAttachments": true,
+            // Teleports a session for a client (Teleport.swift).
+            "teleport": true,
             // A server has no window, so no grid (macOS without a window).
             "gridLayout": ["cells": .array([])],
             // Ordering for clients: the generation grows within one daemon

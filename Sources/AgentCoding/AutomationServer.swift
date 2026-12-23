@@ -180,6 +180,8 @@ final class ACAutomationServer {
     /// POST /agent-sessions/{id}/send, answered once the message was typed,
     /// queued for a busy prompt, or refused.
     var onAgentSessionSend: ((_ sessionID: UUID, _ body: [String: Any]) async -> [String: Any])?
+    /// POST /agent-sessions/{id}/teleport (Teleport.swift).
+    var onAgentSessionTeleport: ((_ sessionID: UUID, _ body: [String: Any]) async -> [String: Any])?
     var onAgentSessionTranscript: ((_ id: UUID) async -> Data?)?
     /// GET /agent-sessions/{id}/pending → what the session waits on.
     var onAgentSessionPending: ((_ id: UUID) async -> [String: Any]?)?
@@ -1655,7 +1657,8 @@ final class ACAutomationServer {
             }
             // "send" waits for the typing (whether it went in, was refused,
             // or waits for a busy prompt): async, the reply once it's known.
-            if parts[1] == "send", let send = onAgentSessionSend {
+            // "teleport" may ask the session's guest about its repository.
+            if let send = parts[1] == "send" ? onAgentSessionSend : parts[1] == "teleport" ? onAgentSessionTeleport : nil {
                 let semaphore = DispatchSemaphore(value: 0)
                 var r: [String: Any] = ["error": "not handled"]
                 DispatchQueue.main.async {
@@ -2824,6 +2827,8 @@ final class ACAutomationServer {
                 // Takes files attached to a task (POST /tasks/{id}/attachments):
                 // a client offers attaching only when this says so.
                 "taskAttachments": true,
+                // Teleports a session for a client (Teleport.swift).
+                "teleport": true,
             ]
             // Only present while a client-initiated registration is in flight.
             if let reg = self.onPendingRegistration?() { d["pendingRegistration"] = reg }

@@ -62,6 +62,8 @@ final class RemoteHostController {
     /// `/state`). An older one answers the upload "unknown action" after
     /// the task is saved, so the editor doesn't offer it there.
     private(set) var hostTakesAttachments = false
+    /// The host teleports sessions for its clients (`teleport` in `/state`).
+    private(set) var hostTeleports = false
     /// The agents and Models providers the host knows, as its /state lists them.
     private(set) var hostOffer = HostOffer(agents: nil, providers: nil)
     /// The window asked for the host's history (kept while the host synced
@@ -1169,7 +1171,7 @@ final class RemoteHostController {
         FatClientLog.log("push: subscribing (server advertised supportsPush)")
     }
 
-    private func pollOnce(force: Bool = true) {
+    func pollOnce(force: Bool = true) {
         // Every tick re-evaluates the link, so a poll hanging on a dead link
         // still takes the mirror down once the hysteresis says so.
         if revision > 0 || health.consecutiveFailures > 0 { refreshLinkHealth() }
@@ -1382,6 +1384,8 @@ final class RemoteHostController {
         applyTasks((snapshot["tasks"] as? [String: Any]) ?? [:])
         let attachments = snapshot["taskAttachments"] as? Bool == true
         if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
+        let teleports = snapshot["teleport"] as? Bool == true
+        if teleports != hostTeleports { hostTeleports = teleports }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
         applySessions(snapshot["agentSessions"] as? [[String: Any]])
@@ -2410,6 +2414,12 @@ final class RemoteHostController {
             try RemoteTransport.client(for: host).request("POST", path, body: body ?? [:])
         }.value
         return resp.map { ($0.status, $0.json) }
+    }
+
+    /// Whether `s` can be teleported from here: a workspace's session, not a
+    /// plain machine's.
+    func teleports(_ s: AgentSession) -> Bool {
+        hostTeleports && !s.isArchived && !s.isSwitchboard && !hostOffer.machines.contains(s.profileID)
     }
 
     /// POST /agent-sessions/{id}/worktree — a new session in a git worktree
@@ -7178,6 +7188,20 @@ final class RemoteHostWindow: NSWindow {
             },
             unarchive: { [weak self] id in self?.controller.sessionCommand(id, "unarchive") },
             delete: { [weak self] id in self?.confirmDeleteSession(id) },
+            teleport: { [weak self] id in
+                guard let c = self?.controller, let s = c.sessionStore.session(id), c.teleports(s) else { return nil }
+                return { [weak self] in
+                    TeleportWindow.show(s, request: { await c.sessionRequest(id, "teleport", body: $0)?.json },
+                                        open: { [weak self] new in
+                        guard let self else { return }
+                        self.makeKeyAndOrderFront(nil)
+                        if c.sessionStore.session(new) != nil { self.selectSession(new) }
+                        else { self.pendingSelectSessionID = new; c.pollOnce() }
+                    }, settings: { [weak self] pid, fix in
+                        self?.openWorkspaceSettings(pid, category: fix == .models ? .localModels : .credentials)
+                    })
+                }
+            },
             newWorktree: { [weak self] id, req in
                 guard let self else { return }
                 let c = self.controller

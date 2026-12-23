@@ -240,6 +240,8 @@ struct BromureAC: ParsableCommand {
                 (view, size) = AutomationHubPreview.view(w)
             case let w where w.hasPrefix("subagents"):
                 (view, size) = SubagentsPreview.view(w)
+            case let w where w.hasPrefix("teleport"):
+                (view, size) = TeleportPreview.view(w)
             case let w where w.hasPrefix("inbox"):
                 (view, size) = DecisionInboxPreview.view(w)
             case "slash":
@@ -801,6 +803,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     let agentSessionStore = AgentSessionStore()
     private(set) lazy var agentSessionEngine =
         AgentSessionEngine(store: agentSessionStore, delegate: self)
+    /// A session's branch to another workspace, for this window and clients.
+    private(set) lazy var teleportEngine = TeleportEngine(host: self)
     /// Rooms: named sets of sessions, each with a Switchboard of its own.
     let agentRoomStore = AgentRoomStore()
     /// Instructions a new session can add to its agent's system prompt.

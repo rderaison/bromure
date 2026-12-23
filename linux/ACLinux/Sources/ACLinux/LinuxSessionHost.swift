@@ -41,6 +41,9 @@ final class LinuxSessionHost: AgentSessionHost {
     /// (POST /agent-update): one for the daemon's life, made once the
     /// session engine is up.
     var agentUpdater: AgentUpdater?
+    /// A session's branch to another workspace, for the clients (macOS:
+    /// ACAppDelegate.teleportEngine).
+    private(set) lazy var teleportEngine = TeleportEngine(host: self)
 
     // @port-skip linux-only: daemon wiring
     init(daemon: Daemon, stateDir: String) {

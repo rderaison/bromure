@@ -1433,6 +1433,9 @@ extension ACAppDelegate {
             let (op, status) = await self.switchboardEngine.send(s, text, within: SwitchboardEngine.endpointSendBudget)
             return SwitchboardEngine.endpointReply(status, op: op)
         }
+        server.onAgentSessionTeleport = { [weak self] sid, body in
+            await self?.teleportEngine.command(sid, body, remotely: true) ?? ["error": "no app"]
+        }
         server.onAgentSessionCommand = { [weak self] id, action, body in
             MainActor.assumeIsolated {
                 guard let self else { return ["error": "no app"] }

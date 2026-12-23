@@ -127,29 +127,15 @@ See [Troubleshooting](17-troubleshooting.mdx) if a machine fails to start repeat
 
 ## Teleport
 
-On the Mac host, right-click an idle local VM session at a Git project
-root or open its **…** menu, then choose **Teleport…**. The source is already selected.
-Check the destination list. Teleport uses the model settings the agent will
-launch with, including inherited models. Choose **Models…** to fix missing
-configuration. This check does not contact the model server.
+Teleport moves work to another workspace: Bromure copies the session's branch, with its edits, and starts a fresh agent there. The original session stays as it is.
 
-**Required credentials** lets you choose which services the new session needs.
-Teleport preselects saved Git credentials matching the project's HTTPS remotes.
-If the source is asleep, it starts with the recorded clone URL and checks again
-after the VM wakes. Deselect credentials you won't need, for example when using
-a public repository. Existing credentials for the same Git host count as configured.
-Teleport doesn't check repository permissions.
+Right-click an idle session whose folder is the root of a Git project, or open its **…** menu, and choose **Teleport…**. It works in the app that holds the workspaces, from another Mac, on an iPhone or iPad, and in the web client; the host needs Bromure 5.8 or later. The host makes the copy itself, so neither the repository nor any credential passes through the device you're using. Sessions on a Mac or PC with Bromure Sidecar can't be teleported.
 
-For a missing entry, choose **Copy…** beside the destination and confirm the
-source and destination. The new workspace gets an independent copy with the
-same approval settings, even if you cancel the transfer. Use **Credentials…**
-to configure access separately or resolve a conflict. Provider logins, SSH
-keys, AWS SSO sessions and kubeconfigs aren't offered for copying.
+1. **Where to**: pick a workspace. **Best fit** marks the one with the most memory and the least work under way. One that's asleep is woken. A workspace that has no model set up for the agent says so: **Models…** opens its settings.
+2. **Credentials it needs**: the saved credentials the new session should find there. Those matching the project's HTTPS remotes are already on; turn off what it won't need, for example for a public repository. When a workspace has none for a service, **Copy…** gives it its own copy, with the same approval settings, which stays there even if you don't teleport. **Settings…** opens the workspace's credentials instead. Provider logins, SSH keys, AWS SSO sessions and kubeconfigs aren't offered for copying.
+3. **First message**: what the fresh agent should do. **Add Recent Conversation** adds the last few messages, for you to edit.
 
-Allow one or more destination VMs. Use **Insert recent context**
-to review and edit the last few user and assistant messages, or write your
-own handoff. Choose **Review transfer…**, check the destination and click **Teleport**. The handoff becomes the opening prompt
-of a fresh session with the same agent there.
+Then choose **Teleport…** and confirm. You can close the window while it copies. The new session opens when it's done.
 
 AC copies the current branch and its reachable history, staged and unstaged
 changes and nonignored new files into a fresh checkout. It verifies the

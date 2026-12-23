@@ -884,7 +884,7 @@ struct SessionHeaderView: View {
                                 Button("Turn Checkpoints…", systemImage: "clock.arrow.circlepath", action: history)
                             }
                             if !s.isArchived, !s.isSwitchboard, let teleport = actions.teleport?(s.id) {
-                                Button("Teleport…", systemImage: "arrow.right.to.line", action: teleport)
+                                Button(NSLocalizedString("Teleport…", comment: "teleport: asks first"), systemImage: "arrow.right.to.line", action: teleport)
                             }
                             if ModImports.shared.open.contains(s.id.uuidString) {
                                 Button("Import Claude dashboard…", systemImage: "square.and.arrow.down") {

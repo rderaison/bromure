@@ -214,6 +214,11 @@ extension Daemon {
             let r = await agentSessionSend(sid, doc)
             return ControlResponse(SwitchboardEngine.httpStatus(r), JSONValue(foundation: r) ?? .object([:]))
         }
+        // May ask the session's guest about its repository (Teleport.swift).
+        if let sid = id, action == "teleport" {
+            let r = await agentSessionTeleport(sid, doc)
+            return ControlResponse(SwitchboardEngine.httpStatus(r), JSONValue(foundation: r) ?? .object([:]))
+        }
         // Hermes with no model set up: refused, whichever client asks (an
         // older one doesn't grey it out).
         if id == nil, action == "start", let key = doc["profile"] as? String,
@@ -415,6 +420,12 @@ extension Daemon {
         }
         // (`send-status` for a send still pending: 202, as the send was.)
         return ControlResponse(SwitchboardEngine.httpStatus(r), JSONValue(foundation: r) ?? .object([:]))
+    }
+
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onAgentSessionTeleport h=0 @0
+    @MainActor func agentSessionTeleport(_ sid: UUID, _ body: [String: Any]) async -> [String: Any] {
+        guard let host = LinuxSessionHost.shared else { return ["error": "no session host"] }
+        return await host.teleportEngine.command(sid, body, remotely: true)
     }
 
     /// `POST /agent-sessions/<id>/send {text}`: typed into the live prompt

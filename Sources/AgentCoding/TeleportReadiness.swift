@@ -3,8 +3,12 @@ import Foundation
 /// Inspect the launch profile, including inherited Models and workspace overrides.
 /// Installation and permission to use a provider are different questions.
 enum TeleportReadiness {
+    static func chooseModel(_ agent: String) -> String {
+        String(format: NSLocalizedString("Choose a model for %@", comment: "teleport: agent"), agent)
+    }
+
     static func modelIssue(_ tool: Profile.Tool, launch: Profile, subscriptions: Set<ModelProvider>) -> String? {
-        let missing = "Choose a model for " + tool.displayName
+        let missing = chooseModel(tool.displayName)
         guard let spec = launch.allToolSpecs.first(where: { $0.tool == tool }) else { return missing }
         if tool.switchesProvider && !launch.hasModel(for: spec) {
             guard tool == .omp, spec.authMode != .local,
@@ -15,20 +19,20 @@ enum TeleportReadiness {
         case .local:
             guard !(spec.localModelID ?? launch.activeModelID ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return missing }
             if launch.usesBedrockRoute && ModelSettings.isRedactedSecret(launch.localEngineAPIKey)
-                && !launch.awsCredentials.isUsable { return "Configure AWS for Bedrock" }
+                && !launch.awsCredentials.isUsable { return NSLocalizedString("Configure AWS for Bedrock", comment: "teleport") }
         case .subscription:
-            if tool == .omp { return "Configure a model provider for " + tool.displayName }
-            guard subscriptions.contains(tool == .hermes ? .nous : provider) else { return "Sign in for " + tool.displayName }
+            if tool == .omp { return String(format: NSLocalizedString("Configure a model provider for %@", comment: "teleport: agent"), tool.displayName) }
+            guard subscriptions.contains(tool == .hermes ? .nous : provider) else { return String(format: NSLocalizedString("Sign in for %@", comment: "teleport: agent"), tool.displayName) }
         case .token:
             if tool.switchesProvider && spec.effectiveOmpProvider.needsBaseURL {
                 guard let base = spec.ompBaseURL, let url = URL(string: base),
-                      ["https", "http"].contains(url.scheme), url.host != nil else { return "Set a model server for " + tool.displayName }
+                      ["https", "http"].contains(url.scheme), url.host != nil else { return String(format: NSLocalizedString("Set a model server for %@", comment: "teleport: agent"), tool.displayName) }
             } else if ModelSettings.isRedactedSecret(spec.apiKey) {
-                return "Configure a model provider for " + tool.displayName
+                return String(format: NSLocalizedString("Configure a model provider for %@", comment: "teleport: agent"), tool.displayName)
             }
         case .bedrock:
             if ModelSettings.isRedactedSecret(spec.apiKey) && !launch.awsCredentials.isUsable {
-                return "Configure AWS for Bedrock"
+                return NSLocalizedString("Configure AWS for Bedrock", comment: "teleport")
             }
         }
         return nil

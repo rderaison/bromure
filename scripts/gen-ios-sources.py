@@ -130,6 +130,8 @@ SHARED = [
     "TranscriptFeed.swift",      # the iOS readers' bounded incremental transcript feed
     "Subagents.swift",           # the agents an agent started: the reader and its model
     "SubagentsPanel.swift",      # …and the panel that shows them
+    "Teleport.swift",            # a session's branch to another workspace: what the host says of it
+    "TeleportView.swift",        # …and its window
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
     "ActivitySummary.swift",    # what a run of activity amounts to (TranscriptActivity's model)
