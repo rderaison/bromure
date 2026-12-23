@@ -1067,6 +1067,27 @@ else
 fi
 echo "SANDBOX_STEP_DONE:Downloading popular domains list"
 
+# Download the NetAPI malware and phishing domains (one per line, # comments)
+echo "SANDBOX_STEP_START:Downloading malicious domains list"
+BAD_URL="https://netapi.com/api2/netapi-compromised-domains-short.txt"
+BAD_LIST="/tmp/malicious-domains.txt"
+BAD_JSON="/mnt/opt/bromure/extensions/phishing-guard/malicious-domains.json"
+if wget -q -O "$BAD_LIST" "$BAD_URL"; then
+    # Keep bare host names only, so an error page can't end up in the array
+    {
+        echo "["
+        tr -d '\r' < "$BAD_LIST" | grep -E '^[a-z0-9_-]+(\.[a-z0-9_-]+)+$' | \
+            sed 's/.*/"&"/' | paste -sd',' -
+        echo "]"
+    } > "$BAD_JSON"
+    echo "Loaded $(grep -vc '^#' "$BAD_LIST") malicious domains from NetAPI"
+else
+    echo "Warning: Could not download the malicious domains list, using an empty one"
+    echo "[]" > "$BAD_JSON"
+fi
+rm -f "$BAD_LIST"
+echo "SANDBOX_STEP_DONE:Downloading malicious domains list"
+
 # ---------------------------------------------------------------------------
 # Pack the extensions as signed CRXs for Google Chrome. Branded Chrome
 # ignores --load-extension (Chromium honours it), so Chrome force-installs
