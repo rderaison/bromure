@@ -384,11 +384,12 @@ struct MachineAgentUpdateTests {
     @Test("Only what's installed is updated, after an install already running there")
     func installs() async {
         let s = FakeSidecar([["id": "claude", "phase": "installed", "version": "1.0"], ["id": "codex", "phase": "missing"],
-                             ["id": "somethingnew", "phase": "installed", "version": "1"]])
+                             ["id": "somethingnew", "phase": "installed", "version": "1"],
+                             ["id": "hermes", "phase": "installed", "version": "1.0"], ["id": "muse", "phase": "installed", "version": "1.0"]])
         s.busyFor = 2
         let r = await run(s)
-        #expect(r.result == .success([.claude]))
-        #expect(s.installed == ["claude"])
+        #expect(r.result == .success([.claude, .hermes, .muse]))
+        #expect(Set(s.installed) == ["claude", "hermes", "muse"])
         #expect(r.shown[.claude] == .done(before: "1.0", after: "2.0"))
     }
 

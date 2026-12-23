@@ -28,9 +28,13 @@ enum HostEnvironment {
         }
     }
 
+    /// An isolated test instance's own home and tmux server: what its agents
+    /// call back into must find that one, not the user's.
+    static let testKeys = ["CFFIXED_USER_HOME", "BROMURE_SIDECAR_TMUX_SOCKET"]
+
     static func forCommands() -> [String: String] {
         lock.lock(); let path = loginPath; lock.unlock()
-        return [
+        return ProcessInfo.processInfo.environment.filter { testKeys.contains($0.key) }.merging([
             "HOME": AgentHostPaths.userHome,
             "USER": NSUserName(),
             "LOGNAME": NSUserName(),
@@ -38,7 +42,7 @@ enum HostEnvironment {
             "LANG": "en_US.UTF-8",
             "TERM": "xterm-256color",
             "PATH": AgentHostPaths.binDir.path + ":" + path,
-        ]
+        ]) { $1 }
     }
 
     /// `bin/tmux` (our server, whatever tmux the user has) and `bin/ps`

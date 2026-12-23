@@ -516,6 +516,7 @@ private struct MachineAgentCard: View {
         switch (level, tool) {
         case ("ask", _): return NSLocalizedString("Ask before acting", comment: "agent approvals")
         case ("auto", "codex"): return NSLocalizedString("Never ask, keep Codex’s sandbox", comment: "agent approvals")
+        case ("auto", "muse"): return NSLocalizedString("Never ask, keep Muse’s sandbox", comment: "agent approvals")
         case ("auto", "kimi"): return NSLocalizedString("Ask only when needed", comment: "agent approvals")
         case ("auto", _): return NSLocalizedString("Auto mode (asks only when risky)", comment: "agent approvals")
         case ("full", _): return NSLocalizedString("Never ask, no limits", comment: "agent approvals")

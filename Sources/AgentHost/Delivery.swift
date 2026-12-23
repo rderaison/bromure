@@ -69,10 +69,12 @@ extension SessionEngine {
     /// Typed when the agent runs, else as the opening message of a resumed one.
     func deliver(_ id: UUID, _ text: String, patience: TimeInterval,
                  waiting: @escaping (String) -> Void = { _ in }) -> SendOps.Outcome {
-        switch ensureOpen(id, message: text) {
+        // Muse's `resume` takes no message: typed once it's up.
+        let inLine = session(id)?.tool != "muse"
+        switch ensureOpen(id, message: inLine ? text : nil) {
         case .failure(let e): return .failed(e)
-        case .success(true): return .resumed
-        case .success(false): break
+        case .success(true) where inLine: return .resumed
+        case .success: break
         }
         guard let s = session(id) else { return .failed(.notFound("unknown session")) }
         // Paths a client names for a Linux guest (drops, inbox) are under

@@ -6,7 +6,7 @@ order: 14.5
 
 # Bromure Sidecar for Windows
 
-**Bromure Sidecar** turns a Windows PC into a **native machine** for Bromure Agentic Coding. Your Mac's machines are Linux VMs. A Sidecar machine is a real Windows PC, running coding agents — Claude Code, Codex, Grok Build, Kimi Code, Oh My Pi — directly on Windows, in your own Windows account.
+**Bromure Sidecar** turns a Windows PC into a **native machine** for Bromure Agentic Coding. Your Mac's machines are Linux VMs. A Sidecar machine is a real Windows PC, running coding agents — Claude Code, Codex, Grok Build, Kimi Code, Oh My Pi, Hermes Agent, Muse Code — directly on Windows, in your own Windows account.
 
 Once the PC is signed in to the same bromure.io account as your Mac and **attached** to it, it shows up in Bromure Agentic Coding as one more machine. Its sessions appear on the Mac beside the ones running in VMs: you can start them from the Mac, watch them, chat with them, and delegate to them. You can also start sessions on the PC itself, from the Sidecar's tray icon.
 
@@ -116,6 +116,8 @@ The Sidecar doesn't come with any agent. Open **Coding Agents** (the button in t
 | **Grok Build** | xAI | |
 | **Kimi Code** | Moonshot AI | |
 | **Oh My Pi** | Open source | |
+| **Hermes Agent** | Nous Research | Fully integrated. Installed without its own browser, desktop control and login service. Its first start asks for a model. |
+| **Muse Code** | Meta | Fully integrated. |
 
 Each card shows the agent's status (**Installed · *version***, **Not installed**, **Installing**, **Queued**, **Failed**) and the exact command its installer runs, with a copy button.
 
@@ -130,10 +132,10 @@ Each agent card has an approval setting. It applies to new and resumed sessions:
 | Level | What the agent does |
 |---|---|
 | **Ask** | Asks before acting — the agent's own default. |
-| **Auto** | Asks only when an action is risky. For Codex: never asks, but keeps Codex's own sandbox. For Kimi Code: asks only when needed. |
+| **Auto** | Asks only when an action is risky. For Codex and Muse Code: never asks, but keeps the agent's own sandbox. For Kimi Code: asks only when needed. |
 | **Full** | Never asks, with no limits. |
 
-Oh My Pi offers only **Ask** and **Full**.
+Oh My Pi and Hermes Agent offer only **Ask** and **Full**.
 
 > **Warning:** On a Sidecar, **Full** means the agent can do anything your Windows account can, without asking. Prefer **Ask** or **Auto** unless the PC is dedicated to the agents.
 
@@ -145,11 +147,13 @@ The flyout's **Sessions** list shows every agent running on this PC — started 
 - **New** starts a session on the PC: pick an installed agent, browse to the folder it should work in, and click **Start in this folder**. A terminal opens on it, and it also appears in Bromure Agentic Coding on the Mac.
 - **End this session** (the power button that appears when you hover a row) stops it.
 
-From the Mac, a Sidecar machine works like any other: start a session on it, open its terminal, chat with a Claude Code session, or delegate to it. Paths are shown the Linux way: your Windows profile folder is `/home/ubuntu`, and `D:\src` is `/d/src`.
+From the Mac, a Sidecar machine works like any other: start a session on it, open its terminal, chat with a Claude Code, Hermes Agent or Muse Code session, or delegate to it. Paths are shown the Linux way: your Windows profile folder is `/home/ubuntu`, and `D:\src` is `/d/src`.
 
-**Pictures and files in the chat.** Claude Code and Codex can show you pictures, videos, charts and mods right in the chat, and hand you files to download, as they do in a workspace. An agent that was already running when you updated the Sidecar needs a restart first.
+**Pictures and files in the chat.** Claude Code, Codex, Hermes Agent and Muse Code can show you pictures, videos, charts and mods right in the chat, and hand you files to download, as they do in a workspace. An agent that was already running when you updated the Sidecar needs a restart first.
 
-**The browser.** Claude Code and Codex can use the [browser pane](06g-browser.mdx#on-this-mac-or-a-bromure-sidecar) in your Bromure window on a Mac: they open pages, click, and take screenshots while you watch, and `localhost` in it is this PC. Claude Code asks before it uses the browser's tools unless the session's approvals allow them. An agent that was already running when you updated gets the browser when it restarts.
+**Hermes Agent's settings.** Hermes runs all its chats in one background program that reads only its own `config.yaml`, so the first time you start it here the Sidecar adds its hook and its three tools there, next to yours. `bromure-sidecar hermes-cleanup` takes them out again; run it before you uninstall the Sidecar. No other agent's settings are changed.
+
+**The browser.** Claude Code, Codex, Hermes Agent and Muse Code can use the [browser pane](06g-browser.mdx#on-this-mac-or-a-bromure-sidecar) in your Bromure window on a Mac: they open pages, click, and take screenshots while you watch, and `localhost` in it is this PC. Claude Code asks before it uses the browser's tools unless the session's approvals allow them. An agent that was already running when you updated gets the browser when it restarts.
 
 **Agents outlive the Sidecar.** They run in a separate background process: quitting Bromure Sidecar, or installing an update, doesn't stop them. While the Sidecar is quit, though, the Mac can't reach them; it warns you when you quit with agents running. Restarting Windows, signing out of Windows, or uninstalling does stop them.
 
@@ -203,6 +207,7 @@ Uninstalling removes the program, the Start menu shortcut, the start-at-login en
 | `bromure-sidecar ctl install-state` | The agents' install status. |
 | `bromure-sidecar ctl quit` | Stop the Sidecar (agents keep running). |
 | `bromure-sidecar claude` | Start Claude Code in the current folder as a Sidecar session, and attach to it here. Press **Ctrl-B**, then **D**, to leave it running. |
+| `bromure-sidecar hermes-cleanup` | Take Bromure's hook and tools out of Hermes Agent's settings. |
 | `bromure-sidecar version` | Print the version. |
 
 In PowerShell, put JSON arguments in single quotes: `bromure-sidecar ctl attach '{"id":"<server-id>"}'`.

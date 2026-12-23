@@ -15,9 +15,10 @@ func approvalsLevel(tool string) string {
 	return "ask"
 }
 
-// ApprovalLevels are the levels a tool has (Oh My Pi has no middle mode).
+// ApprovalLevels are the levels a tool has (Oh My Pi and Hermes have no
+// middle mode).
 func ApprovalLevels(tool string) []string {
-	if tool == "omp" {
+	if tool == "omp" || tool == "hermes" {
 		return []string{"ask", "full"}
 	}
 	return []string{"ask", "auto", "full"}
@@ -30,8 +31,8 @@ func SetApprovals(tool, level string) error {
 	default:
 		return bad("level must be ask, auto or full")
 	}
-	if tool == "omp" && level == "auto" {
-		return bad("Oh My Pi has no middle mode")
+	if level == "auto" && len(ApprovalLevels(tool)) == 2 {
+		return bad("%s has no middle mode", map[string]string{"omp": "Oh My Pi", "hermes": "Hermes"}[tool])
 	}
 	return settings.Set(settings.ApprovalPrefix+tool, level)
 }
@@ -55,6 +56,10 @@ func ApprovalFlags(tool string) []string {
 		return []string{"--auto"}
 	case tool == "omp" && level == "full":
 		return []string{"--auto-approve"}
+	case tool == "muse" && level == "auto":
+		return []string{"--disable-approval"}
+	case (tool == "muse" || tool == "hermes") && level == "full":
+		return []string{"--yolo"}
 	}
 	return nil
 }

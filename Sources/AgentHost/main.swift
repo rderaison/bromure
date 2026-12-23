@@ -5,6 +5,10 @@ import AppKit
 //   __find <args>      GNU find's -printf subset, for the `find` shim (FindCommand)
 //   __mcp-delegation   the agents' delegation MCP server (see DelegationHub)
 //   __mcp-display      the agents' display MCP server (see DisplayMCP)
+//   __run <agent> …    start Muse Code or Hermes with our hooks and tools (AgentRun)
+//   __hook-muse, __hook-hermes   their hooks (AgentHooks)
+//   __mcp-hermes <name>          one of the servers below, for Hermes (HermesMCP)
+//   hermes-cleanup     take our entries out of Hermes's settings (HermesSetup)
 //   __mcp-browser      the agents' browser MCP server (see BrowserCallHub)
 //   __login <tool>     a headless sign-in's link and code, then cancel (a check)
 //   __menu-shot <png>  the menu's header row and the menu-bar mark, drawn offscreen
@@ -34,6 +38,16 @@ if args.count >= 2 {
         exit(DisplayMCP.run())
     case "__mcp-browser":
         exit(BrowserMCP.run())
+    case "__mcp-hermes" where args.count > 2:
+        exit(HermesMCP.run(args[2]))
+    case "__run":
+        exit(AgentRun.run(Array(args.dropFirst(2))))
+    case "__hook-muse":
+        exit(AgentHooks.muse(Array(args.dropFirst(2))))
+    case "__hook-hermes":
+        exit(AgentHooks.hermes())
+    case "hermes-cleanup":
+        exit(HermesSetup.cleanup())
     case "__find":
         exit(FindCommand.run(Array(args.dropFirst(2))))
     case "__hook":

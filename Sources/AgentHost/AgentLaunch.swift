@@ -20,12 +20,21 @@ extension SessionEngine {
         case "codex":
             cmd = "codex " + codexMCPFlags
             if let resume { cmd += resume.isEmpty ? " resume --last" : " resume \(shellQuote(resume))" }
+        case "muse":
+            // Both through `__run`, which adds our hooks and MCP servers.
+            cmd = "\(shellQuote(AgentHostPaths.stableExecutable)) __run muse"
+            if let resume { cmd += resume.isEmpty ? " resume --last" : " resume \(shellQuote(resume))" }
+        case "hermes":
+            cmd = "\(shellQuote(AgentHostPaths.stableExecutable)) __run hermes chat"
+            // Not `--continue`: that reopens the chat this terminal had last,
+            // and terminals' names are used again.
+            if let resume { cmd += resume.isEmpty ? " --in . --resume latest" : " --resume \(shellQuote(resume))" }
         default:
             cmd = tool
         }
         for f in AgentApprovals.flags(tool) { cmd += " \(shellQuote(f))" }
         for a in extraArgs { cmd += " \(shellQuote(a))" }
-        if let messageWord { cmd += " \(messageWord)" }
+        if let messageWord { cmd += tool == "hermes" ? " --query=\(messageWord)" : " \(messageWord)" }
         if let cloneURL {
             let folder = ((cloneURL as NSString).lastPathComponent as NSString).deletingPathExtension
             // `--`: a URL that starts with "-" is never read as an option.
@@ -113,9 +122,9 @@ enum AgentApprovals: String, CaseIterable {
         if tool == "codex" { UserDefaults.standard.removeObject(forKey: "codex.approvals") }
     }
 
-    /// The levels `tool` has (Oh My Pi has no middle mode).
+    /// The levels `tool` has (Oh My Pi and Hermes have no middle mode).
     static func levels(_ tool: String) -> [AgentApprovals] {
-        tool == "omp" ? [.ask, .full] : allCases
+        ["omp", "hermes"].contains(tool) ? [.ask, .full] : allCases
     }
 
     /// Flags after the agent's command. Codex's go in as `-c` overrides
@@ -130,6 +139,8 @@ enum AgentApprovals: String, CaseIterable {
         case ("kimi", .auto): return ["--yolo"]
         case ("kimi", .full): return ["--auto"]
         case ("omp", .full): return ["--auto-approve"]
+        case ("muse", .auto): return ["--disable-approval"]
+        case ("muse", .full), ("hermes", .full): return ["--yolo"]
         default: return []
         }
     }
@@ -146,6 +157,7 @@ enum AgentApprovals: String, CaseIterable {
         switch (self, tool) {
         case (.ask, _): return "Ask Before Acting (Default)"
         case (.auto, "codex"): return "Never Ask, Keep Codex’s Sandbox"
+        case (.auto, "muse"): return "Never Ask, Keep Muse’s Sandbox"
         case (.auto, "kimi"): return "Ask Only When Needed"
         case (.auto, _): return "Auto Mode (Asks Only When Risky)"
         case (.full, _): return "Never Ask, No Limits"

@@ -105,3 +105,9 @@ func RunProc(s ProcSpec) Result {
 	}
 	return Result{Status: status, Stdout: out.String(), Stderr: errb.String(), TimedOut: timedOut}
 }
+
+// Hidden is cmd with no console window of its own.
+func Hidden(cmd *exec.Cmd) *exec.Cmd {
+	prepare(cmd)
+	return cmd
+}

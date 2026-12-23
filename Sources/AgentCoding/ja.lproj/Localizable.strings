@@ -4215,6 +4215,7 @@
 "Run the maker’s installer again for the latest version" = "開発元のインストーラを再実行して最新バージョンにします";
 "Ask before acting" = "実行前に確認";
 "Never ask, keep Codex’s sandbox" = "確認しない(Codex のサンドボックスは維持)";
+"Never ask, keep Muse’s sandbox" = "確認しない(Muse のサンドボックスは維持)";
 "Ask only when needed" = "必要なときだけ確認";
 "Auto mode (asks only when risky)" = "自動モード(リスクがあるときだけ確認)";
 "Never ask, no limits" = "確認しない(制限なし)";

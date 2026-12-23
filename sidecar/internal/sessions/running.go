@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -70,7 +71,18 @@ func AgentTool(args string) string {
 		return "claude"
 	}
 	cands := []string{words[0]}
-	if b := strings.ToLower(baseName(words[0])); b == "node" || b == "bun" {
+	b := strings.ToLower(baseName(words[0]))
+	// Muse's versioned binary, which its launcher runs.
+	if strings.HasPrefix(b, "muse-bin-") {
+		return "muse"
+	}
+	if strings.HasPrefix(b, "python") || b == "hermes" {
+		if runsHermes(b, args, words) {
+			return "hermes"
+		}
+		return ""
+	}
+	if b == "node" || b == "bun" {
 		for _, w := range words[1:] {
 			if strings.HasPrefix(w, "-") {
 				continue
@@ -95,6 +107,31 @@ func AgentTool(args string) string {
 		}
 	}
 	return ""
+}
+
+// runsHermes: Hermes is Python. Its launcher runs inline code (`python -I -c
+// "…hermes_cli.main…" chat`) or a script named hermes (on Windows, its
+// hermes.exe). Its background gateway (`-m hermes_cli.main … gateway run`),
+// which every chat shares, is not an agent in a window.
+func runsHermes(program, args string, words []string) bool {
+	rest := words[1:]
+	if program != "hermes" {
+		script := ""
+		for _, w := range rest {
+			if !strings.HasPrefix(w, "-") {
+				script = strings.ToLower(baseName(w))
+				break
+			}
+		}
+		if script != "hermes" {
+			i := strings.LastIndex(args, "hermes_cli.main")
+			if i < 0 || !slices.Contains(words[:min(4, len(words))], "-c") {
+				return false
+			}
+			rest = strings.Fields(args[i:])
+		}
+	}
+	return !slices.Contains(rest, "gateway")
 }
 
 // splitArgs splits a command line on spaces, honouring double quotes
@@ -130,5 +167,6 @@ func (e *Engine) waitsOnUser(idx int) bool {
 		screen, err = c.Capture(idx, panes.CaptureOptions{Join: true})
 		return err
 	})
-	return strings.Contains(screen, "Enter to confirm") || strings.Contains(screen, "trust this folder")
+	return strings.Contains(screen, "Enter to confirm") || strings.Contains(screen, "trust this folder") ||
+		strings.Contains(screen, "trust this workspace")
 }

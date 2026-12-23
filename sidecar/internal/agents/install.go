@@ -111,6 +111,8 @@ func runInstaller(s Spec, onLine func(string)) bool {
 	env = hostexec.EnvSet(env, "NO_COLOR", "1")
 	env = hostexec.EnvSet(env, "CI", "1")
 	env = hostexec.EnvSet(env, "TERM", "dumb")
+	// Muse's opens a sign-in at the end unless told not to.
+	env = hostexec.EnvSet(env, "MUSE_LOGIN", "0")
 	if runtime.GOOS == "windows" {
 		// The maker's PowerShell installer, as its docs say (`irm … | iex`),
 		// with nothing to answer: Codex asks before replacing an older

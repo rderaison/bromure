@@ -356,6 +356,7 @@ final class ControlServer: @unchecked Sendable {
             "version": 1,
             "supportsPush": true,
             "hostKind": "agent-host",
+            "agents": AgentSpec.all.map(\.id),
             "workspaces": [workspaceEntry(snap)],
             "vms": [vmEntry(snap)],
             "agentSessions": sessions,
@@ -422,6 +423,9 @@ final class ControlServer: @unchecked Sendable {
             "hostKind": "agent-host",
             // Its agents' browser calls can be taken (/vms/<id>/browser-calls).
             "browserTools": true,
+            // What can be installed and run here (HostOffer); a Sidecar from
+            // before the list has neither Hermes nor Muse Code.
+            "agents": AgentSpec.all.map(\.id),
         ]
     }
 

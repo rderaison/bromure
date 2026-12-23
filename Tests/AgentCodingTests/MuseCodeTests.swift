@@ -97,6 +97,46 @@ struct MuseCodeTests {
         #expect(dump.contains("Two files."))
     }
 
+    /// The same cases as Bromure Sidecar's (Swift and Go): a subagent's
+    /// events come with its parent's session id.
+    @Test("The chat and the status leave a subagent's events out, unless it waits on the user")
+    func hookFixture() throws {
+        let f = try MuseHookFixture.load()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("muse-hook-\(UUID().uuidString)")
+        let dir = home.appendingPathComponent(".bromure")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let script = Profile.museHookScript.replacingOccurrences(
+            of: "HOME = pwd.getpwuid(os.getuid()).pw_dir", with: "HOME = \(String(reflecting: home.path))")
+        let path = home.appendingPathComponent("muse-hook.py")
+        try script.write(to: path, atomically: true, encoding: .utf8)
+        try "echo \"$1 $2\" >> '\(home.path)/signals'\n".write(to: dir.appendingPathComponent("agent-status.sh"), atomically: true, encoding: .utf8)
+        func lines(_ file: String) -> [String] {
+            ((try? String(contentsOf: home.appendingPathComponent(file), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+        }
+        for c in f.cases {
+            let sid = try #require(c.event["session_id"] as? String)
+            let mirror = ".bromure/muse-transcripts/\(f.folder)/\(sid).jsonl"
+            let before = (lines(mirror).count, lines("signals").count)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            p.arguments = ["-I", path.path, c.event["hook_event_name"] as? String ?? ""]
+            p.environment = ["PATH": "/usr/bin:/bin", "TMUX_PANE": "%7"].merging(c.env) { $1 }
+            let input = Pipe()
+            p.standardInput = input
+            p.standardOutput = FileHandle.nullDevice
+            try p.run()
+            try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: c.event))
+            try input.fileHandleForWriting.close()
+            p.waitUntilExit()
+            let new = try lines(mirror).dropFirst(before.0).map {
+                (try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])?["message"] as? NSDictionary
+            }
+            #expect(new as NSArray == c.messages, "\(c.name)")
+            #expect(Array(lines("signals").dropFirst(before.1)) == (c.signal.map { ["\($0) %7"] } ?? []), "\(c.name)")
+        }
+    }
+
     @Test("A session id that isn't a plain name writes nothing")
     func rejectsOddSessionID() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("muse-hook-\(UUID().uuidString)")
@@ -185,17 +225,29 @@ struct MuseCodeTests {
         #expect(AgentLabel.agentKind(forLabel: "Fix the build (muse)") == "muse")
     }
 
-    @Test("Muse and Meta are offered only by a host that lists them, and never on a Sidecar machine")
+    @Test("Muse and Meta are offered only by a host that lists them, and on a Sidecar machine by its own list")
     func hostOffer() {
         let old = HostOffer(state: [:])
         #expect(!old.has(.muse) && !old.has(.meta))
         #expect(old.has(.hermes) && old.has(.claude) && old.has(.nous))
         #expect(old.tools() == Profile.Tool.allCases.filter { $0 != .muse })
-        let mac = UUID(), vm = UUID()
+        let mac = UUID(), pc = UUID(), vm = UUID()
+        func machine(_ id: UUID, _ agents: [String]?) -> [String: Any] {
+            var w: [String: Any] = ["id": id.uuidString, "hostKind": "agent-host"]
+            w["agents"] = agents
+            return w
+        }
         let new = HostOffer(state: ["agents": Profile.Tool.allCases.map(\.rawValue),
-                                    "modelProviders": ModelProvider.allCases.map(\.rawValue)], machines: [mac])
+                                    "modelProviders": ModelProvider.allCases.map(\.rawValue)],
+                            machines: HostOffer.machines([machine(mac, nil), machine(pc, ["claude", "hermes", "muse"]),
+                                                          ["id": vm.uuidString, "agents": ["claude"]]]))
         #expect(new.has(.muse, on: vm) && new.has(.meta))
-        #expect(!new.has(.muse, on: mac) && !new.has(.hermes, on: mac) && new.has(.codex, on: mac))
+        #expect(!new.has(.muse, on: mac) && !new.has(.hermes, on: mac) && new.has(.codex, on: mac), "an older Sidecar")
+        #expect(new.tools(on: pc) == [.claude, .hermes, .muse])
+        // Its settings offer what it runs, not all the host knows.
+        #expect(new.at(pc).tools() == [.claude, .hermes, .muse] && new.at(vm).tools() == Profile.Tool.allCases)
+        let oldHost = HostOffer(state: [:], machines: [pc: ["claude", "muse"]])
+        #expect(!oldHost.has(.muse, on: pc), "this host would refuse it")
         #expect(HostOffer.everything.tools() == Profile.Tool.allCases)
     }
 }

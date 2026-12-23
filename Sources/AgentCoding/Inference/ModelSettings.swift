@@ -23,25 +23,48 @@ struct HostOffer: Equatable, Sendable {
     /// nil: the host sends no lists.
     var agents: Set<String>?
     var providers: Set<String>?
-    /// Plain Macs and PCs (Bromure Sidecar): they install a few agents only.
-    var machines: Set<UUID> = []
+    /// Plain Macs and PCs (Bromure Sidecar), with the agents each says it can
+    /// install and run; none listed: an older Sidecar.
+    var machines: [UUID: Set<String>] = [:]
+    /// The workspace or machine whose settings these are (`at`).
+    var place: UUID?
 
     /// This app's own workspaces.
     static let everything = HostOffer(agents: Set(Profile.Tool.allCases.map(\.rawValue)),
                                       providers: Set(ModelProvider.allCases.map(\.rawValue)))
 
-    init(agents: Set<String>?, providers: Set<String>?, machines: Set<UUID> = []) {
+    init(agents: Set<String>?, providers: Set<String>?, machines: [UUID: Set<String>] = [:]) {
         self.agents = agents; self.providers = providers; self.machines = machines
     }
 
-    init(state: [String: Any], machines: Set<UUID> = []) {
+    init(state: [String: Any], machines: [UUID: Set<String>] = [:]) {
         self.init(agents: (state["agents"] as? [String]).map(Set.init),
                   providers: (state["modelProviders"] as? [String]).map(Set.init), machines: machines)
     }
 
+    /// The machines of a host's /state `workspaces`.
+    static func machines(_ workspaces: [[String: Any]]) -> [UUID: Set<String>] {
+        Dictionary(workspaces.compactMap { w -> (UUID, Set<String>)? in
+            guard w["hostKind"] as? String == "agent-host",
+                  let id = (w["id"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
+            return (id, Set(w["agents"] as? [String] ?? []))
+        }, uniquingKeysWith: { a, _ in a })
+    }
+
+    /// What one workspace's own settings offer.
+    func at(_ workspace: UUID) -> HostOffer {
+        var copy = self
+        copy.place = workspace
+        return copy
+    }
+
     /// On `machine`, or on any workspace when nil.
     func has(_ tool: Profile.Tool, on machine: UUID? = nil) -> Bool {
-        if let machine, machines.contains(machine), [.hermes, .muse].contains(tool) { return false }
+        if let machine = machine ?? place, let its = machines[machine] {
+            // The machine's own list decides, but for an agent this host has
+            // yet to hear of. Sidecars from before it had neither of these.
+            if its.isEmpty ? [.hermes, .muse].contains(tool) : !its.contains(tool.rawValue) { return false }
+        }
         return tool != .muse || agents?.contains(tool.rawValue) == true
     }
 

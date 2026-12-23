@@ -120,9 +120,14 @@ func (e *Engine) sendStatus(session, op string) (map[string]any, error) {
 // deliver gets text to session id's agent: typed when it runs, else as
 // the opening message of a resumed one.
 func (e *Engine) deliver(id, text string, patience time.Duration, waiting func(string)) outcome {
-	if opened, err := e.ensureOpen(id, &text); err != nil {
+	// Muse's `resume` takes no message: typed once it's up.
+	first := &text
+	if s, ok := e.Session(id); ok && s.Tool == "muse" {
+		first = nil
+	}
+	if opened, err := e.ensureOpen(id, first); err != nil {
 		return outcome{err: err}
-	} else if opened {
+	} else if opened && first != nil {
 		return outcome{delivery: "resumed"}
 	}
 	if t := e.typeMessage(id, text, patience, waiting); !t.typed {

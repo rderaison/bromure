@@ -66,6 +66,10 @@ func Locate(w Where) (path string, pending bool) {
 		return kimi(w), false
 	case "omp":
 		return omp(w), false
+	case "muse":
+		return mirrored(MuseRoot(paths.Home()), w), false
+	case "hermes":
+		return mirrored(HermesRoot(paths.Home()), w), false
 	}
 	// Unknown: every store, the newest wins.
 	var best string
@@ -137,8 +141,17 @@ func ClaudeDir(p string) string {
 	return b.String()
 }
 
-func claude(w Where) string {
-	base := filepath.Join(paths.Home(), ".claude", "projects")
+// MuseRoot and HermesRoot are where our hooks keep those agents'
+// conversations, in folders named as Claude's.
+func MuseRoot(home string) string { return filepath.Join(home, ".bromure", "muse-transcripts") }
+func HermesRoot(home string) string {
+	return filepath.Join(home, ".hermes", "bromure-transcripts")
+}
+
+func claude(w Where) string { return mirrored(filepath.Join(paths.Home(), ".claude", "projects"), w) }
+
+// mirrored: a conversation in Claude's layout under base.
+func mirrored(base string, w Where) string {
 	dirs := []string{filepath.Join(base, ClaudeDir(w.Cwd)), filepath.Join(base, ClaudeDir(resolved(w.Cwd)))}
 	if w.SessionID != "" {
 		for _, d := range dirs {

@@ -48,6 +48,14 @@ func DataDir() string {
 	return dataDir
 }
 
+// UseDataDir points every path below at dir, for this process and what it
+// starts.
+func UseDataDir(dir string) {
+	once.Do(func() {})
+	dataDir = dir
+	_ = os.Setenv("BROMURE_SIDECAR_DATA", dir)
+}
+
 // SetDataDirForTest points every path below at dir.
 func SetDataDirForTest(dir string) {
 	once.Do(func() {})
@@ -88,6 +96,10 @@ func BinDir() string { return in("bin") }
 func Home() string {
 	if runtime.GOOS == "windows" {
 		if p := os.Getenv("USERPROFILE"); p != "" {
+			return p
+		}
+		// An agent's hook may get an environment without it.
+		if p := profileFolder(); p != "" {
 			return p
 		}
 	}

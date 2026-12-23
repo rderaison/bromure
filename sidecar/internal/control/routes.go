@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rderaison/bromure/sidecar/internal/agents"
 	"github.com/rderaison/bromure/sidecar/internal/browser"
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
 	"github.com/rderaison/bromure/sidecar/internal/hostexec"
@@ -479,6 +480,7 @@ func (a *API) State() map[string]any {
 		"hostKind":       "agent-host",
 		"hostOS":         sysinfo.HostOS(),
 		"hostAPI":        HostAPI,
+		"agents":         agents.Tools,
 		"workspaces":     []any{a.workspaceEntry(snap)},
 		"vms":            []any{a.vmEntry(snap)},
 		"agentSessions":  nonNilSessions(snap.Sessions),
@@ -518,6 +520,9 @@ func (a *API) workspaceEntry(snap sessions.Snapshot) map[string]any {
 		"diskAllocatedBytes": 0, "diskCapacityBytes": 0, "hostKind": "agent-host",
 		// Its agents' browser calls can be taken (/vms/<id>/browser-calls).
 		"browserTools": true,
+		// What can be installed and run here; a Sidecar from before the list
+		// has neither Hermes nor Muse Code.
+		"agents": agents.Tools,
 	}
 }
 

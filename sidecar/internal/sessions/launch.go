@@ -40,6 +40,10 @@ func Launch(tool string, message *string, resume *string, cloneURL string, extra
 		return LaunchSpec{}, bad("%s isn't installed on this machine. Install it from Agents in the Bromure Sidecar menu.", name)
 	}
 	argv := append([]string{}, prog...)
+	if tool == "muse" || tool == "hermes" {
+		// Through `__run`, which adds our hooks and MCP servers.
+		argv = []string{hostexec.StableExecutable(), "__run", tool}
+	}
 	switch tool {
 	case "claude":
 		argv = append(argv, "--settings", paths.ClaudeSettings(),
@@ -62,14 +66,36 @@ func Launch(tool string, message *string, resume *string, cloneURL string, extra
 				argv = append(argv, "resume", *resume)
 			}
 		}
+	case "muse":
+		if resume != nil {
+			if *resume == "" {
+				argv = append(argv, "resume", "--last")
+			} else {
+				argv = append(argv, "resume", *resume)
+			}
+		}
+	case "hermes":
+		argv = append(argv, "chat")
+		if resume != nil {
+			// Not `--continue`: that reopens the chat this terminal had last,
+			// and terminals' names are used again.
+			if *resume == "" {
+				argv = append(argv, "--in", ".", "--resume", "latest")
+			} else {
+				argv = append(argv, "--resume", *resume)
+			}
+		}
 	}
 	argv = append(argv, ApprovalFlags(tool)...)
 	argv = append(argv, extraArgs...)
 	if message != nil {
 		msg, err := launchMessage(vpath.Default().MapTextToReal(*message), runtime.GOOS == "windows",
-			strings.EqualFold(baseName(argv[0]), "cmd"), saveMessage)
+			strings.EqualFold(baseName(prog[0]), "cmd"), saveMessage)
 		if err != nil {
 			return LaunchSpec{}, err
+		}
+		if tool == "hermes" {
+			msg = "--query=" + msg
 		}
 		argv = append(argv, msg)
 	}

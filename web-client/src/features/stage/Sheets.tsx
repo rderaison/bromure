@@ -50,7 +50,7 @@ export function NewBranchSheet({ s, close }: { s: AgentSession; close: () => voi
         </div>
         <div className="chat-vstack" style={{ gap: 6 }}>
           <span className="stage-sheet-label">Agent</span>
-          <PopUp bordered value={tool} options={agentsFor(host.state).map(a => ({ value: a.id as string, label: a.displayName }))} onChange={setTool} />
+          <PopUp bordered value={tool} options={agentsFor(host.state, s.profileID).map(a => ({ value: a.id as string, label: a.displayName }))} onChange={setTool} />
         </div>
       </div>
       <Checkbox checked={initGit} onChange={setInitGit}>If it isn't a git repository, make it one</Checkbox>

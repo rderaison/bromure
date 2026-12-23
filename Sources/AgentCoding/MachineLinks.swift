@@ -771,6 +771,8 @@ final class AttachedMachine {
     private(set) var workspace: [String: Any] = [:]
     /// Its Sidecar lets a Bromure window take its agents' browser calls.
     var browserTools: Bool { connected && workspace["browserTools"] as? Bool == true }
+    /// The agents it can install and run; none: a Sidecar from before it said.
+    var agents: Set<String> { Set(workspace["agents"] as? [String] ?? []) }
     /// Something shown changed (connection, roster, sessions): the app
     /// refreshes its sidebar.
     var onChange: (() -> Void)?

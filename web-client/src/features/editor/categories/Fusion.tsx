@@ -69,7 +69,7 @@ export function FusionPane() {
   const local = useLocalModels(host);
   const settings = effectiveSettings(ctx);
   const subscribed = subscribedProviders(subs);
-  const offered = LEGS.filter(t => hostHasAgent(host.state, t));
+  const offered = LEGS.filter(t => hostHasAgent(host.state, t, ctx.workspaceID));
   const usable = offered.filter(t => legUsable(doc, t, settings, subscribed));
   const legs: Tool[] = val(doc, 'fusionLegs');
   const localLeg: string | undefined = doc.fusionLocalLeg ?? undefined;

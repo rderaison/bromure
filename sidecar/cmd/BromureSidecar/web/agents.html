@@ -38,7 +38,7 @@ $("mark").outerHTML = markTile("lg");
 
 const APPROVAL_HELP = {
   ask: "Asks before acting (the agent's default).",
-  auto: { codex: "Never asks, keeps Codex's sandbox.", kimi: "Asks only when needed.", _: "Auto mode: asks only when risky." },
+  auto: { codex: "Never asks, keeps Codex's sandbox.", kimi: "Asks only when needed.", muse: "Never asks, keeps Muse's sandbox.", _: "Auto mode: asks only when risky." },
   full: "Never asks, no limits.",
 };
 let model = { agents: [], busy: false }, approvals = {}, signins = {};
@@ -71,7 +71,7 @@ function render() {
     const meta = agentById[spec.id] || {};
     const installed = ph.state === "installed";
     const busy = ph.state === "installing" || ph.state === "queued";
-    const levels = spec.id === "omp" ? ["ask", "full"] : ["ask", "auto", "full"];
+    const levels = ["omp", "hermes"].includes(spec.id) ? ["ask", "full"] : ["ask", "auto", "full"];
     const level = approvals[spec.id] || "ask";
     const help = level === "auto" ? (APPROVAL_HELP.auto[spec.id] || APPROVAL_HELP.auto._) : APPROVAL_HELP[level];
     const card = h(`<section class="card agent appear ${ph.state === "unavailable" ? "disabled" : ""}">

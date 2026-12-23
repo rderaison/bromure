@@ -1,0 +1,348 @@
+{
+  "folder": "-work-my-app",
+  "cases": [
+    {
+      "name": "a session opens",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "SessionStart",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "source": "startup"
+      },
+      "messages": [],
+      "signal": "start"
+    },
+    {
+      "name": "the user's message",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "prompt": "  List the files\n"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": "List the files"
+        }
+      ],
+      "signal": "working"
+    },
+    {
+      "name": "an empty message",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "prompt": "  "
+      },
+      "messages": [],
+      "signal": "working"
+    },
+    {
+      "name": "a tool is about to run",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "subagent_spawn",
+        "tool_input": {
+          "command_id": "c1",
+          "task_name": "count-files",
+          "role": "explore",
+          "objective": "Count them"
+        },
+        "tool_use_id": "call_1"
+      },
+      "messages": [],
+      "signal": "working"
+    },
+    {
+      "name": "a tool ran",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "subagent_spawn",
+        "tool_input": {
+          "command_id": "c1",
+          "task_name": "count-files",
+          "role": "explore",
+          "objective": "Count them"
+        },
+        "tool_use_id": "call_1",
+        "tool_response": "{\"status\":\"accepted\"}"
+      },
+      "messages": [
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "call_1",
+              "name": "subagent_spawn",
+              "input": {
+                "command_id": "c1",
+                "task_name": "count-files",
+                "role": "explore",
+                "objective": "Count them"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "call_1",
+              "content": "{\"status\":\"accepted\"}"
+            }
+          ]
+        }
+      ],
+      "signal": null
+    },
+    {
+      "name": "a tool's answer in parts",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "read",
+        "tool_input": {
+          "path": "é.txt"
+        },
+        "tool_use_id": "call_2",
+        "tool_response": {
+          "content": [
+            {
+              "type": "text",
+              "text": "one"
+            },
+            {
+              "type": "text",
+              "text": "two"
+            }
+          ]
+        }
+      },
+      "messages": [
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "id": "call_2",
+              "name": "read",
+              "input": {
+                "path": "é.txt"
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "call_2",
+              "content": "one\ntwo"
+            }
+          ]
+        }
+      ],
+      "signal": null
+    },
+    {
+      "name": "a subagent starts a tool",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-4955-7ed2-8aa5-55346f75a705"
+      },
+      "event": {
+        "hook_event_name": "PreToolUse",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "bash",
+        "tool_input": {
+          "command": "ls"
+        },
+        "tool_use_id": "call_3",
+        "agent_id": "01a2a379-4936-7db2-a843-e585d2320f65",
+        "agent_type": "general-purpose"
+      },
+      "messages": [],
+      "signal": null
+    },
+    {
+      "name": "a subagent's tool ran",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-4955-7ed2-8aa5-55346f75a705"
+      },
+      "event": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "bash",
+        "tool_input": {
+          "command": "ls"
+        },
+        "tool_use_id": "call_3",
+        "tool_response": "x",
+        "agent_id": "01a2a379-4936-7db2-a843-e585d2320f65"
+      },
+      "messages": [],
+      "signal": null
+    },
+    {
+      "name": "a subagent known by its id alone",
+      "env": {},
+      "event": {
+        "hook_event_name": "PostToolUse",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "bash",
+        "tool_input": {
+          "command": "ls"
+        },
+        "tool_use_id": "call_3",
+        "tool_response": "x",
+        "agent_id": "01a2a379-4936-7db2-a843-e585d2320f65"
+      },
+      "messages": [],
+      "signal": null
+    },
+    {
+      "name": "a subagent known by its thread alone",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-4955-7ed2-8aa5-55346f75a705"
+      },
+      "event": {
+        "hook_event_name": "Stop",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "last_assistant_message": "The child is done."
+      },
+      "messages": [],
+      "signal": null
+    },
+    {
+      "name": "a subagent's failure",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-4955-7ed2-8aa5-55346f75a705"
+      },
+      "event": {
+        "hook_event_name": "StopFailure",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "error": "invalid_request",
+        "last_assistant_message": "API error 400",
+        "agent_id": "01a2a379-4936-7db2-a843-e585d2320f65"
+      },
+      "messages": [],
+      "signal": null
+    },
+    {
+      "name": "a subagent asks for permission",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-4955-7ed2-8aa5-55346f75a705"
+      },
+      "event": {
+        "hook_event_name": "PermissionRequest",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "tool_name": "bash",
+        "tool_input": {
+          "command": "rm -rf x"
+        },
+        "agent_id": "01a2a379-4936-7db2-a843-e585d2320f65"
+      },
+      "messages": [],
+      "signal": "needsInput"
+    },
+    {
+      "name": "a subagent's notification",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-4955-7ed2-8aa5-55346f75a705"
+      },
+      "event": {
+        "hook_event_name": "Notification",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "message": "w — waiting for approval"
+      },
+      "messages": [],
+      "signal": "needsInput"
+    },
+    {
+      "name": "the answer",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "Stop",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "last_assistant_message": "Two files."
+      },
+      "messages": [
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "Two files."
+            }
+          ]
+        }
+      ],
+      "signal": "done"
+    },
+    {
+      "name": "a refused turn",
+      "env": {
+        "MUSE_SESSION_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "MUSE_THREAD_ID": "01a2a379-44ec-7eb0-921b-ce7b5eee246a"
+      },
+      "event": {
+        "hook_event_name": "StopFailure",
+        "session_id": "01a2a379-44ec-7eb0-921b-ce7b5eee246a",
+        "cwd": "/work/my app",
+        "error": "auth"
+      },
+      "messages": [],
+      "signal": "needsInput"
+    }
+  ]
+}

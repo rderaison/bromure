@@ -39,6 +39,17 @@ describe('offering Muse Code', () => {
     expect(hostHasAgent({}, 'kimi') && hostHasProvider({}, 'moonshot')).toBe(true);
   });
 
+  it('goes by a Sidecar machine\'s own list there, and by the host\'s elsewhere', () => {
+    const host = { ...NEW, workspaces: [{ id: 'vm' }, { id: 'old', hostKind: 'agent-host' },
+      { id: 'pc', hostKind: 'agent-host', agents: ['claude', 'hermes', 'muse'] }] };
+    const ids = (s: any, w?: string) => agentsFor(s, w).map(a => a.id).sort();
+    expect(ids(host, 'pc')).toEqual(['claude', 'hermes', 'muse']);
+    expect(ids(host, 'old')).toEqual(['claude', 'codex', 'grok', 'kimi', 'omp']);
+    expect(ids(host, 'vm')).toEqual(ids(host));
+    // An older host would refuse Muse, whatever its machine runs.
+    expect(ids({ workspaces: host.workspaces }, 'pc')).toEqual(['claude', 'hermes']);
+  });
+
   const ctx = (state: any) => {
     const doc: any = { tool: 'claude' }, globalModels: any = { providers: [] };
     return { doc, globalModels, credentialRefs: [], host: { state }, update: (fn: any) => fn(doc), setGlobalModels: (fn: any) => fn(globalModels) } as any;

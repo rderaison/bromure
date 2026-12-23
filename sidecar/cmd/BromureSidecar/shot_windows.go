@@ -145,8 +145,10 @@ var R = {
    {spec:{id:"codex",name:"Codex",maker:"OpenAI",blurb:"OpenAI's coding agent for the terminal.",install:"irm https://chatgpt.com/codex/install.ps1 | iex"},phase:{state:"installing",line:"Downloading codex-x86_64-pc-windows-msvc.zip (38.2 MB)"}},
    {spec:{id:"grok",name:"Grok Build",maker:"xAI",blurb:"xAI's coding agent harness, a full-screen terminal UI.",install:"irm https://x.ai/cli/install.ps1 | iex"},phase:{state:"missing"}},
    {spec:{id:"kimi",name:"Kimi Code",maker:"Moonshot AI",blurb:"Moonshot's coding agent, a single binary (international edition).",install:"irm https://code.kimi.ai/kimi-code/install.ps1 | iex"},phase:{state:"installed",version:"2.3.1"}},
-   {spec:{id:"omp",name:"Oh My Pi",maker:"Open source",blurb:"A terminal coding agent with an IDE's tools wired in.",install:"irm https://omp.sh/install.ps1 | iex"},phase:{state:"missing"}}]},
- "POST /sidecar/approvals": {approvals:{claude:"auto",codex:"ask",grok:"ask",kimi:"full",omp:"ask"}},
+   {spec:{id:"omp",name:"Oh My Pi",maker:"Open source",blurb:"A terminal coding agent with an IDE's tools wired in.",install:"irm https://omp.sh/install.ps1 | iex"},phase:{state:"missing"}},
+   {spec:{id:"hermes",name:"Hermes Agent",maker:"Nous Research",blurb:"Nous Research's open-source agent, with memory and skills. Its first start asks for a model.",install:"& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1))) -NonInteractive -SkipBrowser -SkipComputerUse -NoGatewayService",fullyIntegrated:true},phase:{state:"missing"}},
+   {spec:{id:"muse",name:"Muse Code",maker:"Meta",blurb:"Meta's coding agent for the terminal.",install:"irm https://dev.meta.ai/install.ps1 | iex",fullyIntegrated:true},phase:{state:"installed",version:"1.5.4"}}]},
+ "POST /sidecar/approvals": {approvals:{claude:"auto",codex:"ask",grok:"ask",kimi:"full",omp:"ask",hermes:"ask",muse:"ask"}},
  "POST /agent-sessions/folders": {folders:["billing","docs","infra","web"]}
 };
 window.sidecarRequest = function(m,p,b){ var v = R[m+" "+p]; return Promise.resolve(v ? {status:200, body:JSON.parse(JSON.stringify(v))} : {status:200, body:{}}); };

@@ -24,8 +24,8 @@ export const AGENTS: AgentKind[] = [
   { id: 'muse', displayName: 'Muse Code', tint: '#0866FF', needsModelToStart: false, switchesProvider: false },
 ];
 
-/** The agents this host can run. */
-export const agentsFor = (s: Parameters<typeof hostHasAgent>[0]) => AGENTS.filter(a => hostHasAgent(s, a.id));
+/** The agents this host can run (on `workspace`, when given). */
+export const agentsFor = (s: Parameters<typeof hostHasAgent>[0], workspace?: string) => AGENTS.filter(a => hostHasAgent(s, a.id, workspace));
 
 export function agentKind(tool: string | undefined): AgentKind {
   return AGENTS.find(a => a.id === tool) ?? { ...AGENTS[0], id: (tool ?? 'claude') as ToolID, displayName: tool ?? 'Agent' };

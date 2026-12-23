@@ -7,6 +7,10 @@
 //	ctl <verb> [json]     one control request, its JSON printed
 //	claude [args…]        start Claude here as a hosted session and attach
 //	__hook <state>        Claude Code's status hook
+//	__run <muse|hermes> … start that agent here, our hooks and MCP servers added
+//	__hook-muse, __hook-hermes  their status and transcript hooks
+//	__mcp-hermes <name>   one of our MCP servers for all of Hermes's chats
+//	hermes-cleanup        take our entries out of Hermes's settings
 //	__mcp-delegation      the agents' delegation MCP server
 //	__mcp-display         the agents' display MCP server
 //	__tmux / __ps         the tmux and ps shims (also as tmux[.exe] / ps[.exe])
@@ -15,17 +19,22 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/rderaison/bromure/sidecar/internal/agents"
 	"github.com/rderaison/bromure/sidecar/internal/browser"
 	"github.com/rderaison/bromure/sidecar/internal/delegation"
 	"github.com/rderaison/bromure/sidecar/internal/display"
+	"github.com/rderaison/bromure/sidecar/internal/hermes"
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/muse"
 	"github.com/rderaison/bromure/sidecar/internal/panes"
+	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/shims"
 )
 
@@ -78,11 +87,30 @@ func run(args []string) int {
 			state = args[2]
 		}
 		return hooks.Run(state, os.Stdin)
+	case "__run":
+		return runAgent(args[2:])
+	case "__hook-muse":
+		ours(args[0])
+		return muse.RunHook(args[2:], readAll())
+	case "__hook-hermes":
+		ours(args[0])
+		return hermes.RunHook(readAll())
+	case "__mcp-hermes":
+		ours(args[0])
+		if len(args) < 3 {
+			return 2
+		}
+		return hermes.RunMCP(args[2])
+	case "hermes-cleanup":
+		return hermes.Cleanup()
 	case "__mcp-delegation":
+		ours(args[0])
 		return delegation.RunShim()
 	case "__mcp-browser":
+		ours(args[0])
 		return browser.RunShim()
 	case "__mcp-display":
+		ours(args[0])
 		return display.Run()
 	case "__tmux":
 		return runTmux(args[2:])
@@ -111,8 +139,41 @@ func usage() {
   attach <window>     a terminal on a window (C-b d detaches)
   ctl <verb> [json]   one control request (status, signin, servers, …)
   claude [args…]      start Claude here as a hosted session and attach
+  hermes-cleanup      take Bromure's hooks and tools out of Hermes's settings
   version
 `)
+}
+
+// ours: a helper that an agent starts may get a filtered environment.
+// The program is in the data folder it belongs to (hostexec.StableExecutable).
+func ours(program string) {
+	logx.Quiet()
+	if bin := filepath.Dir(program); filepath.IsAbs(program) && filepath.Base(bin) == filepath.Base(paths.BinDir()) && os.Getenv("BROMURE_SIDECAR_DATA") == "" {
+		paths.UseDataDir(filepath.Dir(bin))
+	}
+}
+
+func readAll() []byte {
+	data, _ := io.ReadAll(io.LimitReader(os.Stdin, 8<<20))
+	return data
+}
+
+func runAgent(args []string) int {
+	if len(args) == 0 {
+		return 2
+	}
+	argv := agents.Command(args[0])
+	if argv == nil {
+		fmt.Fprintln(os.Stderr, args[0]+": not installed")
+		return 127
+	}
+	switch args[0] {
+	case "muse":
+		return muse.Run(argv, args[1:])
+	case "hermes":
+		return hermes.Run(argv, args[1:])
+	}
+	return 2
 }
 
 func runTmux(args []string) int {

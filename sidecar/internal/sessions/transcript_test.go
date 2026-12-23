@@ -46,7 +46,7 @@ func TestPickTranscriptExact(t *testing.T) {
 		{"exact id with a path", "", "../other", true, ""},
 	}
 	for _, c := range cases {
-		if got := PickTranscript(c.hook, c.id, cwd, home, c.exact); got != c.want {
+		if got := PickTranscript(c.hook, c.id, cwd, home, "claude", c.exact); got != c.want {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -56,10 +56,10 @@ func TestPickTranscriptExact(t *testing.T) {
 	if err := os.Symlink(secret, link); err != nil {
 		t.Skipf("no symlinks here: %v", err)
 	}
-	if got := PickTranscript(link, "", cwd, home, true); got != "" {
+	if got := PickTranscript(link, "", cwd, home, "claude", true); got != "" {
 		t.Errorf("exact took a hook path linking outside: %q", got)
 	}
-	if got := PickTranscript("", "link", cwd, home, true); got != "" {
+	if got := PickTranscript("", "link", cwd, home, "claude", true); got != "" {
 		t.Errorf("exact took a session file linking outside: %q", got)
 	}
 }

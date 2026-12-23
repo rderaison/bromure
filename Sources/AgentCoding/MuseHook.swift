@@ -92,6 +92,8 @@ extension Profile {
     ///      parse.
     /// With `~/.bromure/muse-hook-debug` present, every raw event is also
     /// appended to `~/.bromure/muse-hook-events.jsonl` (diagnostics).
+    /// A subagent's events carry its parent's session id: they're left out
+    /// (chat and status), except the ones that wait on the user.
     /// Always prints `{}` and exits 0: a status reporter never blocks a tool
     /// call or a turn.
     static let museHookScript = #"""
@@ -151,6 +153,13 @@ extension Profile {
             if e.get(k) not in (None, ""):
                 return e[k]
         return None
+
+
+    def from_subagent(e):
+        """A subagent's hooks come with its parent's session id. Its own calls
+        name it (`agent_id`), and its thread isn't the session."""
+        thread = os.environ.get("MUSE_THREAD_ID") or ""
+        return bool(pick(e, "agent_id", "agentId")) or bool(thread) and thread != (os.environ.get("MUSE_SESSION_ID") or thread)
 
 
     def lines_for(name, e, sid, cwd, n):
@@ -241,6 +250,9 @@ extension Profile {
         name = str(e.get("hook_event_name") or name)
         sid = str(pick(e, "session_id", "sessionId") or "")
         if not SID_RE.match(sid):
+            return
+        # Not the parent's chat, and not its status, unless it waits on the user.
+        if from_subagent(e) and name not in ("PermissionRequest", "Notification"):
             return
         cwd = str(e.get("cwd") or os.getcwd())
         path = None

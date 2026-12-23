@@ -143,3 +143,8 @@ struct LineSplitter {
         return pending.isEmpty ? nil : String(decoding: pending, as: UTF8.self)
     }
 }
+
+/// POSIX single-quote a word for /bin/sh.
+func shellQuote(_ s: String) -> String {
+    "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}

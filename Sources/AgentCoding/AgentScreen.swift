@@ -702,6 +702,10 @@ enum AgentScreen {
             SignInPage(kind: .device, hosts: ["portal.nousresearch.com"], paths: ["/manage-subscription"],
                        requiredQuery: "user_code"),
         ],
+        // `muse login`: the page of the device code it carries.
+        "muse": [
+            SignInPage(kind: .device, hosts: ["auth.meta.com"], paths: ["/oauth/device", "/oauth/device/"], requiredQuery: "code"),
+        ],
         "omp": claudePages + codexPages + [
             SignInPage(kind: .authorize, hosts: ["accounts.google.com"],
                        paths: ["/o/oauth2/auth", "/o/oauth2/v2/auth"]),
@@ -939,6 +943,11 @@ enum AgentPhrases {
             .permission: ["yes, proceed", "no, reject", "don't ask again"],
             // Its trust gate's key line: a dialog is up (typing would answer it).
             .footer: ["enter or y to trust"],
+        ],
+        "muse": [
+            .login: ["log in with browser", "open this page to sign in"],
+            .trust: ["do you trust this workspace?", "trust and continue"],
+            .permission: ["would you like to run the following command", "allow this stage once"],
         ],
         "omp": [
             .login: ["set up your providers", "select provider to login", "paste the authorization code",

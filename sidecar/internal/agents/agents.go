@@ -21,7 +21,7 @@ import (
 
 // Spec is one agent.
 type Spec struct {
-	ID    string `json:"id"` // the command: claude, codex, grok, kimi, omp
+	ID    string `json:"id"` // the command: claude, codex, grok, kimi, omp, hermes, muse
 	Name  string `json:"name"`
 	Maker string `json:"maker"`
 	Blurb string `json:"blurb"`
@@ -45,12 +45,22 @@ const NotOnWindows = "Not available on Windows yet"
 //	grok    %USERPROFILE%\.grok\bin\grok.exe
 //	kimi    %USERPROFILE%\.kimi-code\bin\kimi.exe (kimi.ai: the global region)
 //	omp     %LOCALAPPDATA%\omp\omp.exe (through bun when bun is installed)
+//	hermes  %LOCALAPPDATA%\hermes\bin\hermes.exe, its Python and Node beside it (2026-12-23)
+//	muse    %LOCALAPPDATA%\Programs\muse\muse.cmd, which runs muse-bin-<version>.exe (2026-12-23)
 var windowsInstallers = map[string]string{
 	"claude": "https://claude.ai/install.ps1",
 	"codex":  "https://chatgpt.com/codex/install.ps1",
 	"grok":   "https://x.ai/cli/install.ps1",
 	"kimi":   "https://code.kimi.ai/kimi-code/install.ps1",
 	"omp":    "https://omp.sh/install.ps1",
+	"hermes": "https://hermes-agent.nousresearch.com/install.ps1",
+	"muse":   "https://dev.meta.ai/install.ps1",
+}
+
+// windowsInstallerFlags: Hermes without its browser, desktop control and
+// login-time gateway, none of which its chats need.
+var windowsInstallerFlags = map[string]string{
+	"hermes": " -NonInteractive -SkipBrowser -SkipComputerUse -NoGatewayService",
 }
 
 // InstallScript is the PowerShell an agent's Windows install runs.
@@ -58,6 +68,9 @@ func InstallScript(id string) string {
 	u, ok := windowsInstallers[id]
 	if !ok {
 		return ""
+	}
+	if flags := windowsInstallerFlags[id]; flags != "" {
+		return "& ([scriptblock]::Create((irm " + u + ")))" + flags
 	}
 	return "irm " + u + " | iex"
 }
@@ -84,6 +97,14 @@ func All() []Spec {
 		{ID: "omp", Name: "Oh My Pi", Maker: "Open source",
 			Blurb:   "A terminal coding agent with an IDE's tools wired in.",
 			Install: "curl -fsSL https://omp.sh/install | sh"},
+		{ID: "hermes", Name: "Hermes Agent", Maker: "Nous Research",
+			Blurb:           "Nous Research's open-source agent, with memory and skills. Its first start asks for a model.",
+			Install:         "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive --skip-browser --skip-computer-use --no-gateway-service",
+			FullyIntegrated: true},
+		{ID: "muse", Name: "Muse Code", Maker: "Meta",
+			Blurb:           "Meta's coding agent for the terminal.",
+			Install:         "curl -fsSL https://dev.meta.ai/install.sh | MUSE_LOGIN=0 bash",
+			FullyIntegrated: true},
 	}
 	if win {
 		for i := range specs {
@@ -107,7 +128,7 @@ func Get(id string) (Spec, bool) {
 }
 
 // Tools are the agent commands, in order.
-var Tools = []string{"claude", "codex", "grok", "kimi", "omp"}
+var Tools = []string{"claude", "codex", "grok", "kimi", "omp", "hermes", "muse"}
 
 // ExtraDirs is where installers put their binaries beyond the PATH (a
 // fresh install isn't on the daemon's PATH until the next login).
@@ -121,6 +142,8 @@ func ExtraDirs() []string {
 			filepath.Join(home, ".grok", "bin"),
 			filepath.Join(home, ".kimi-code", "bin"),
 			filepath.Join(local, "omp"),
+			filepath.Join(local, "hermes", "bin"),
+			filepath.Join(local, "Programs", "muse"),
 			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(os.Getenv("APPDATA"), "npm"),
 			filepath.Join(home, ".codex", "bin"),
@@ -150,6 +173,23 @@ func Find(tool string) string {
 
 var npmShim = regexp.MustCompile(`"%dp0%\\([^"]+)"\s+%\*`)
 
+var museVersion = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]*$`)
+
+// museBinary is the program Muse's muse.cmd runs (through PowerShell, which
+// breaks quotes in arguments): the version its folder names.
+func museBinary(dir string) string {
+	data, err := os.ReadFile(filepath.Join(dir, ".muse-version"))
+	v := strings.TrimSpace(string(data))
+	if err != nil || !museVersion.MatchString(v) {
+		return ""
+	}
+	p := filepath.Join(dir, "muse-bin-"+v+".exe")
+	if st, err := os.Stat(p); err != nil || st.IsDir() {
+		return ""
+	}
+	return p
+}
+
 // Command is how the agent starts without a shell: its own binary, or —
 // for an npm .cmd shim on Windows — node and the package's script (no
 // `cmd /c`: a batch file can't sit in a pseudoconsole cleanly, and its
@@ -158,6 +198,9 @@ func Command(tool string) []string {
 	p := Find(tool)
 	if p == "" {
 		return nil
+	}
+	if b := museBinary(filepath.Dir(p)); tool == "muse" && b != "" {
+		return []string{b}
 	}
 	ext := strings.ToLower(filepath.Ext(p))
 	if runtime.GOOS != "windows" || (ext != ".cmd" && ext != ".bat") {

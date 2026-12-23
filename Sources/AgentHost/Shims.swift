@@ -45,3 +45,7 @@ enum BACEnrollmentStore {
     static func load() -> BACInstall? { nil }
     static func loadInstallToken() -> String? { nil }
 }
+
+/// Shared/HermesHook.swift and Shared/MuseHook.swift hang their scripts on
+/// bromure-ac's Profile; there are no profiles here.
+enum Profile {}

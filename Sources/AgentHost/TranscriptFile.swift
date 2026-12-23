@@ -1,22 +1,29 @@
 import Foundation
 
-/// Which Claude conversation file is a session's transcript.
+/// Which conversation file is a session's transcript: Claude Code's own, or
+/// the one our hook keeps for Muse Code and Hermes in the same format.
 enum TranscriptFile {
+    static func museRoot(_ home: String) -> URL { URL(fileURLWithPath: home).appendingPathComponent(".bromure/muse-transcripts") }
+    static func hermesRoot(_ home: String) -> URL { URL(fileURLWithPath: home).appendingPathComponent(".hermes/bromure-transcripts") }
+
+    /// A folder's directory under those roots, named as Claude names it.
+    static func folder(_ cwd: String) -> String { String(cwd.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" }) }
+
     /// The path its hooks reported; else its Claude session id's file in
     /// `~/.claude/projects/<cwd>`; else -- not `exact` -- the newest there.
     /// `exact` (an automation run's archive) never takes the newest: in a
     /// folder shared with other conversations it may be someone else's.
-    static func pick(hookPath: String?, agentID: String?, cwd: String, home: String, exact: Bool) -> String? {
+    static func pick(hookPath: String?, agentID: String?, cwd: String, home: String, tool: String = "claude", exact: Bool) -> String? {
         let fm = FileManager.default
-        let projects = URL(fileURLWithPath: home).appendingPathComponent(".claude/projects")
-        // Exact: a Claude conversation file, not whatever path a process in
+        let projects = tool == "muse" ? museRoot(home) : tool == "hermes" ? hermesRoot(home)
+            : URL(fileURLWithPath: home).appendingPathComponent(".claude/projects")
+        // Exact: a conversation file, not whatever path a process in
         // the agent's window set (it can set the tmux option too) -- where
         // it really is, symlinks resolved.
         if let hookPath, fm.fileExists(atPath: hookPath), !exact || isConversation(hookPath, in: projects) {
             return hookPath
         }
-        let enc = String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-        let dir = projects.appendingPathComponent(enc)
+        let dir = projects.appendingPathComponent(folder(cwd))
         if let agentID, isSessionID(agentID) {
             let f = dir.appendingPathComponent("\(agentID).jsonl").path
             if fm.fileExists(atPath: f), !exact || isConversation(f, in: projects) { return f }

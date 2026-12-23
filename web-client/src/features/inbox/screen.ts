@@ -110,6 +110,11 @@ const TABLE: Record<string, Partial<Record<Topic, string[]>>> = {
     permission: ['yes, proceed', 'no, reject', "don't ask again"],
     footer: ['enter or y to trust'],
   },
+  muse: {
+    login: ['log in with browser', 'open this page to sign in'],
+    trust: ['do you trust this workspace?', 'trust and continue'],
+    permission: ['would you like to run the following command', 'allow this stage once'],
+  },
   omp: {
     login: ['set up your providers', 'select provider to login', 'paste the authorization code',
       'no models available', 'no api key', 'api key is not set', 'missing api key',
@@ -604,6 +609,7 @@ const SIGN_IN_PAGES: Record<string, SignInPage[]> = {
     paths: ['/device', '/authorize_device', '/code/authorize_device', '/api/oauth/authorize_device'],
   }],
   hermes: [{ kind: 'device', hosts: ['portal.nousresearch.com'], paths: ['/manage-subscription'], requiredQuery: 'user_code' }],
+  muse: [{ kind: 'device', hosts: ['auth.meta.com'], paths: ['/oauth/device', '/oauth/device/'], requiredQuery: 'code' }],
   omp: [...CLAUDE_PAGES, ...CODEX_PAGES, { kind: 'authorize', hosts: ['accounts.google.com'], paths: ['/o/oauth2/auth', '/o/oauth2/v2/auth'] }],
 };
 

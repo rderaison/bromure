@@ -30,6 +30,10 @@ func LoginCommand(tool string) (args []string, paste bool, ok bool) {
 		return []string{"login", "--device-auth"}, false, true
 	case "kimi":
 		return []string{"login", "--region", "global"}, false, true
+	case "muse":
+		return []string{"login"}, false, true
+	case "hermes":
+		return []string{"auth", "add", "nous", "--type", "oauth", "--no-browser"}, false, true
 	}
 	return nil, false, false
 }
@@ -181,8 +185,8 @@ func absorb(l *login, screen string) {
 	text := Plain(screen)
 	lmu.Lock()
 	defer lmu.Unlock()
-	if l.URL == "" {
-		l.URL = Link(text)
+	if u := Link(text); l.Phase == "starting" && u != "" {
+		l.URL = u
 	}
 	if l.Code == "" && !l.NeedsPaste {
 		l.Code = UserCode(text, l.URL)
@@ -280,16 +284,23 @@ func Plain(s string) string {
 	return strings.ReplaceAll(s, "\r", "")
 }
 
-// Link is the first sign-in link the CLI prints (never a localhost one).
+// Link is the sign-in link the CLI prints (never a localhost one): the one
+// with the code in it (Hermes names its portal first), else the first.
 func Link(text string) string {
+	first := ""
 	for _, u := range linkRe.FindAllString(text, -1) {
 		u = strings.TrimRight(u, ".,;:)]")
 		if strings.Contains(u, "localhost") || strings.Contains(u, "127.0.0.1") {
 			continue
 		}
-		return u
+		if strings.Contains(u, "code=") {
+			return u
+		}
+		if first == "" {
+			first = u
+		}
 	}
-	return ""
+	return first
 }
 
 // UserCode: `user_code=` in the link, else an ABCD-EFGH-shaped token.

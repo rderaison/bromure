@@ -1348,7 +1348,7 @@ final class RemoteHostController {
             return (w["id"] as? String).flatMap(UUID.init(uuidString:))
         })
         if attached != agentHostWorkspaces { agentHostWorkspaces = attached }
-        let offer = HostOffer(state: snapshot, machines: attached)
+        let offer = HostOffer(state: snapshot, machines: HostOffer.machines(workspaces))
         if offer != hostOffer { hostOffer = offer }
         browserMachines = Set(workspaces.compactMap { w -> UUID? in
             guard w["browserTools"] as? Bool == true else { return nil }
@@ -5568,7 +5568,7 @@ final class RemoteHostWindow: NSWindow {
                 modelsPane: .workspace(global: remoteGlobalModels),
                 initialCategory: pane)
                 .withHostFolders(.remote(c.host))
-                .withHostOffer(c.hostOffer)
+                .withHostOffer(c.hostOffer.at(id))
                 .withSubscriptionHealth({ [weak c] provider in provider.subscriptionKey.flatMap { c?.subscriptionStatus[$0]?.loginHealth } }))
             win.makeKeyAndOrderFront(nil)
             // Closed any way but a save: the firewall edits go back, and the

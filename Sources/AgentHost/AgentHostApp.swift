@@ -278,7 +278,7 @@ final class AgentHostApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let detail: String
             switch current {
             case .ask: detail = "Asks before acting"
-            case .auto: detail = spec.id == "codex" ? "Never asks · sandboxed" : "Asks only when risky"
+            case .auto: detail = ["codex", "muse"].contains(spec.id) ? "Never asks · sandboxed" : "Asks only when risky"
             case .full: detail = "Never asks"
             }
             let agent = labeled(spec.name, detail: detail)

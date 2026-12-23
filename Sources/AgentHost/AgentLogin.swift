@@ -44,6 +44,8 @@ final class AgentLogin: @unchecked Sendable {
         case "codex": return ("codex login --device-auth", false)
         case "grok": return ("grok login --device-auth", false)
         case "kimi": return ("kimi login --region global", false)
+        case "muse": return ("muse login", false)
+        case "hermes": return ("hermes auth add nous --type oauth --no-browser", false)
         default: return nil
         }
     }
@@ -149,7 +151,7 @@ final class AgentLogin: @unchecked Sendable {
             l.output += chunk
             if l.output.count > 64_000 { l.output = String(l.output.suffix(32_000)) }
             let text = Self.plain(l.output)
-            if l.url == nil, let u = Self.link(in: text) { l.url = u }
+            if l.phase == "starting", let u = Self.link(in: text) { l.url = u }
             if l.code == nil, !l.needsPaste, let c = Self.userCode(in: text, url: l.url) { l.code = c }
             if l.phase == "starting", l.url != nil, l.needsPaste || l.code != nil { l.phase = "waiting" }
         }
@@ -178,17 +180,20 @@ final class AgentLogin: @unchecked Sendable {
             .replacingOccurrences(of: "\r", with: "")
     }
 
-    /// The first sign-in link the CLI prints (never a localhost callback).
+    /// The sign-in link the CLI prints (never a localhost callback): the one
+    /// with the code in it (Hermes names its portal first), else the first.
     static func link(in text: String) -> String? {
         let re = try! NSRegularExpression(pattern: #"https://[^\s"'<>\x{1B}]+"#)
+        var first: String?
         for m in re.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let r = Range(m.range, in: text) else { continue }
             var u = String(text[r])
             while let last = u.last, ".,;:)]".contains(last) { u.removeLast() }
             if u.contains("localhost") || u.contains("127.0.0.1") { continue }
-            return u
+            if u.contains("code=") { return u }
+            first = first ?? u
         }
-        return nil
+        return first
     }
 
     /// The one-time code: `user_code=` in the link, else an `ABCD-EFGH`-shaped

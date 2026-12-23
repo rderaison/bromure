@@ -13,6 +13,8 @@ const AGENTS = [
   { id: "grok", name: "Grok Build", maker: "xAI", tint: "#46464D" },
   { id: "kimi", name: "Kimi Code", maker: "Moonshot AI", tint: "#1F73F2" },
   { id: "omp", name: "Oh My Pi", maker: "Open source", tint: "#179966" },
+  { id: "hermes", name: "Hermes Agent", maker: "Nous Research", tint: "#D49E1F" },
+  { id: "muse", name: "Muse Code", maker: "Meta", tint: "#0866FF" },
 ];
 const agentById = Object.fromEntries(AGENTS.map(a => [a.id, a]));
 

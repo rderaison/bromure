@@ -1061,7 +1061,7 @@ struct HermesAgentTests {
     /// `dir`, then `body` run against it (python3, stdout returned).
     private func runHook(_ body: String, dir: URL) throws -> String {
         let script = Profile.hermesHookScript
-            .replacingOccurrences(of: "try:\n    main()\nexcept Exception:\n    pass\nprint(\"{}\")", with: "")
+            .replacingOccurrences(of: "try:\n    main()\nexcept Exception:\n    pass\nif not SIDECAR:\n    print(\"{}\")", with: "")
         #expect(script != Profile.hermesHookScript, "entry point not found")
         let full = script + "\nMIRROR = \(String(reflecting: dir.appendingPathComponent("mirror").path))\n" + body
         let proc = Process()
@@ -1122,6 +1122,45 @@ struct HermesAgentTests {
         #expect(kinds.contains { $0.contains("assistantText") && $0.contains("One file.") })
         #expect(kinds.last.map { $0.contains("thanks") } == true)
         #expect(items.allSatisfy { $0.timestamp != nil })
+    }
+
+    @Test("a tool Hermes reached through tool_call is shown as the tool it is")
+    func hookDeferredTools() throws {
+        let out = try runHook(#"""
+        def call(name, args):
+            return json.dumps([{"id": "c", "function": {"name": name, "arguments": json.dumps(args)}}])
+        media = {"name": "mcp__display__show_media", "arguments": {"path": "/x.png"}}
+        for raw in (call("tool_call", {"calls": [media]}), call("tool_call", media),
+                    call("tool_call", {"calls": [media, {"name": "b"}]}), call("tool_call", {"calls": ["odd"]}), call("terminal", {"command": "ls"})):
+            print(json.dumps([[u["id"], u["name"], u["input"]] for u in tool_uses(raw)]))
+        """#, dir: try tempDir())
+        #expect(out.split(separator: "\n").map(String.init) == [
+            #"[["c", "mcp__display__show_media", {"path": "/x.png"}]]"#,
+            #"[["c", "mcp__display__show_media", {"path": "/x.png"}]]"#,
+            #"[["c", "mcp__display__show_media", {"path": "/x.png"}], ["c-2", "b", {}]]"#,
+            #"[["c", "tool_call", {"calls": ["odd"]}]]"#,
+            #"[["c", "terminal", {"command": "ls"}]]"#])
+    }
+
+    /// Bromure Sidecar finds the tab itself and takes the status from the
+    /// script's output.
+    @Test("for Bromure Sidecar the hook says the status instead of reporting it, and mirrors where it's told")
+    func hookForSidecar() throws {
+        let dir = try tempDir()
+        let out = try runHook("DIR = \(String(reflecting: dir.path))\n" + Self.fakeStateDB + "\n" + #"""
+        import io, sys
+        add(SID, "user", "hi")
+        os.environ["HERMES_HOME"] = home
+        SIDECAR = MIRROR
+        def find_tab(h, s): raise SystemExit("looked for a tab")
+        def report(*a): raise SystemExit("reported")
+        for name in ("pre_llm_call", "post_tool_call", "on_session_end"):
+            sys.stdin = io.StringIO(json.dumps({"hook_event_name": name, "session_id": SID}))
+            main()
+        """#, dir: dir)
+        let said = try out.split(separator: "\n").map { try #require(try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]) }
+        #expect(said.map { $0["signal"] as? String } == ["working", "done"])
+        #expect(((said.last?["payload"] as? [String: Any])?["transcript_path"] as? String)?.hasPrefix(dir.path + "/mirror/") == true)
     }
 
     /// A session leased to a Hermes CLI with no tab (a one-shot

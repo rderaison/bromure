@@ -216,8 +216,3 @@ enum Tmux {
         return "\(t) has-session -t \(session) 2>/dev/null || \(t) new-session -d -s \(session); " + cmd
     }
 }
-
-/// POSIX single-quote a word for /bin/sh.
-func shellQuote(_ s: String) -> String {
-    "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
-}

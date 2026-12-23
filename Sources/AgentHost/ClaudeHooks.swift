@@ -75,6 +75,13 @@ enum ClaudeHooks {
         guard let pane = env["TMUX_PANE"], !pane.isEmpty else { return 0 }
         let input = FileHandle.standardInput.readDataToEndOfFile()
         let json = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] ?? [:]
+        report(pane: pane, state: state, notification: json["notification_type"] as? String,
+               transcript: json["transcript_path"] as? String ?? "", agentSession: json["session_id"] as? String ?? "")
+        return 0
+    }
+
+    /// Put a hook's news on its tab.
+    static func report(pane: String, state: String, notification: String?, transcript: String, agentSession: String) {
         // Claude's Notification fires for more than questions: idle_prompt
         // comes after the agent merely sat at its prompt for a while — that
         // is "done", not "needs you" (which also holds delegation notices
@@ -83,15 +90,13 @@ enum ClaudeHooks {
         var state = state
         let starting = state == "start"
         if starting { state = "done" }
-        if state == "needsInput", let type = json["notification_type"] as? String, !type.isEmpty {
+        if state == "needsInput", let type = notification, !type.isEmpty {
             switch type {
             case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input": break
             case "idle_prompt": state = "done"
-            default: return 0
+            default: return
             }
         }
-        let transcript = json["transcript_path"] as? String ?? ""
-        let agentSession = json["session_id"] as? String ?? ""
 
         var args = ["set-option", "-w", "-t", pane, "@bromure_status", state]
         // The turn ended or the agent asks: when it last did something (what
@@ -123,6 +128,5 @@ enum ClaudeHooks {
                                   atomically: true, encoding: .utf8)
             }
         }
-        return 0
     }
 }

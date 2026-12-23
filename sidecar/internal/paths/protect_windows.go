@@ -56,3 +56,12 @@ func Protect(path string) error {
 // ProtectFile is Protect for one secret file (a key written before the
 // data dir's DACL existed, or outside it).
 func ProtectFile(path string) error { return Protect(path) }
+
+// profileFolder is the user's profile folder, asked of Windows itself.
+func profileFolder() string {
+	p, err := windows.KnownFolderPath(windows.FOLDERID_Profile, 0)
+	if err != nil {
+		return ""
+	}
+	return p
+}

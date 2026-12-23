@@ -147,7 +147,7 @@ struct WorkspaceEditorSheet: View {
             onCancel: onClose,
             newHomeDefaultGB: state.newHomeDefaultGB)
             .withHostFolders(.remote(controller.host))
-            .withHostOffer(controller.hostOffer)
+            .withHostOffer(controller.hostOffer.at(state.profile.id))
             .disabled(saving)
             .overlay {
                 if saving { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }

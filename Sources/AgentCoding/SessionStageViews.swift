@@ -1990,7 +1990,7 @@ struct NewSessionView: View {
         self.instructionStore = instructionStore
         self.nativeTargets = nativeTargets
         var offer = hostOffer
-        offer.machines.formUnion(nativeTargets)
+        for id in nativeTargets where offer.machines[id] == nil { offer.machines[id] = [] }
         self.hostOffer = offer
         self.profiles = profiles
         self.runningIDs = runningIDs

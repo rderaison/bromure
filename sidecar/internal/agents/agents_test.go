@@ -103,3 +103,59 @@ func TestListing(t *testing.T) {
 		t.Fatalf("%v", list[1])
 	}
 }
+
+// Muse's muse.cmd goes through PowerShell, which breaks the quotes in our
+// settings: the program it runs is started instead.
+func TestMuseBinary(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if museBinary(dir) != "" {
+		t.Error("nothing there")
+	}
+	write(".muse-version", "1.5.4-R11531.1\r\n")
+	if museBinary(dir) != "" {
+		t.Error("its program is missing")
+	}
+	exe := "muse-bin-1.5.4-R11531.1.exe"
+	write(exe, "")
+	if got := museBinary(dir); got != filepath.Join(dir, exe) {
+		t.Errorf("%q", got)
+	}
+	write(".muse-version", `..\..\x`)
+	if museBinary(dir) != "" {
+		t.Error("a version that is a path")
+	}
+}
+
+func TestWindowsInstallScripts(t *testing.T) {
+	for id, want := range map[string]string{
+		"muse":   "irm https://dev.meta.ai/install.ps1 | iex",
+		"hermes": "& ([scriptblock]::Create((irm https://hermes-agent.nousresearch.com/install.ps1))) -NonInteractive -SkipBrowser -SkipComputerUse -NoGatewayService",
+		"none":   "",
+	} {
+		if got := InstallScript(id); got != want {
+			t.Errorf("%s: %q", id, got)
+		}
+	}
+}
+
+// What the two sign-ins print. Hermes shows its portal's home page first.
+func TestSignInLinks(t *testing.T) {
+	for _, c := range []struct{ out, url, code string }{
+		{"Portal: https://portal.nousresearch.com\n\n1. Open: https://portal.nousresearch.com/manage-subscription?user_code=ABCD-EFGH\n",
+			"https://portal.nousresearch.com/manage-subscription?user_code=ABCD-EFGH", "ABCD-EFGH"},
+		{"Open https://auth.meta.com/oauth/device/?code=ABCD-EFGH\nconfirm this code in your browser:\n  ABCD-EFGH\n",
+			"https://auth.meta.com/oauth/device/?code=ABCD-EFGH", "ABCD-EFGH"},
+	} {
+		if got := Link(c.out); got != c.url {
+			t.Errorf("link %q", got)
+		}
+		if got := UserCode(c.out, c.url); got != c.code {
+			t.Errorf("code %q", got)
+		}
+	}
+}

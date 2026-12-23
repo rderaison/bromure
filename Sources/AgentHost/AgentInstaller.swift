@@ -5,7 +5,7 @@ import Combine
 /// always by its maker's own installer, into the user's account, on this
 /// Mac. Bromure never ships or hosts an agent.
 struct AgentSpec: Identifiable, Hashable {
-    let id: String          // the command: claude, codex, grok, kimi, omp
+    let id: String          // the command: claude, codex, grok, kimi, omp, hermes, muse
     let name: String
     let maker: String
     let blurb: String
@@ -15,7 +15,9 @@ struct AgentSpec: Identifiable, Hashable {
     /// Sessions get live status, chat and delegation (hooks + MCP wired).
     let fullyIntegrated: Bool
 
-    /// Checked against each maker's install docs (2026-09-30). Kimi: the
+    /// Checked against each maker's install docs (2026-09-30; Hermes and
+    /// Muse 2026-12-23). Hermes: without its browser, desktop control and
+    /// login-time gateway, none of which its chats need. Kimi: the
     /// kimi.ai mirror, whose install marks the `global` region (kimi.com's
     /// marks `mainland-cn`, where international accounts can't sign in).
     static let all: [AgentSpec] = [
@@ -39,6 +41,14 @@ struct AgentSpec: Identifiable, Hashable {
                   blurb: "A terminal coding agent with an IDE's tools wired in.",
                   installCommand: "curl -fsSL https://omp.sh/install | sh",
                   tint: NSColor(srgbRed: 0.09, green: 0.60, blue: 0.40, alpha: 1), fullyIntegrated: false),
+        AgentSpec(id: "hermes", name: "Hermes Agent", maker: "Nous Research",
+                  blurb: "Nous Research's open-source agent, with memory and skills. Its first start asks for a model.",
+                  installCommand: "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- --non-interactive --skip-browser --skip-computer-use --no-gateway-service",
+                  tint: NSColor(srgbRed: 0.83, green: 0.62, blue: 0.12, alpha: 1), fullyIntegrated: true),
+        AgentSpec(id: "muse", name: "Muse Code", maker: "Meta",
+                  blurb: "Meta's coding agent for the terminal.",
+                  installCommand: "curl -fsSL https://dev.meta.ai/install.sh | MUSE_LOGIN=0 bash",
+                  tint: NSColor(srgbRed: 0.03, green: 0.40, blue: 1.00, alpha: 1), fullyIntegrated: true),
     ]
 
     static func spec(_ id: String) -> AgentSpec? { all.first { $0.id == id } }

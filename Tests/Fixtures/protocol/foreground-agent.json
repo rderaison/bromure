@@ -83,6 +83,34 @@
       "command": "C:\\Program Files\\Git\\usr\\bin\\bash.exe --login -i",
       "agent": null,
       "windows": true
+    },
+    {
+      "command": "/Users/you/.local/bin/muse-bin-1.5.4-R11531.1 resume --last",
+      "agent": "muse"
+    },
+    {
+      "command": "muse",
+      "agent": "muse"
+    },
+    {
+      "command": "muse-notes",
+      "agent": null
+    },
+    {
+      "command": "/Users/you/.hermes/tools/python-3.14.9/bin/python3 /Users/you/.local/bin/hermes chat",
+      "agent": "hermes"
+    },
+    {
+      "command": "/Users/you/.hermes/tools/python-3.14.9/bin/python3 -m hermes_cli.main --profile default gateway run --replace",
+      "agent": null
+    },
+    {
+      "command": "python3 hermes_notes.py",
+      "agent": null
+    },
+    {
+      "command": "python3 -m http.server",
+      "agent": null
     }
   ],
   "terminals": [

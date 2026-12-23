@@ -74,7 +74,7 @@ export function IntegrationBridge() {
           const s = st?.agentSessions?.find(x => x.profileID === pid && x.windowIndex === d.index && !x.deletedAt && !x.endedAt);
           if (s) { openSurface('new-branch', { sessionID: s.id }); break; }
           if (!tab?.cwd) break;
-          showSheet(380, close => <NewWorktreeSheet close={close} tool={toolOf(pid)} tools={TOOLS.filter(t => hostHasAgent(st, t))} onCreate={(n, t, p) =>
+          showSheet(380, close => <NewWorktreeSheet close={close} tool={toolOf(pid)} tools={TOOLS.filter(t => hostHasAgent(st, t, pid))} onCreate={(n, t, p) =>
             worktree(pid, 'create', [tab.cwd, slug(n), `${n} (${t})`, t, p])} />);
           break;
         }

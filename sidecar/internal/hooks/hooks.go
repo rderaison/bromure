@@ -18,6 +18,7 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/ctlclient"
 	"github.com/rderaison/bromure/sidecar/internal/hostexec"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/panes"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/store"
 	"github.com/rderaison/bromure/sidecar/internal/vpath"
@@ -106,31 +107,58 @@ func Run(state string, stdin io.Reader) int {
 	if !ok {
 		return 0
 	}
+	kind, _ := js["notification_type"].(string)
+	transcript, _ := js["transcript_path"].(string)
+	session, _ := js["session_id"].(string)
+	Send(win, state, kind, transcript, session)
+	return 0
+}
+
+// Send tells the daemon a window's status, transcript (a real path) and
+// conversation, and pins the transcript. Any agent's hook ends here.
+func Send(win int, state, notification, transcript, session string) {
+	if state == "start" {
+		state = "done"
+	}
 	// Notification fires for more than questions: idle_prompt is "done";
 	// only a real prompt is needsInput; other notices say nothing.
-	if state == "needsInput" {
-		if t, _ := js["notification_type"].(string); t != "" {
-			switch t {
-			case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
-			case "idle_prompt":
-				state = "done"
-			default:
-				return 0
-			}
+	if state == "needsInput" && notification != "" {
+		switch notification {
+		case "permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input":
+		case "idle_prompt":
+			state = "done"
+		default:
+			return
 		}
 	}
-	r := Report{Window: win, Pane: os.Getenv("TMUX_PANE"), State: state}
-	if t, _ := js["transcript_path"].(string); t != "" {
-		r.Transcript = vpath.Default().MustVirtual(t)
+	r := Report{Window: win, Pane: paneOf(win), State: state, AgentSession: session}
+	if transcript != "" {
+		r.Transcript = vpath.Default().MustVirtual(transcript)
 	}
-	r.AgentSession, _ = js["session_id"].(string)
 	if status, _, err := ctlclient.Do("POST", "/sidecar/hook", r, 5*time.Second); err != nil || status != 200 {
 		logx.Printf("hook: couldn't report %s for window %d (status %d): %v", state, win, status, err)
 	}
 	if r.Transcript != "" {
 		PinTranscript(win, r.Pane, r.Transcript)
 	}
-	return 0
+}
+
+// paneOf is a window's pane id: this process's own, else as the pane host
+// says (Hermes's hooks run in no window, Muse's without its variables).
+func paneOf(win int) string {
+	if own, ok := windowIndex(); ok && own == win && os.Getenv("TMUX_PANE") != "" {
+		return os.Getenv("TMUX_PANE")
+	}
+	c, err := panes.Connect()
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	w, err := c.Get(win)
+	if err != nil {
+		return ""
+	}
+	return w.PaneID
 }
 
 // windowIndex is the window the hook runs in: BROMURE_WINDOW (the pane

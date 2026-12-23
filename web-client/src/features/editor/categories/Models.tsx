@@ -159,7 +159,7 @@ export function ModelsBoard({ ctx, settings, onChange, layer }: {
   };
   // Only what this host knows (supports.ts).
   const providers = CLOUD_PROVIDERS.filter(p => hostHasProvider(ctx.host.state, p));
-  const agents = AGENTS.filter(a => hostHasAgent(ctx.host.state, a));
+  const agents = AGENTS.filter(a => hostHasAgent(ctx.host.state, a, ctx.workspaceID));
   const usableProviders = providers.filter(p => isUsable(effCred(p)));
   const providerAllowed = (p: Provider, agent: Agent | null) => {
     const c = effCred(p); if (!c || !isUsable(c)) return false;

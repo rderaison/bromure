@@ -83,7 +83,7 @@ func floorPick(out string) string {
 	return found
 }
 
-const agentNames = "claude|codex|kimi|grok|omp|aider|goose|opencode|gemini"
+const agentNames = "claude|codex|kimi|grok|omp|hermes|muse|aider|goose|opencode|gemini"
 
 var shellLines = regexp.MustCompile(`^-?([^ ]*/)?(bash|sh|zsh|dash|fish|login|tmux)( |$)`)
 var agentWord = regexp.MustCompile(`(^|[^A-Za-z0-9])(` + agentNames + `)([^A-Za-z]|$)`)
@@ -173,7 +173,7 @@ func TestPsGuardForegroundGroup(t *testing.T) {
 func TestPsSessionEngineProbe(t *testing.T) {
 	out, _, _ := psRun(t, "-t", "pty/bromure-1", "-o", "pid=,args=")
 	procShell := regexp.MustCompile(`^[0-9]+ -?(bash|sh|zsh|dash|login|tmux)( |$)`)
-	names := regexp.MustCompile(`(claude|codex|kimi|grok|omp|aider|goose|amp|opencode|gemini|cursor)`)
+	names := regexp.MustCompile(`(claude|codex|kimi|grok|omp|hermes|muse|aider|goose|amp|opencode|gemini|cursor)`)
 	got := ""
 	for _, l := range strings.Split(out, "\n") {
 		l = strings.TrimLeft(l, " ")

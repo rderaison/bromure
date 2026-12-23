@@ -260,6 +260,7 @@ final class SessionEngine: @unchecked Sendable {
     static func waitsOnUser(_ idx: Int) -> Bool {
         let screen = Tmux.run(["capture-pane", "-p", "-J", "-t", "\(Tmux.session):\(idx)"], timeout: 3).out
         return screen.contains("Enter to confirm") || screen.contains("trust this folder")
+            || screen.contains("trust this workspace")
     }
 
     static func defaultTitle(tool: String, cwd: String) -> String {
@@ -497,7 +498,7 @@ final class SessionEngine: @unchecked Sendable {
     func transcript(_ id: UUID, exact: Bool = false) -> Data? {
         guard let s = session(id) else { return nil }
         let path = TranscriptFile.pick(hookPath: s.transcriptPath, agentID: s.agentTranscriptID,
-                                       cwd: s.cwd, home: NSHomeDirectory(), exact: exact)
+                                       cwd: s.cwd, home: NSHomeDirectory(), tool: s.tool, exact: exact)
         guard let path, let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         // The tail, like bromure-ac's host-held history (24 MB).

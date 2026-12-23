@@ -1910,11 +1910,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                       let s = engine.store.session(id) else { return nil }
                 return await engine.gitState(profileID: s.profileID, cwd: s.cwd)
             },
-            hostOffer: { [weak self] in
-                var o = HostOffer.everything
-                o.machines = Set(self?.acDelegate?.attachedMachines.keys.map { $0 } ?? [])
-                return o
-            },
+            hostOffer: { [weak self] in self?.hostOffer() ?? .everything },
             mergeBranch: { [weak self] id, into, squash, removeAfter in
                 var body: [String: Any] = ["squash": squash, "removeAfter": removeAfter]
                 if let into { body["into"] = into }
@@ -2275,12 +2271,20 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             recentStarts: NewSessionView.RecentStart.from(delegate.allSessionRecords,
                                                           profiles: delegate.profiles),
             instructionStore: delegate.instructionPresetStore,
-            nativeTargets: Set(machines.map(\.id)))
+            nativeTargets: Set(machines.map(\.id)),
+            hostOffer: hostOffer())
         showSessionOverlay(view)
         if let room, let name = delegate.agentRoomStore.room(room)?.name {
             showRoomBanner(name)
         }
         makeKeyAndOrderFront(nil)
+    }
+
+    /// Every agent on this app's workspaces, and each machine's own.
+    private func hostOffer() -> HostOffer {
+        var o = HostOffer.everything
+        o.machines = acDelegate?.attachedMachines.mapValues(\.agents) ?? [:]
+        return o
     }
 
     /// Select a session: its live chat (terminal under the hood) while the

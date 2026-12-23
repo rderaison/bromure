@@ -2,7 +2,7 @@ import Foundation
 
 /// Which agent a command line runs.
 enum AgentProgram {
-    static let tools = ["claude", "codex", "grok", "kimi", "omp"]
+    static let tools = ["claude", "codex", "grok", "kimi", "omp", "hermes", "muse"]
 
     /// Its program (first word, or the script an interpreter runs) named
     /// after a known agent, a packaged binary named for one
@@ -13,6 +13,11 @@ enum AgentProgram {
         let words = args.split(separator: " ").map(String.init)
         guard let first = words.first else { return nil }
         if first.contains("/claude/versions/") { return "claude" }
+        // Muse's versioned binary, which its launcher runs.
+        if (first as NSString).lastPathComponent.hasPrefix("muse-bin-") { return "muse" }
+        if (first as NSString).lastPathComponent.lowercased().hasPrefix("python") {
+            return runsHermes(args, words) ? "hermes" : nil
+        }
         var candidates = [first]
         if ["node", "bun"].contains((first as NSString).lastPathComponent),
            let script = words.dropFirst().first(where: { !$0.hasPrefix("-") }) {
@@ -27,6 +32,19 @@ enum AgentProgram {
             if c.contains("/@openai/codex/") { return "codex" }
         }
         return nil
+    }
+
+    /// Hermes is Python: its launcher runs inline code (`python -I -c
+    /// "…hermes_cli.main…" chat`) or a script named hermes. Its background
+    /// gateway (`-m hermes_cli.main … gateway run`), which every chat
+    /// shares, is not an agent in a tab.
+    private static func runsHermes(_ args: String, _ words: [String]) -> Bool {
+        if let script = words.dropFirst().first(where: { !$0.hasPrefix("-") }),
+           (script as NSString).lastPathComponent == "hermes" {
+            return !words.contains("gateway")
+        }
+        guard words.prefix(4).contains("-c"), let code = args.range(of: "hermes_cli.main", options: .backwards) else { return false }
+        return !args[code.upperBound...].split(separator: " ").contains("gateway")
     }
 }
 

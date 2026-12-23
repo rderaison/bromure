@@ -44,16 +44,28 @@ extension Profile {
     ///      (`<session>.jsonl.pos`, under an flock: two hooks of one session
     ///      can run at once).
     ///
+    /// Bromure Sidecar runs the same script on a plain Mac or PC
+    /// (`BROMURE_HERMES_MIRROR` set), on Hermes's own Python: it finds the
+    /// tab itself and takes the status from the script's output.
+    ///
     /// Always prints `{}` and exits 0: a status reporter must never block or
     /// rewrite a tool call, nor stall a turn.
     static let hermesHookScript = #"""
     #!/usr/bin/python3 -I
     # Bromure Agentic Coding — Hermes status hook + transcript mirror (managed; do not edit).
-    import datetime, fcntl, json, os, pwd, re, sqlite3, subprocess, sys, urllib.parse
+    import datetime, json, os, re, sqlite3, subprocess, sys, urllib.parse
+    try:
+        import fcntl, pwd
+    except ImportError:  # Windows (Bromure Sidecar)
+        fcntl = pwd = None
 
-    HOME = pwd.getpwuid(os.getuid()).pw_dir
+    HOME = pwd.getpwuid(os.getuid()).pw_dir if pwd else os.path.expanduser("~")
     STATUS = os.path.join(HOME, ".bromure", "agent-status.sh")
-    MIRROR = os.path.join(HOME, ".hermes", "bromure-transcripts")
+    # Set by Bromure Sidecar, which has found the tab already: mirror there,
+    # and print the status for it instead of running agent-status.sh.
+    SIDECAR = os.environ.get("BROMURE_HERMES_MIRROR") or ""
+    MIRROR = SIDECAR or os.path.join(HOME, ".hermes", "bromure-transcripts")
+    NOFOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     SIGNAL = {
         "on_session_open": "start", "on_session_start": "start",
         "pre_llm_call": "working", "pre_tool_call": "working",
@@ -186,6 +198,18 @@ extension Profile {
         return s if len(s) <= MAX_TEXT else s[:MAX_TEXT] + "\n… (truncated)"
 
 
+    def deferred(name, args):
+        """Hermes keeps MCP tools behind `tool_call`: the calls it makes, as
+        the tools they are (the chat shows some of ours inline)."""
+        if name == "tool_call":
+            calls = args.get("calls") if isinstance(args.get("calls"), list) else [args]
+            made = [(c["name"], c["arguments"] if isinstance(c.get("arguments"), dict) else {})
+                    for c in calls if isinstance(c, dict) and isinstance(c.get("name"), str)]
+            if made and len(made) == len(calls):
+                return made
+        return [(name, args)]
+
+
     def tool_uses(raw):
         try:
             calls = json.loads(raw) if isinstance(raw, str) else (raw or [])
@@ -204,8 +228,9 @@ extension Profile {
                     args = {"arguments": args}
             if not isinstance(args, dict):
                 args = {"arguments": args}
-            out.append({"type": "tool_use", "id": str(c.get("id") or c.get("call_id") or ""),
-                        "name": str(fn.get("name") or "tool"), "input": args})
+            id, name = str(c.get("id") or c.get("call_id") or ""), str(fn.get("name") or "tool")
+            for n, (name, args) in enumerate(deferred(name, args)):
+                out.append({"type": "tool_use", "id": "%s-%d" % (id, n + 1) if n else id, "name": name, "input": args})
         return out
 
 
@@ -257,6 +282,15 @@ extension Profile {
         return str(got.get("cwd") or ""), str(got.get("parent_session_id") or "")
 
 
+    def lock(f):
+        if fcntl:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        else:
+            import msvcrt
+            f.seek(1 << 20)
+            msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+
+
     def mirror(con, sid, cwd, tab):
         """Append the session's new messages; returns the transcript's path."""
         if not cwd and tab:
@@ -264,7 +298,7 @@ extension Profile {
                 cwd = os.readlink("/proc/%d/cwd" % tab["pid"])
             except OSError:
                 cwd = ""
-        if not cwd.startswith("/"):
+        if not os.path.isabs(cwd):
             return None
         path = transcript_path(cwd, sid)
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
@@ -273,9 +307,9 @@ extension Profile {
                             "reasoning", "reasoning_content", "display_kind") if c in cols]
         if "id" not in want or "role" not in want:
             return path
-        fd = os.open(path + ".pos", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(path + ".pos", os.O_RDWR | os.O_CREAT | NOFOLLOW, 0o600)
         with os.fdopen(fd, "r+") as pos:
-            fcntl.flock(pos, fcntl.LOCK_EX)
+            lock(pos)
             pos.seek(0)
             try:
                 last = int(pos.read().strip() or 0)
@@ -290,8 +324,8 @@ extension Profile {
                 last = max(last, int(m["id"]))
                 lines += convert(m, sid, cwd)
             if lines:
-                out = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(out, "a", encoding="utf-8") as f:
+                out = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | NOFOLLOW, 0o600)
+                with os.fdopen(out, "a", encoding="utf-8", newline="\n") as f:
                     f.write("".join(json.dumps(l, ensure_ascii=False) + "\n" for l in lines))
             if rows:
                 pos.seek(0)
@@ -322,7 +356,7 @@ extension Profile {
         if not SID_RE.match(sid):
             return
         home = hermes_home()
-        tab, leased = find_tab(home, sid)
+        tab, leased = (None, True) if SIDECAR else find_tab(home, sid)
         con = open_db(home)
         path = None
         try:
@@ -340,7 +374,7 @@ extension Profile {
             if con:
                 con.close()
         signal = SIGNAL.get(name)
-        if not signal or not tab:
+        if not signal or not (tab or SIDECAR):
             return
         payload = {"hook_event_name": "Hermes:" + name, "session_id": sid}
         if path:
@@ -350,6 +384,9 @@ extension Profile {
                             "tool_name": event.get("tool_name") or "",
                             "tool_input": event.get("tool_input") or {},
                             "tool_use_id": str(extra.get("tool_call_id") or "")})
+        if SIDECAR:
+            print(json.dumps({"signal": signal, "payload": payload}))
+            return
         report(signal, tab, payload)
 
 
@@ -357,6 +394,7 @@ extension Profile {
         main()
     except Exception:
         pass
-    print("{}")
+    if not SIDECAR:
+        print("{}")
     """#
 }

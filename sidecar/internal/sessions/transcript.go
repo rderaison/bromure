@@ -39,7 +39,7 @@ func (e *Engine) transcript(id string, exact bool) ([]byte, bool) {
 		agentID = *s.AgentTranscriptID
 	}
 	real, _ := vpath.Default().ToReal(s.Cwd)
-	p := PickTranscript(hook, agentID, real, paths.Home(), exact)
+	p := PickTranscript(hook, agentID, real, paths.Home(), s.Tool, exact)
 	if p == "" {
 		return nil, false
 	}
@@ -66,11 +66,18 @@ func (e *Engine) transcript(id string, exact bool) ([]byte, bool) {
 }
 
 // PickTranscript chooses a session's conversation file: the hook's path,
-// else its session id's file in the folder's Claude project directory,
+// else its session id's file in the folder's Claude project directory (or
+// where our hook keeps Muse's and Hermes's),
 // else -- not exact -- the newest there. exact also requires the hook's path
 // to resolve (symlinks too) inside ~/.claude/projects as a .jsonl.
-func PickTranscript(hook, agentID, cwd, home string, exact bool) string {
+func PickTranscript(hook, agentID, cwd, home, tool string, exact bool) string {
 	projects := filepath.Join(home, ".claude", "projects")
+	switch tool {
+	case "muse":
+		projects = transcripts.MuseRoot(home)
+	case "hermes":
+		projects = transcripts.HermesRoot(home)
+	}
 	if hook != "" {
 		if _, err := os.Stat(hook); err == nil && (!exact || insideJSONL(hook, projects)) {
 			return hook

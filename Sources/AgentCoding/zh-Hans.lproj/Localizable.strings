@@ -4215,6 +4215,7 @@
 "Run the maker’s installer again for the latest version" = "重新运行开发者的安装程序以获取最新版本";
 "Ask before acting" = "执行前询问";
 "Never ask, keep Codex’s sandbox" = "从不询问,保留 Codex 沙盒";
+"Never ask, keep Muse’s sandbox" = "从不询问,保留 Muse 沙盒";
 "Ask only when needed" = "仅在需要时询问";
 "Auto mode (asks only when risky)" = "自动模式(仅在有风险时询问)";
 "Never ask, no limits" = "从不询问,不设限制";

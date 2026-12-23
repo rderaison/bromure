@@ -46,7 +46,7 @@ While it is starting, or when something keeps it from running, the row is still 
 
 ## Installing agents
 
-**Manage Agents…** opens **Coding Agents on This Mac** — so does **Settings…** wherever it names This Mac (a session's menu, the toolbar's machine menu, ⌘K), since a native machine has no workspace settings of its own. It lists Claude Code, Codex, Grok Build, Kimi Code and Oh My Pi, each with its install state.
+**Manage Agents…** opens **Coding Agents on This Mac** — so does **Settings…** wherever it names This Mac (a session's menu, the toolbar's machine menu, ⌘K), since a native machine has no workspace settings of its own. It lists Claude Code, Codex, Grok Build, Kimi Code, Oh My Pi, Hermes Agent and Muse Code, each with its install state.
 
 - Tick the agents you want and choose **Install**. Each one is installed by its maker's own one-line installer into your account (for example `~/.local/bin`); Bromure doesn't bundle or host any of them. Progress shows on each card, with **Show Log** for the installer's output.
 - **Update** runs the maker's installer again for the latest version.
@@ -54,18 +54,18 @@ While it is starting, or when something keeps it from running, the row is still 
 
 You don't have to install first: pick an agent that isn't installed on the new-session screen ("Installs when you start"), press **Start**, and the window opens with that install under way.
 
-Claude Code is fully integrated (live status, chat, rooms and delegation); the other agents run in sessions with a terminal and the rest of the orchestration.
+Claude Code, Hermes Agent and Muse Code are fully integrated (live status, chat, rooms and delegation); the other agents run in sessions with a terminal and the rest of the orchestration.
 
-Claude Code and Codex can show you pictures, videos, charts and mods right in the chat, and hand you files to download, as they do in a workspace. An agent that was already running when you updated needs a restart first.
+Claude Code, Codex, Hermes Agent and Muse Code can show you pictures, videos, charts and mods right in the chat, and hand you files to download, as they do in a workspace. An agent that was already running when you updated needs a restart first.
 
-**The browser.** Claude Code and Codex can use the [browser pane](06g-browser.mdx#on-this-mac-or-a-bromure-sidecar) in your Bromure window on a Mac: they open pages, click, and take screenshots while you watch, and `localhost` in it is this Mac. Claude Code asks before it uses the browser's tools unless the session's approvals allow them. An agent that was already running when you updated gets the browser when it restarts.
+**The browser.** Claude Code, Codex, Hermes Agent and Muse Code can use the [browser pane](06g-browser.mdx#on-this-mac-or-a-bromure-sidecar) in your Bromure window on a Mac: they open pages, click, and take screenshots while you watch, and `localhost` in it is this Mac. Claude Code asks before it uses the browser's tools unless the session's approvals allow them. An agent that was already running when you updated gets the browser when it restarts.
 
 ## Approvals
 
 Each installed agent has an **Approvals** menu:
 
 - **Ask before acting** — the agent's own default.
-- **Auto mode (asks only when risky)** — Claude Code and Grok Build; Kimi Code's is **Ask only when needed**, and Codex's **Never ask, keep Codex's sandbox** keeps Codex's own command sandbox.
+- **Auto mode (asks only when risky)** — Claude Code and Grok Build; Kimi Code's is **Ask only when needed**, and Codex's **Never ask, keep Codex's sandbox** and Muse Code's **Never ask, keep Muse's sandbox** keep the agent's own command sandbox. Oh My Pi and Hermes Agent have no middle mode.
 - **Never ask, no limits** — asks for confirmation first, because on This Mac nothing stands between the agent and your account.
 
 The choice applies to sessions started or resumed from then on.
@@ -73,6 +73,18 @@ The choice applies to sessions started or resumed from then on.
 ## Signing in
 
 An agent on This Mac signs in the way it would in a terminal: the session's chat shows the agent's own sign-in, and the credential is stored in the agent's own files on your Mac. Bromure never sees it and can't swap or revoke it for you.
+
+### Hermes Agent's settings
+
+Hermes Agent runs all its chats, in and out of Bromure, in one background program that reads only its own `config.yaml`. So the first time you start it here, Bromure adds its hook and its three tools (`delegation`, `display` and `browser`) there, next to yours. A tool of yours with one of these names is kept. Only the chats in Bromure's tabs are followed. To take everything out again, run this in Terminal (for the standalone Sidecar, the same program is in its own `Contents/MacOS`):
+
+```bash
+"/Applications/Bromure Agentic Coding.app/Contents/Helpers/Bromure Sidecar.app/Contents/MacOS/bromure-sidecar" hermes-cleanup
+```
+
+It comes back the next time you start Hermes Agent from Bromure. No other agent's settings are changed.
+
+Hermes makes calls to Bromure's tools one at a time, so with several Hermes sessions open, one may wait for another's.
 
 ## Turning it off
 

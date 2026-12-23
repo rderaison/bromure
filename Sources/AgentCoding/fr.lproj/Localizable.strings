@@ -4215,6 +4215,7 @@
 "Run the maker’s installer again for the latest version" = "Relancer l’installateur de l’éditeur pour obtenir la dernière version";
 "Ask before acting" = "Demander avant d’agir";
 "Never ask, keep Codex’s sandbox" = "Ne jamais demander, garder l’isolation de Codex";
+"Never ask, keep Muse’s sandbox" = "Ne jamais demander, garder l’isolation de Muse";
 "Ask only when needed" = "Demander seulement si nécessaire";
 "Auto mode (asks only when risky)" = "Mode auto (demande seulement en cas de risque)";
 "Never ask, no limits" = "Ne jamais demander, sans limites";

@@ -130,10 +130,10 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   useEffect(() => { if (!profileID && initialPID) setProfileID(initialPID); }, [initialPID, profileID]);
   const profile = profiles.find(p => p.id === profileID);
   const rememberedTool = (pid: string) => pref.get(`${LAST_TOOL}.${pid}`);
-  const agents = agentsFor(st);
+  const agents = agentsFor(st, profileID);
   const [pickedTool, setTool] = useState<string>(() => rememberedTool(initialPID) ?? profiles.find(p => p.id === initialPID)?.tool ?? pref.get(LAST_TOOL) ?? 'claude');
   // An agent last used on another host that this one can't run.
-  const tool = hostHasAgent(st, pickedTool) ? pickedTool : 'claude';
+  const tool = hostHasAgent(st, pickedTool, profileID) ? pickedTool : 'claude';
   const pickProfile = (pid: string) => {
     setProfileID(pid);
     const t = rememberedTool(pid) ?? profiles.find(p => p.id === pid)?.tool;

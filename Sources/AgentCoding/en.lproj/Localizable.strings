@@ -4249,6 +4249,7 @@
 "Run the maker’s installer again for the latest version" = "Run the maker’s installer again for the latest version";
 "Ask before acting" = "Ask before acting";
 "Never ask, keep Codex’s sandbox" = "Never ask, keep Codex’s sandbox";
+"Never ask, keep Muse’s sandbox" = "Never ask, keep Muse’s sandbox";
 "Ask only when needed" = "Ask only when needed";
 "Auto mode (asks only when risky)" = "Auto mode (asks only when risky)";
 "Never ask, no limits" = "Never ask, no limits";
