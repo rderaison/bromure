@@ -3,23 +3,37 @@ import Testing
 @testable import bromure_ac
 import SandboxEngine
 
-/// A new workspace's RAM follows the host's, down to 2 GB on hosts under
-/// 16 GB; its home follows the free space it will draw on, down to 8 GB.
+/// A new workspace has 2 GB of RAM on every host; its home follows the free space it will draw on, down to 8 GB.
 /// Once a home exists, no default grows it (`vm.homeImageGB` included):
 /// only a size of its own, or a migration, does.
-@Suite("New workspaces: RAM and home sized to the Mac")
+@Suite("New workspaces: RAM and home")
 struct VMSizingDefaultsTests {
     private static let gib: UInt64 = 1 << 30
 
-    @Test("RAM: 2 GB under a 16 GB host, then 4, 6 and 8 GB")
-    func memoryTiers() {
-        let tiers: [(UInt64, Int)] = [(8, 2), (12, 2), (15, 2), (16, 4), (17, 4), (18, 6), (24, 6),
-                                      (32, 6), (35, 6), (36, 8), (64, 8), (128, 8)]
-        for (host, vm) in tiers {
-            #expect(Profile.defaultMemoryGB(hostBytes: host * Self.gib) == vm, "\(host) GB host")
+    @Test("RAM: 2 GB, also from preferences saved with the size the host once gave; a chosen one stays")
+    func memory() throws {
+        #expect(Profile(name: "n", tool: .claude, authMode: .token).memoryGB == 2)
+        let root = testTemp.appendingPathComponent("vmram-\(UUID().uuidString)/profiles")
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let store = ProfileStore(rootDir: root)
+        #expect(store.newProfileFromTemplate(name: "a").memoryGB == 2)
+        /// The template as an older version left it.
+        func old(_ gb: Int) throws {
+            var t = store.loadTemplate(); t.memoryGB = gb
+            try store.saveTemplate(t)
+            var doc = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: store.templateURL)) as? [String: Any])
+            #expect(doc.removeValue(forKey: "memoryChosen") as? Bool == true)
+            try JSONSerialization.data(withJSONObject: doc).write(to: store.templateURL)
         }
-        // The editor's stepper reaches the smallest tier.
-        #expect(Profile.defaultMemoryGB(hostBytes: 8 * Self.gib) >= 2)
+        let former = Profile.formerDefaultMemoryGB()
+        try old(former)
+        #expect(store.newProfileFromTemplate(name: "b").memoryGB == 2)
+        try old(former + 2)
+        #expect(store.newProfileFromTemplate(name: "c").memoryGB == former + 2)
+        // Chosen from now on, that very size included.
+        var t = store.loadTemplate(); t.memoryGB = former
+        try store.saveTemplate(t)
+        #expect(store.newProfileFromTemplate(name: "d").memoryGB == former)
     }
 
     @Test("home: 8 GB under 64 GB free, 12 GB under 128 GB, 16 GB above; unknown free space → 16")
