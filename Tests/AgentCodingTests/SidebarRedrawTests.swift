@@ -77,4 +77,41 @@ struct SidebarRedrawTests {
         #expect(!w[host.upperBound...].prefix(900).contains("sidebarHost.sizingOptions = []"))
         #expect(!w.contains("every frame of a working dot's pulse\n        // re-measures"))
     }
+
+    /// The pulse was a SwiftUI `repeatForever`: no measure pass, but a render
+    /// of the whole window at every frame, 11% of a core for one working dot.
+    @MainActor @Test("a pulse or a spinner is a Core Animation one, and only while it's in a window")
+    func pulsesInCoreAnimation() async throws {
+        func find<T: NSView>(_ v: NSView, _ t: T.Type) -> T? {
+            v as? T ?? v.subviews.lazy.compactMap { find($0, t) }.first
+        }
+        let host = NSHostingView(rootView: HStack {
+            AgentStatusDot(status: .working)
+            LayerSpinner(color: .blue, lineWidth: 2, period: 0.9).frame(width: 12, height: 12)
+        })
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 80, height: 40), styleMask: [.titled],
+                           backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        win.contentView = host
+        win.orderFrontRegardless()
+        defer { win.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        let dot = try #require(find(host, PulseLayerView.self))
+        let ring = try #require(find(host, SpinnerLayerView.self))
+        #expect(dot.dot.animation(forKey: PulseLayerView.animationKey) != nil)
+        #expect(ring.arc.animation(forKey: SpinnerLayerView.animationKey) != nil)
+        win.contentView = nil
+        #expect(dot.dot.animation(forKey: PulseLayerView.animationKey) == nil)
+        #expect(ring.arc.animation(forKey: SpinnerLayerView.animationKey) == nil)
+    }
+
+    @Test("no SwiftUI animation runs forever in the app's views")
+    func noRepeatForever() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/AgentCoding").standardizedFileURL
+        for f in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        where f.pathExtension == "swift" {
+            #expect(!(try String(contentsOf: f, encoding: .utf8)).contains(".repeatForever("), "\(f.lastPathComponent)")
+        }
+    }
 }

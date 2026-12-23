@@ -2,10 +2,10 @@ import SwiftUI
 import QuartzCore
 #if os(macOS)
 import AppKit
-private typealias OrbBaseView = NSView
+typealias OrbBaseView = NSView
 #else
 import UIKit
-private typealias OrbBaseView = UIView
+typealias OrbBaseView = UIView
 #endif
 
 // MARK: - Shared status views
@@ -20,7 +20,6 @@ private typealias OrbBaseView = UIView
 /// on the user. A thin ring keeps it legible over any icon/background.
 struct AgentStatusDot: View {
     let status: AgentStatus
-    @State private var pulse = false
 
     private var color: Color {
         switch status {
@@ -48,20 +47,15 @@ struct AgentStatusDot: View {
     var body: some View {
         // Only the working dot animates. Done/needs-input render as a plain,
         // STEADY dot in a separate branch, so switching out of .working
-        // destroys the animated view entirely — no lingering repeatForever
-        // pulse on the green/red dot.
+        // destroys the animated view entirely — no lingering pulse on the
+        // green/red dot. The pulse runs in Core Animation: a repeatForever
+        // re-rendered the whole window on every frame of the display for as
+        // long as any agent worked (12 % of a core for 8 of them).
         Group {
             if status == .working {
-                dot
-                    .scaleEffect(pulse ? 1.12 : 0.82)
-                    .opacity(pulse ? 1.0 : 0.5)
-                    .onAppear {
-                        pulse = false
-                        // ~30% slower than the original 0.75s for a gentler pulse.
-                        withAnimation(.easeInOut(duration: 0.98).repeatForever(autoreverses: true)) {
-                            pulse = true
-                        }
-                    }
+                dot.hidden().overlay(LayerPulse(color: color, diameter: 6,
+                                                ring: Color.platformWindowBackground, ringWidth: 1.2,
+                                                opacity: 0.5...1, scale: 0.82...1.12, duration: 0.98))
             } else {
                 dot
             }
@@ -195,5 +189,293 @@ private struct TurningOrb: UIViewRepresentable {
     let colors: [CGColor]
     func makeUIView(context: Context) -> TurningOrbLayerView { TurningOrbLayerView(size: size, colors: colors) }
     func updateUIView(_ v: TurningOrbLayerView, context: Context) {}
+}
+#endif
+
+// MARK: - A dot that breathes, in Core Animation
+
+/// A round dot going back and forth between two opacities (and sizes) for as
+/// long as it's on screen, animated by the render server: SwiftUI evaluates
+/// nothing while it runs, and nothing at all runs in a hidden window. What a
+/// `repeatForever` animation costs instead is a render of its whole window,
+/// every frame.
+struct LayerPulse: View {
+    var color: Color
+    var diameter: CGFloat
+    /// A stroke centred on the dot's edge.
+    var ring: Color?
+    var ringWidth: CGFloat = 0
+    var opacity: ClosedRange<Double>
+    var scale: ClosedRange<Double> = 1...1
+    /// A glow in the dot's colour, this wide at the brightest.
+    var glow: CGFloat = 0
+    /// One way, in seconds.
+    var duration: Double
+    // Read so that the layer's colours are resolved again on a change.
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        PulseHost(look: self, scheme: scheme).allowsHitTesting(false)
+    }
+}
+
+final class PulseLayerView: OrbBaseView {
+    static let animationKey = "pulse"
+    let dot = CALayer()
+    private var look: LayerPulse
+
+    init(_ look: LayerPulse) {
+        self.look = look
+        super.init(frame: .zero)
+        #if os(macOS)
+        wantsLayer = true
+        layer?.addSublayer(dot)
+        #else
+        isUserInteractionEnabled = false
+        layer.addSublayer(dot)
+        #endif
+        apply(look)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func apply(_ look: LayerPulse) {
+        self.look = look
+        #if os(macOS)
+        effectiveAppearance.performAsCurrentDrawingAppearance { paint() }
+        #else
+        traitCollection.performAsCurrent { paint() }
+        #endif
+        pulse()
+    }
+
+    private func paint() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let side = look.diameter + look.ringWidth
+        dot.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        dot.cornerRadius = side / 2
+        dot.backgroundColor = CrossColor.cg(look.color)
+        dot.borderWidth = look.ringWidth
+        dot.borderColor = look.ring.map(CrossColor.cg)
+        dot.shadowColor = CrossColor.cg(look.color)
+        dot.shadowOffset = .zero
+        dot.shadowOpacity = look.glow > 0 ? 0.6 : 0
+        dot.shadowRadius = look.glow
+        CATransaction.commit()
+    }
+
+    /// Runs only in a window: a layer taken out of one loses its animations.
+    private func pulse() {
+        guard window != nil else { dot.removeAnimation(forKey: Self.animationKey); return }
+        guard dot.animation(forKey: Self.animationKey) == nil else { return }
+        func move(_ key: String, _ from: Double, _ to: Double) -> CABasicAnimation {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = from
+            a.toValue = to
+            return a
+        }
+        let all = CAAnimationGroup()
+        all.animations = [move("opacity", look.opacity.lowerBound, look.opacity.upperBound)]
+        if look.scale.lowerBound < look.scale.upperBound {
+            all.animations?.append(move("transform.scale", look.scale.lowerBound, look.scale.upperBound))
+        }
+        if look.glow > 0 { all.animations?.append(move("shadowRadius", 0, look.glow)) }
+        all.duration = look.duration
+        all.autoreverses = true
+        all.repeatCount = .infinity
+        all.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        all.isRemovedOnCompletion = false
+        // A slow breath: no need for the window server to redraw it at the
+        // display's full rate.
+        all.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 30, preferred: 24)
+        dot.add(all, forKey: Self.animationKey)
+    }
+
+    private func place() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dot.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        CATransaction.commit()
+    }
+
+    #if os(macOS)
+    override func layout() { super.layout(); place() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); pulse() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); apply(look) }
+    #else
+    override func layoutSubviews() { super.layoutSubviews(); place() }
+    override func didMoveToWindow() { super.didMoveToWindow(); pulse() }
+    #endif
+}
+
+#if os(macOS)
+private struct PulseHost: NSViewRepresentable {
+    let look: LayerPulse
+    let scheme: ColorScheme
+    func makeNSView(context: Context) -> PulseLayerView { PulseLayerView(look) }
+    func updateNSView(_ v: PulseLayerView, context: Context) { v.apply(look) }
+}
+#else
+private struct PulseHost: UIViewRepresentable {
+    let look: LayerPulse
+    let scheme: ColorScheme
+    func makeUIView(context: Context) -> PulseLayerView { PulseLayerView(look) }
+    func updateUIView(_ v: PulseLayerView, context: Context) { v.apply(look) }
+}
+#endif
+
+// MARK: - A ring that turns, and light passing, in Core Animation
+
+/// Three tenths of a circle, turning: drawn once, turned by the render server.
+struct LayerSpinner: View {
+    var color: Color
+    var lineWidth: CGFloat
+    /// One turn, in seconds.
+    var period: Double
+
+    var body: some View { SpinnerHost(look: self).allowsHitTesting(false) }
+}
+
+final class SpinnerLayerView: OrbBaseView {
+    static let animationKey = "turn"
+    let arc = CAShapeLayer()
+    private let period: Double
+
+    init(_ look: LayerSpinner) {
+        period = look.period
+        super.init(frame: .zero)
+        #if os(macOS)
+        wantsLayer = true
+        layer?.addSublayer(arc)
+        #else
+        isUserInteractionEnabled = false
+        layer.addSublayer(arc)
+        #endif
+        arc.fillColor = nil
+        arc.lineCap = .round
+        arc.strokeEnd = 0.3
+        apply(look)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func apply(_ look: LayerSpinner) {
+        arc.strokeColor = CrossColor.cg(look.color)
+        arc.lineWidth = look.lineWidth
+    }
+
+    private func turn() {
+        guard window != nil else { arc.removeAnimation(forKey: Self.animationKey); return }
+        guard arc.animation(forKey: Self.animationKey) == nil else { return }
+        let a = CABasicAnimation(keyPath: "transform.rotation.z")
+        a.fromValue = 0
+        #if os(macOS)
+        a.toValue = -2 * Double.pi   // clockwise: y goes up here
+        #else
+        a.toValue = 2 * Double.pi
+        #endif
+        a.duration = period
+        a.repeatCount = .infinity
+        a.isRemovedOnCompletion = false
+        a.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 30)
+        arc.add(a, forKey: Self.animationKey)
+    }
+
+    private func place() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let side = min(bounds.width, bounds.height)
+        arc.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        arc.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        arc.path = CGPath(ellipseIn: arc.bounds, transform: nil)
+        #if os(macOS)
+        arc.contentsScale = window?.backingScaleFactor ?? 2
+        #else
+        arc.contentsScale = traitCollection.displayScale
+        #endif
+        CATransaction.commit()
+    }
+
+    #if os(macOS)
+    override func layout() { super.layout(); place() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); place(); turn() }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    #else
+    override func layoutSubviews() { super.layoutSubviews(); place() }
+    override func didMoveToWindow() { super.didMoveToWindow(); place(); turn() }
+    #endif
+}
+
+#if os(macOS)
+private struct SpinnerHost: NSViewRepresentable {
+    let look: LayerSpinner
+    func makeNSView(context: Context) -> SpinnerLayerView { SpinnerLayerView(look) }
+    func updateNSView(_ v: SpinnerLayerView, context: Context) { v.apply(look) }
+}
+
+/// `content` seen only where a band of light passes, left to right, over and
+/// over. For an overlay on the same content, dimmed: the view is drawn once
+/// and only its mask moves, in the render server.
+struct LayerSweep<Content: View>: NSViewRepresentable {
+    let content: Content
+    func makeNSView(context: Context) -> SweepLayerView<Content> { SweepLayerView(content) }
+    func updateNSView(_ v: SweepLayerView<Content>, context: Context) { v.host.rootView = content }
+}
+
+final class SweepLayerView<Content: View>: NSView {
+    let host: NSHostingView<Content>
+    let band = CAGradientLayer()
+
+    init(_ content: Content) {
+        host = NSHostingView(rootView: content)
+        super.init(frame: .zero)
+        wantsLayer = true
+        host.sizingOptions = []   // the dimmed content underneath gives the size
+        addSubview(host)
+        band.colors = [CGColor(gray: 0, alpha: 0), CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)]
+        band.startPoint = CGPoint(x: -0.55, y: 0.5)
+        band.endPoint = CGPoint(x: -0.05, y: 0.5)
+        layer?.mask = band
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        host.frame = bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        band.frame = bounds
+        CATransaction.commit()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil else { band.removeAnimation(forKey: "sweep"); return }
+        guard band.animation(forKey: "sweep") == nil else { return }
+        func move(_ key: String, _ from: CGFloat, _ to: CGFloat) -> CABasicAnimation {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = NSValue(point: NSPoint(x: from, y: 0.5))
+            a.toValue = NSValue(point: NSPoint(x: to, y: 0.5))
+            return a
+        }
+        let all = CAAnimationGroup()
+        all.animations = [move("startPoint", -0.55, 1.05), move("endPoint", -0.05, 1.55)]
+        all.duration = 1.8
+        all.repeatCount = .infinity
+        all.isRemovedOnCompletion = false
+        all.preferredFrameRateRange = CAFrameRateRange(minimum: 15, maximum: 30, preferred: 24)
+        band.add(all, forKey: "sweep")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+#else
+private struct SpinnerHost: UIViewRepresentable {
+    let look: LayerSpinner
+    func makeUIView(context: Context) -> SpinnerLayerView { SpinnerLayerView(look) }
+    func updateUIView(_ v: SpinnerLayerView, context: Context) { v.apply(look) }
 }
 #endif

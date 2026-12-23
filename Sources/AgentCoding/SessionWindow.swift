@@ -555,22 +555,16 @@ private struct EngineStatusBadge: View {
 }
 
 private struct StreamingIndicator: View {
-    @State private var pulse = false
     var body: some View {
-        Circle()
-            .fill(Color.red)
+        Color.clear
             .frame(width: 8, height: 8)
-            .opacity(pulse ? 1.0 : 0.55)
-            .shadow(color: .red.opacity(0.6), radius: pulse ? 3 : 0)
+            .overlay(LayerPulse(color: .red, diameter: 8, opacity: 0.55...1, glow: 3, duration: 1.4))
             .help(NSLocalizedString(
                 "Session metadata is being sent to bromure.io. Toggle the workspace's Private Mode to stop streaming.",
                 comment: "BAC streaming indicator tooltip"))
             .padding(.horizontal, 4)
             .accessibilityLabel(NSLocalizedString(
                 "Streaming to bromure.io", comment: "BAC streaming indicator a11y"))
-            .onAppear { withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                pulse.toggle()
-            } }
     }
 }
 

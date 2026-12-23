@@ -330,16 +330,16 @@ private struct SubagentMark: View {
     var body: some View {
         Group {
             if state == .running {
-                TimelineView(.animation(minimumInterval: 1 / 24, paused: still)) { context in
-                    let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
-                    ZStack {
-                        Circle().stroke(SubagentWords.tint(.running).opacity(0.2), lineWidth: 1.75)
+                ZStack {
+                    Circle().stroke(SubagentWords.tint(.running).opacity(0.2), lineWidth: 1.75)
+                    if still {
                         Circle().trim(from: 0, to: 0.3)
                             .stroke(SubagentWords.tint(.running), style: StrokeStyle(lineWidth: 1.75, lineCap: .round))
-                            .rotationEffect(.degrees(turn * 360))
+                    } else {
+                        LayerSpinner(color: SubagentWords.tint(.running), lineWidth: 1.75, period: 0.9)
                     }
-                    .padding(1.5)
                 }
+                .padding(1.5)
             } else {
                 Image(systemName: symbol)
                     .font(.system(size: 7.5, weight: .heavy))
@@ -412,6 +412,9 @@ private struct Glimmer<Content: View>: View {
             .opacity(0.45)
             .overlay {
                 if !still {
+                    #if os(macOS)
+                    LayerSweep(content: content()).accessibilityHidden(true)
+                    #else
                     TimelineView(.animation(minimumInterval: 1 / 24)) { context in
                         let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
                         let at = t * 1.6 - 0.3
@@ -422,6 +425,7 @@ private struct Glimmer<Content: View>: View {
                             startPoint: .leading, endPoint: .trailing))
                     }
                     .accessibilityHidden(true)
+                    #endif
                 }
             }
     }

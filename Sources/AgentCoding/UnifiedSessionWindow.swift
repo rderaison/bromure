@@ -5811,7 +5811,6 @@ private struct FleetAdmissionRow: View {
 private struct VMIcon: View {
     let accentHex: String
     let state: SessionListModel.RunState
-    @State private var pulse = false
     var body: some View {
         RoundedRectangle(cornerRadius: 6)
             .fill(Color(hex: accentHex).opacity(state == .off ? 0.10 : 0.18))
@@ -5821,17 +5820,18 @@ private struct VMIcon: View {
                     .font(.system(size: 13))
                     .foregroundStyle(Color(hex: accentHex).opacity(state == .off ? 0.55 : 1)))
             .overlay(alignment: .bottomTrailing) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: 8, height: 8)
-                    .overlay(Circle().strokeBorder(Color.platformWindowBackground, lineWidth: 1.4))
-                    .opacity(state == .booting && pulse ? 0.4 : 1)
-                    .offset(x: 3, y: 3)
-            }
-            .onAppear {
-                if state == .booting {
-                    withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true }
+                Group {
+                    if state == .booting {
+                        LayerPulse(color: statusColor, diameter: 6.6, ring: Color.platformWindowBackground, ringWidth: 1.4,
+                                   opacity: 0.4...1, duration: 0.8)
+                    } else {
+                        Circle()
+                            .fill(statusColor)
+                            .overlay(Circle().strokeBorder(Color.platformWindowBackground, lineWidth: 1.4))
+                    }
                 }
+                .frame(width: 8, height: 8)
+                .offset(x: 3, y: 3)
             }
     }
     private var statusColor: Color {
@@ -6611,12 +6611,10 @@ struct FusionToggle: View {
 }
 
 private struct StreamingDot: View {
-    @State private var pulse = false
     var body: some View {
-        Circle().fill(.red).frame(width: 8, height: 8)
-            .opacity(pulse ? 1 : 0.5)
+        Color.clear.frame(width: 8, height: 8)
+            .overlay(LayerPulse(color: .red, diameter: 8, opacity: 0.5...1, duration: 1.4))
             .help("Session metadata is being sent to bromure.io")
-            .onAppear { withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) { pulse.toggle() } }
     }
 }
 
