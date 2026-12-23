@@ -1,5 +1,6 @@
 // Teleport's window (TeleportView.swift): where the session goes, what it
-// needs there, what the fresh agent is told; then the copy as it goes.
+// needs there, what the fresh agent is told; then the copy as it goes. It
+// also offers the workspaces of the other servers this client has open.
 
 import React, { useEffect, useRef, useSyncExternalStore } from 'react';
 import type { RemoteHost } from '../../core/remote/host';
@@ -12,8 +13,10 @@ import { Button, Spinner, Switch, cx } from '../../ui/kit';
 import { SF } from '../../ui/icons';
 import { composing } from '../../ui/keys';
 import { confirmAlert } from '../sidebar/Dialogs';
+import { liveConnections } from '../../app/live';
 import {
-  TeleportModel, isReady, type TeleportDestination, type TeleportFix, type TeleportMissing, type TeleportStatus,
+  TeleportModel, isReady, placeKey, teleportsAcross,
+  type TeleportDestination, type TeleportFix, type TeleportMissing, type TeleportServer, type TeleportStatus,
 } from './teleport';
 import './teleport.css';
 
@@ -33,10 +36,10 @@ export function openTeleport(wm: WM, host: RemoteHost, select: (s: StageSelectio
       host.refreshSoon();
       select({ kind: 'session', sessionID: hostID(host.state?.agentSessions?.map(x => x.id), session) });
     },
-    settings: (workspaceID, fix) => window.dispatchEvent(new CustomEvent('bromure:open', {
-      detail: { what: 'settings', workspaceID: hostID(host.state?.workspaces?.map(w => w.id), workspaceID),
-                category: fix === 'models' ? 'localModels' : 'credentials' },
-    })),
+    settings: (workspaceID, fix) => openSettings(host, workspaceID, fix),
+    session: s.id,
+    // Another server's `open` too is this window's end.
+    others: () => otherServers(host).map(o => ({ ...o, open: (id: string) => { close(); o.open(id); } })),
   });
   const spec: WindowSpec = {
     id, title: 'Teleport · ' + s.title, width: 540, height: 640, minWidth: 460, minHeight: 460, chrome: 'none',
@@ -49,12 +52,52 @@ const specs = new Map<string, WindowSpec>();
 
 /** One call to the host, as RemoteHostController.sessionRequest: a refusal
  *  (`{error}`, HTTP 400) is an answer, its sentence shown; only a call that
- *  got nothing back is "no answer" (null). */
+ *  got nothing back is "no answer" (null). A block of a repository (1 MiB)
+ *  gets the time it takes, as the Mac's bulk lane. */
 export async function teleportRequest(host: Pick<RemoteHost, 'request'>, sessionID: string, body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
   try {
-    const r = await host.request('POST', `/agent-sessions/${seg(sessionID)}/teleport`, body, { allowError: true });
+    const bulk = body.op === 'block' || body.op === 'put';
+    const r = await host.request('POST', `/agent-sessions/${seg(sessionID)}/teleport`, body,
+                                 { allowError: true, ...(bulk ? { timeoutMs: 90_000 } : {}) });
     return r && typeof r === 'object' && !Array.isArray(r) ? r as Record<string, unknown> : {};
   } catch { return null; }
+}
+
+function openSettings(host: RemoteHost, workspaceID: string, fix: TeleportFix) {
+  window.dispatchEvent(new CustomEvent('bromure:open', {
+    detail: { what: 'settings', workspaceID: hostID(host.state?.workspaces?.map(w => w.id), workspaceID),
+              category: fix === 'models' ? 'localModels' : 'credentials' },
+  }));
+}
+
+/** Where a host's window is (App.tsx's routes). */
+export function hostRoute(host: Pick<RemoteHost, 'target'>): string {
+  const t = host.target as RemoteHost['target'] & { peerDeviceID?: string };
+  return t.peerDeviceID ? `#/peer/${encodeURIComponent(t.peerDeviceID)}` : `#/host/${encodeURIComponent(t.id)}`;
+}
+
+/** The other servers open in this client that take a session from another
+ *  (`teleportAcross`), as places to go. Showing one of their sessions or
+ *  settings brings their window here. */
+export function otherServers(host: RemoteHost, all: RemoteHost[] = liveConnections()): TeleportServer[] {
+  return all.filter(h => h !== host && h.target.id !== host.target.id && h.status === 'connected' && teleportsAcross(h.state))
+    .map(h => ({
+      id: h.target.id,
+      name: h.target.name,
+      request: (run, body) => teleportRequest(h, run, body),
+      open: session => {
+        h.refreshSoon();
+        // Its window opens on the session (hostContext's kept selection).
+        const id = hostID(h.state?.agentSessions?.map(x => x.id), session);
+        try { localStorage.setItem(`bromure.sel.${h.target.id}`, JSON.stringify({ kind: 'session', sessionID: id })); } catch {}
+        location.hash = hostRoute(h);
+      },
+      settings: (workspaceID, fix) => {
+        location.hash = hostRoute(h);
+        // Once its window is there: the settings event goes to it.
+        setTimeout(() => openSettings(h, workspaceID, fix), 400);
+      },
+    }));
 }
 
 /** An id as the host's /state spells it: the wire's UUIDs are read in upper
@@ -78,7 +121,8 @@ export function TeleportView({ model, close, still = false }: { model: TeleportM
   const teleport = async () => {
     const d = model.destination;
     if (!d) return;
-    if (await ask(`Teleport to “${d.name}”?`,
+    const server = model.server;
+    if (await ask(server ? `Teleport to “${d.name}” on “${server.name}”?` : `Teleport to “${d.name}”?`,
       'The branch, its whole history and every file Git doesn’t ignore are copied there, any secrets in them included.', 'Teleport')) {
       void model.start();
     }
@@ -95,7 +139,7 @@ export function TeleportView({ model, close, still = false }: { model: TeleportM
     else if (e.key === 'Enter' && !composing(e) && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement)
              && !snap.status && model.destination) { e.preventDefault(); void teleport(); }
   };
-  const to = snap.status ? snap.plan?.destinations.find(d => d.id === snap.status!.to)?.name ?? '' : '';
+  const to = snap.status ? model.goingTo : '';
   return (
     <div className="tp" onKeyDown={onKey} tabIndex={-1}>
       <div className="tp-drag" data-drag />
@@ -142,7 +186,7 @@ export function TeleportView({ model, close, still = false }: { model: TeleportM
       <footer className="tp-foot">
         {snap.note && <div className="tp-note"><SF name="exclamationmark.triangle.fill" size={12} color="var(--orange)" /><span>{snap.note}</span></div>}
         <div className="tp-buttons">
-          {running && <span className="tp-goes">It goes on if you close this.</span>}
+          {running && <span className="tp-goes">{model.crosses ? 'You can close this, but keep Bromure open.' : 'It goes on if you close this.'}</span>}
           <span className="tp-spacer" />
           <Button size="large" onClick={close}>{running ? 'Close' : 'Cancel'}</Button>
           {!snap.status && <Button size="large" variant="prominent" disabled={!destination} onClick={() => void teleport()}>Teleport…</Button>}
@@ -159,10 +203,22 @@ function Destinations({ model, onCopy }: { model: TeleportModel; onCopy: (c: Tel
     <section className="tp-section">
       <div className="tp-label">Where to</div>
       {plan ? <>
-        {!plan.destinations.length && <div className="tp-empty">There’s no other workspace yet. Create one first.</div>}
+        {!plan.destinations.length && !snap.away.length && <div className="tp-empty">There’s no other workspace yet. Create one first.</div>}
         {plan.destinations.map(d => (
           <DestinationRow key={d.id} d={d} on={snap.picked === d.id && isReady(d)} best={model.best === d.id}
                           onPick={() => model.pick(d.id)} onFix={fix => model.settings(d.id, fix)} onCopy={c => onCopy(c, d)} />
+        ))}
+        {snap.away.filter(a => a.destinations.length).map(a => (
+          <React.Fragment key={a.server.id}>
+            <div className="tp-server"><SF name="server.rack" size={12} weight={600} /> {a.server.name}</div>
+            {a.destinations.map(d => {
+              const key = placeKey(a.server.id, d.id);
+              return (
+                <DestinationRow key={key} d={d} on={snap.picked === key && isReady(d)} best={false}
+                                onPick={() => model.pick(key)} onFix={fix => a.server.settings(d.id, fix)} />
+              );
+            })}
+          </React.Fragment>
         ))}
       </> : (
         <div className="tp-checking"><Spinner size={14} /> Checking the workspaces…</div>
@@ -178,8 +234,13 @@ export function facts(d: TeleportDestination): string {
   return out.join(' · ');
 }
 
+/** What a destination lacks: none there (copyable or not), or another one. */
+export const missingText = (c: TeleportMissing) =>
+  c.copies || c.none ? `No ${c.title} credentials` : `Different ${c.title} credentials`;
+
+/** `onCopy`: none for another server's workspace (nothing is copied there). */
 function DestinationRow({ d, on, best, onPick, onFix, onCopy }: {
-  d: TeleportDestination; on: boolean; best: boolean; onPick: () => void; onFix: (f: TeleportFix) => void; onCopy: (c: TeleportMissing) => void;
+  d: TeleportDestination; on: boolean; best: boolean; onPick: () => void; onFix: (f: TeleportFix) => void; onCopy?: (c: TeleportMissing) => void;
 }) {
   const ready = isReady(d);
   return (
@@ -199,8 +260,8 @@ function DestinationRow({ d, on, best, onPick, onFix, onCopy }: {
         <Fix icon="cpu" text={d.issue}><Button size="small" onClick={() => onFix('models')}>Models…</Button></Fix>
       )}
       {d.missing.map(c => (
-        <Fix key={c.id} icon="key" text={c.copies ? `No ${c.title} credentials` : `Different ${c.title} credentials`}>
-          {c.copies && <Button size="small" onClick={() => onCopy(c)}>Copy…</Button>}
+        <Fix key={c.id} icon="key" text={missingText(c)}>
+          {c.copies && onCopy && <Button size="small" onClick={() => onCopy(c)}>Copy…</Button>}
           <Button size="small" onClick={() => onFix('credentials')}>Settings…</Button>
         </Fix>
       ))}

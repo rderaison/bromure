@@ -1,5 +1,5 @@
 // DEV / SHOT ONLY: Teleport's window over TeleportPreview's fixture,
-// `?shot=teleport` and `?shot=teleport-going`.
+// `?shot=teleport`, `?shot=teleport-servers` and `?shot=teleport-going`.
 //
 //   node scripts/shot.mjs out.png --dist .build-x --query 'shot=teleport' --w 540 --h 788 --delay 1200
 
@@ -28,8 +28,16 @@ export function TeleportShot({ which }: { which: string }) {
   const model = useMemo(() => {
     const m = new TeleportModel('Payment webhook retries', 'Claude Code', { request: () => new Promise(() => {}), open: () => {}, settings: () => {} });
     const plan = teleportFixture();
+    const going = which === 'teleport-going';
+    // TeleportPreview's other server: one ready, one with no credentials to copy.
+    const server = { id: 'build', name: 'Build server', request: () => new Promise<null>(() => {}), open: () => {}, settings: () => {} };
+    const away = which !== 'teleport-servers' ? [] : [{ server, destinations: [
+      { id: '00000000-0000-4000-8000-0000000000B1', name: 'Nightly', memoryGB: 64, running: true, busy: 0, open: 0, missing: [] },
+      { id: '00000000-0000-4000-8000-0000000000B2', name: 'Release', memoryGB: 16, running: false, busy: 0, open: 0,
+        missing: [{ id: 'git:x', title: 'GitHub · octocat', copies: false, none: true }] },
+    ] }];
     m.show(plan, plan.destinations[0].id, which === 'teleport' ? 'Finish the retry tests, then open a pull request.' : '',
-      which === 'teleport' ? null : { run: '00000000-0000-4000-8000-0000000000AA', to: plan.destinations[0].id, phase: 'copying', percent: 62 });
+      !going ? null : { run: '00000000-0000-4000-8000-0000000000AA', to: plan.destinations[0].id, phase: 'copying', percent: 62 }, away);
     return m;
   }, [which]);
   return <div style={{ position: 'fixed', left: 0, top: 0, bottom: 0, width: 540 }}><TeleportView model={model} close={() => {}} still /></div>;

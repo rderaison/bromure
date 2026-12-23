@@ -98,3 +98,6 @@
   .tp-flow { animation: none; display: none; }
   .tp-row, .tp-box, .tp-fill { transition: none; }
 }
+
+/* Another server's workspaces, under its name (TeleportView's server.rack label). */
+.tp-server { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; font-weight: 600; color: var(--label-secondary); }
