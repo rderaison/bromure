@@ -1388,10 +1388,10 @@ final class RemoteHostController {
         if teleports != hostTeleports { hostTeleports = teleports }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
-        applySessions(snapshot["agentSessions"] as? [[String: Any]])
+        applySessions(snapshot["agentSessions"] as? [Any])
         applyRooms(snapshot["agentRooms"] as? [[String: Any]])
         applyInstructionPresets(snapshot["instructionPresets"] as? [[String: Any]])
-        applyDelegations(snapshot["delegations"] as? [[String: Any]])
+        applyDelegations(snapshot["delegations"] as? [Any])
         lastPendingPrompts = (snapshot["pendingPrompts"] as? [[String: Any]]) ?? []
         applyPendingPrompts(lastPendingPrompts)
         applySubscriptions((snapshot["subscriptions"] as? [String: Any]) ?? [:])
@@ -1988,7 +1988,7 @@ final class RemoteHostController {
 
     private let taskDecoder = SnapshotDecodeMemo<CodingTask>()
     private func applyTasks(_ payload: [String: Any]) {
-        taskStore.mirror(tasks: taskDecoder.decode((payload["tasks"] as? [[String: Any]]) ?? []))
+        taskStore.mirror(tasks: taskDecoder.decode((payload["tasks"] as? [Any]) ?? []))
     }
 
     // MARK: Sessions (the sessions-first home, mirrored)
@@ -2027,7 +2027,7 @@ final class RemoteHostController {
 #endif
 
     private let sessionDecoder = SnapshotDecodeMemo<AgentSession>()
-    private func applySessions(_ list: [[String: Any]]?) {
+    private func applySessions(_ list: [Any]?) {
         guard let list else { supportsSessions = false; return }
         supportsSessions = true
         var mirrored = sessionDecoder.decode(list)
@@ -2158,7 +2158,7 @@ final class RemoteHostController {
     /// Only when present: an older server sends none, and the mirror keeps
     /// what it has rather than reading that as "none".
     private let delegationDecoder = SnapshotDecodeMemo<Delegation>()
-    private func applyDelegations(_ list: [[String: Any]]?) {
+    private func applyDelegations(_ list: [Any]?) {
         guard let list else { return }
         let items = delegationDecoder.decode(list)
         let before = delegationStore.delegations
@@ -10612,31 +10612,67 @@ final class InOrder<Key: Hashable, Value> {
 /// costs on the main thread: a record whose raw form hasn't changed since the
 /// last snapshot keeps its decoded value. What's applied is exactly what a fresh
 /// decode would give.
+///
+/// Even comparing the raw forms added up: with a couple of thousand archived
+/// sessions it was over half of what a change on a busy host cost. A record a
+/// delta didn't touch is the very same object as in the last snapshot
+/// (`StatePatch.apply`), which is told at a glance; only the others are compared.
 final class SnapshotDecodeMemo<T: Decodable> {
-    private var known: [String: (raw: NSDictionary, value: T)] = [:]
+    /// A class: the lists of thousands are rebuilt at every change, and the
+    /// values are big structs to copy.
+    private final class Known {
+        let raw: NSDictionary
+        let value: T
+        init(raw: NSDictionary, value: T) { self.raw = raw; self.value = value }
+    }
+    private var known: [Known] = []
+    /// Where a record is in `known`: by the object itself (which `known`
+    /// keeps alive, so its address is nobody else's), and by its id.
+    private var byObject: [ObjectIdentifier: Int] = [:]
+    private var byID: [String: Int] = [:]
+    /// Records compared in full, not told by identity (tests).
+    private(set) var compared = 0
     private let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
         return d
     }()
 
-    func decode(_ list: [[String: Any]]) -> [T] {
-        var next: [String: (raw: NSDictionary, value: T)] = [:]
+    func decode(_ list: [Any]) -> [T] {
+        var next: [Known] = []
         next.reserveCapacity(list.count)
-        let out = list.compactMap { dict -> T? in
-            let raw = dict as NSDictionary
-            let id = dict["id"] as? String
-            if let id, let hit = known[id], hit.raw.isEqual(raw) {
-                next[id] = hit
-                return hit.value
+        var objects: [ObjectIdentifier: Int] = [:]
+        objects.reserveCapacity(list.count)
+        var ids: [String: Int] = [:]
+        ids.reserveCapacity(list.count)
+        // The usual case: the same records in the same places.
+        for (i, item) in list.enumerated() {
+            guard let raw = item as AnyObject as? NSDictionary else { continue }
+            let object = ObjectIdentifier(raw)
+            let id = raw["id"] as? String
+            var hit: Known?
+            if i < known.count, known[i].raw === raw {
+                hit = known[i]
+            } else if let k = byObject[object] {
+                hit = known[k]
+            } else if let id, let k = byID[id] {
+                compared += 1
+                if known[k].raw.isEqual(raw) { hit = Known(raw: raw, value: known[k].value) }
             }
-            guard let data = try? JSONSerialization.data(withJSONObject: dict),
-                  let value = try? decoder.decode(T.self, from: data) else { return nil }
-            if let id { next[id] = (raw, value) }
-            return value
+            if hit == nil {
+                guard let data = try? JSONSerialization.data(withJSONObject: raw),
+                      let value = try? decoder.decode(T.self, from: data) else { continue }
+                hit = Known(raw: raw, value: value)
+            }
+            guard let kept = hit else { continue }
+            objects[object] = next.count
+            if let id { ids[id] = next.count }
+            next.append(kept)
         }
         known = next
-        return out
+        byObject = objects
+        byID = ids
+        return next.map(\.value)
     }
 }
 

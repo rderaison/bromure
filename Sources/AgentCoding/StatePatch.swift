@@ -96,6 +96,17 @@ enum StatePatch {
         return try? JSONSerialization.data(withJSONObject: body)
     }
 
+    /// A changed object, as one object: what a reader keeps of it can be told
+    /// by identity in the next state (`SnapshotDecodeMemo`). A Swift
+    /// dictionary would be bridged to another one at every look.
+    private static func record(_ object: Object) -> Any {
+        #if canImport(ObjectiveC)
+        return object as NSDictionary
+        #else
+        return object
+        #endif
+    }
+
     /// Apply atomically. Invalid data invalidates this stream's base, so the
     /// caller reconnects and starts from a new whole snapshot.
     static func apply(_ packet: Object, to base: Object) -> Object? {
@@ -115,7 +126,7 @@ enum StatePatch {
                         guard let value = update(object[key], path: path.dropFirst(), op: op) else { return nil }
                         object[key] = value
                     }
-                    return object
+                    return record(object)
                 }
                 guard let i = index(step), var array = node as? [Any], i < array.count,
                       let value = update(array[i], path: path.dropFirst(), op: op) else { return nil }

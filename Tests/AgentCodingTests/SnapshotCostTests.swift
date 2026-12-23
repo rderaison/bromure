@@ -101,6 +101,28 @@ struct SnapshotCostTests {
         #expect(third[1].stamp == second[1].stamp, "only what changed")
     }
 
+    @Test("a delta's untouched records are told by identity, not compared: thousands of archived sessions cost nothing")
+    func untouchedByIdentity() throws {
+        let rows = (0..<500).map { ["id": "s\($0)", "v": $0, "messages": [["text": "x"]]] as [String: Any] }
+        let wire = try JSONSerialization.data(withJSONObject: ["agentSessions": rows])
+        var state = try #require(try JSONSerialization.jsonObject(with: wire) as? [String: Any])
+        let memo = SnapshotDecodeMemo<Counted>()
+        var last = memo.decode(try #require(state["agentSessions"] as? [Any]))
+        for tick in 1...3 {
+            let packet = try JSONSerialization.data(withJSONObject: ["v": 2, "ops": [[["agentSessions", 7, "v"], 1000 + tick]]])
+            let ops = try #require(try JSONSerialization.jsonObject(with: packet) as? [String: Any])
+            state = try #require(StatePatch.apply(ops, to: state))
+            let now = memo.decode(try #require(state["agentSessions"] as? [Any]))
+            #expect(memo.compared == tick, "only the record the delta changed is compared")
+            #expect(now[7].v == 1000 + tick)
+            #expect(zip(now, last).filter { $0.stamp != $1.stamp }.count == 1)
+            last = now
+        }
+        // The same state again (a heartbeat): nothing compared at all.
+        _ = memo.decode(try #require(state["agentSessions"] as? [Any]))
+        #expect(memo.compared == 3)
+    }
+
     @Test("records with no id are always decoded")
     func noID() {
         let memo = SnapshotDecodeMemo<Counted>()
