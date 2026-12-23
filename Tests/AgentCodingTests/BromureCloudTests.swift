@@ -397,4 +397,26 @@ struct BromureCloudTests {
         #expect(m.requests.last?.method == "DELETE" && CloudTokenStore.load(m.base) == nil)
         #expect(CloudServers(file: file).servers.count == 1)
     }
+
+    @Test("Every server busy: asked once, then nothing goes out until the user says so")
+    @MainActor func hold() async throws {
+        let m = MockCloud(); let log = Log()
+        m.stream = { s in
+            log.add(s.request()?.head.components(separatedBy: "\r\n").first ?? "")
+            s.answer(507, ["code": "no_capacity", "error": "full"])
+        }
+        let host = signedIn(m), c = RemoteHostController(host: host)
+        c.start()
+        defer { c.stop() }
+        for _ in 0..<500 where !CloudSleep.isAsleep(host.id) { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(log.all.count == 1 && log.all[0].hasPrefix("GET /state"))
+        guard case .cloud(.answer(let a)) = c.linkPresentation else { Issue.record("shown: \(c.linkPresentation)"); return }
+        #expect(a.isBusy)
+        c.pollOnce()
+        #expect(await Task.detached { CloudDialer.shared.dial(host: host) }.value == nil)
+        try await Task.sleep(nanoseconds: 1_200_000_000)
+        #expect(log.all.count == 1)
+        c.stop()
+        #expect(!CloudSleep.isAsleep(host.id))
+    }
 }

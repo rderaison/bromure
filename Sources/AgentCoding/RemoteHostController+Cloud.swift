@@ -21,6 +21,7 @@ final class CloudMirror {
     /// far future.
     @ObservationIgnored fileprivate var nextAsk = Date.distantPast
     @ObservationIgnored fileprivate var failures = 0
+    @ObservationIgnored fileprivate var held = false
     @ObservationIgnored fileprivate var policy = CloudSleepPolicy(now: Date())
     @ObservationIgnored fileprivate var timer: Timer?
     @ObservationIgnored fileprivate var observers: [NSObjectProtocol] = []
@@ -96,6 +97,11 @@ extension RemoteHostController {
     private func cloudTick() {
         guard let cloud else { return }
         refreshCloud()
+        // Signed in again elsewhere: the connect window, another mirror.
+        if !cloud.asleep, cloud.link.trouble == .signedOut, !cloud.signingIn,
+           let kept = CloudTokenStore.load(cloud.environment.base), !kept.isOver() {
+            retryCloud()
+        }
         if cloud.policy.update(now: Date(), seen: CloudAttention.canSee(cloud.windows()), idle: CloudAttention.idle,
                                busy: cloudBusy, down: cloud.failures > 0) {
             setCloudAsleep(cloud.policy.asleep)
@@ -132,9 +138,28 @@ extension RemoteHostController {
         } else { retryCloud() }
     }
 
+    /// Nothing asks until the user does: not the state feed, not a chat, not
+    /// a terminal in its own process. The gate is the one of sleep.
+    private func holdCloud() {
+        guard let cloud, !cloud.held else { return }
+        cloud.held = true
+        CloudSleep.set(true, host.id)
+        endStateStream()
+        CloudDialer.shared.closeHost(host.id)
+    }
+
+    /// Opened again from the connect window: a hold ends.
+    func resumeCloud() {
+        if cloud?.asleep == true { wakeCloud() } else if cloud?.held == true { retryCloud() }
+    }
+
     /// Asks again now ("Try Again", signed in, woken).
     func retryCloud() {
         guard let cloud else { return }
+        // Signing out forgot it; its terminals look it up.
+        _ = CloudServers.open(cloud.environment)
+        cloud.held = false
+        CloudSleep.set(false, host.id)
         cloud.failures = 0
         cloud.nextAsk = .distantPast
         CloudLink.shared(for: host.id).set { $0 = .init() }
@@ -158,8 +183,7 @@ extension RemoteHostController {
         cloud.failures = ok || said ? 0 : cloud.failures + 1
         let pause = CloudMirror.pause(cloud.link, failures: cloud.failures)
         cloud.nextAsk = pause == .infinity ? .distantFuture : Date().addingTimeInterval(pause)
-        // Nothing asks until the user does: not the state feed either.
-        if pause == .infinity { endStateStream() }
+        if pause == .infinity { holdCloud() }
         return said
     }
 

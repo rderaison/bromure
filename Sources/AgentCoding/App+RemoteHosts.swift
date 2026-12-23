@@ -171,6 +171,7 @@ extension ACAppDelegate {
         FatClientLog.log("openRemoteHost: \(host.connectLabel)")
         if let existing = remoteHostWindows[host.id] {
             existing.makeKeyAndOrderFront(nil)
+            existing.controller.resumeCloud()
             return
         }
         let controller = RemoteHostController(host: host)
