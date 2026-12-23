@@ -35,6 +35,24 @@ class Transfer(unittest.TestCase):
         return subprocess.check_output([sys.executable, "-c", helper.read_text(), mode, self.package, arg],
                                        env=dict(os.environ, HOME=str(self.home)), stderr=subprocess.PIPE).decode().strip()
 
+    def test_a_remote_keeps_no_secret_and_runs_nothing(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("teleport_helper", helper)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for url, kept in {
+            "https://github.com/o/r": "https://github.com/o/r",
+            "https://u:secret@host:8443/o/r": "https://host:8443/o/r",
+            "ssh://git:secret@host:22/o/r": "ssh://git@host:22/o/r",
+            "git@github.com:o/r.git": "git@github.com:o/r.git",
+            "git@host.example:/srv/r": "git@host.example:/srv/r",
+            "https://host/r?token=secret": "", "https://host/r#secret": "",
+            "git@-host:o/r": "", "-user@host:o/r": "", "-host:o/r": "", "git@host:-r": "",
+            "ssh://-host/r": "", "ssh://git@-host/r": "", "ssh://-user@host/r": "",
+            "ext::sh -c true": "", "ext::sh": "", "file:///srv/r": "", "/srv/r": "", "C:/r": "", "": "",
+        }.items():
+            self.assertEqual(module.plain_url(url), kept, url)
+
     def test_layers(self):
         (self.source / "test").write_text("staged")
         self.git("add", ".")

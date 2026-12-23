@@ -49,16 +49,18 @@ def current_head():
 def plain_url(url):
     """A remote's address without any secret in it; "" for one left behind:
     a local path, or a transport that runs a command."""
-    if re.fullmatch(r"([\w.-]+@)?[\w.-]{2,}:(?!//|-)[\w./~+-]+", url) and not url.startswith("-"):
+    if re.fullmatch(r"(\w[\w.-]*@)?\w[\w.-]+:(?!//|-)[\w./~+-]+", url):
         return url  # git@host:owner/project
     try:
         u = urllib.parse.urlsplit(url)
         if u.scheme not in ("https", "http", "ssh") or not u.hostname or u.query or u.fragment:
             return ""
         host = u.netloc.rpartition("@")[2]
+        if host.startswith("-") or (u.username or "").startswith("-"):
+            return ""
         if u.scheme == "ssh" and u.username:
             host = u.username + "@" + host
-        return "" if host.startswith("-") else urllib.parse.urlunsplit((u.scheme, host, u.path, "", ""))
+        return urllib.parse.urlunsplit((u.scheme, host, u.path, "", ""))
     except ValueError:
         return ""
 
