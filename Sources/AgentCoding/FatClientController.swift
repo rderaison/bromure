@@ -64,6 +64,8 @@ final class RemoteHostController {
     private(set) var hostTakesAttachments = false
     /// The host teleports sessions for its clients (`teleport` in `/state`).
     private(set) var hostTeleports = false
+    /// …and an attached machine's, and to and from another server.
+    private(set) var hostTeleportsAcross = false
     /// The agents and Models providers the host knows, as its /state lists them.
     private(set) var hostOffer = HostOffer(agents: nil, providers: nil)
     /// The window asked for the host's history (kept while the host synced
@@ -1386,6 +1388,8 @@ final class RemoteHostController {
         if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
         let teleports = snapshot["teleport"] as? Bool == true
         if teleports != hostTeleports { hostTeleports = teleports }
+        let across = snapshot["teleportAcross"] as? Bool == true
+        if across != hostTeleportsAcross { hostTeleportsAcross = across }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
         applySessions(snapshot["agentSessions"] as? [Any])
@@ -2416,10 +2420,24 @@ final class RemoteHostController {
         return resp.map { ($0.status, $0.json) }
     }
 
-    /// Whether `s` can be teleported from here: a workspace's session, not a
-    /// plain machine's.
+    /// POST /agent-sessions/{id}/teleport (Teleport.swift). A block of a
+    /// repository goes over the bulk lane, with the time it takes.
+    func teleport(_ id: UUID, _ body: [String: Any]) async -> [String: Any]? {
+        guard ["block", "put"].contains(body["op"] as? String) else {
+            return await sessionRequest(id, "teleport", body: body)?.json
+        }
+        let host = self.host
+        let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/teleport"
+        return try? await Task.detached(priority: .userInitiated) {
+            try RemoteTransport.bulkClient(for: host).request("POST", path, body: body, recvTimeoutSeconds: 90)
+        }.value.json
+    }
+
+    /// Whether `s` can be teleported from here. A plain machine's needs a
+    /// host that takes one.
     func teleports(_ s: AgentSession) -> Bool {
-        hostTeleports && !s.isArchived && !s.isSwitchboard && hostOffer.machines[s.profileID] == nil
+        hostTeleports && !s.isArchived && !s.isSwitchboard
+            && (hostTeleportsAcross || hostOffer.machines[s.profileID] == nil)
     }
 
     /// POST /agent-sessions/{id}/worktree — a new session in a git worktree
@@ -5449,6 +5467,24 @@ final class RemoteHostWindow: NSWindow {
     /// opened on General (Finding: "Remote protection cells lose their
     /// requested pane while the editor loads"). An editor already open is
     /// brought forward and switched, as this Mac's is.
+    /// This server, for a session of another one's.
+    var teleportServer: TeleportServer {
+        let c = controller
+        return TeleportServer(id: c.host.id, name: c.host.name, request: { await c.teleport($0, $1) },
+                              open: { [weak self] in self?.showTeleported($0) },
+                              settings: { [weak self] in self?.openTeleportSettings($0, $1) })
+    }
+
+    private func showTeleported(_ new: UUID) {
+        makeKeyAndOrderFront(nil)
+        if controller.sessionStore.session(new) != nil { selectSession(new) }
+        else { pendingSelectSessionID = new; controller.pollOnce() }
+    }
+
+    private func openTeleportSettings(_ id: UUID, _ fix: TeleportFix) {
+        openWorkspaceSettings(id, category: fix == .models ? .localModels : .credentials)
+    }
+
     func openWorkspaceSettings(_ id: Profile.ID, category: EditorCategory) {
         openWorkspaceSettings(id, initialCategory: category)
     }
@@ -7191,15 +7227,10 @@ final class RemoteHostWindow: NSWindow {
             teleport: { [weak self] id in
                 guard let c = self?.controller, let s = c.sessionStore.session(id), c.teleports(s) else { return nil }
                 return { [weak self] in
-                    TeleportWindow.show(s, request: { await c.sessionRequest(id, "teleport", body: $0)?.json },
-                                        open: { [weak self] new in
-                        guard let self else { return }
-                        self.makeKeyAndOrderFront(nil)
-                        if c.sessionStore.session(new) != nil { self.selectSession(new) }
-                        else { self.pendingSelectSessionID = new; c.pollOnce() }
-                    }, settings: { [weak self] pid, fix in
-                        self?.openWorkspaceSettings(pid, category: fix == .models ? .localModels : .credentials)
-                    })
+                    TeleportWindow.show(s, others: { (NSApp.delegate as? ACAppDelegate)?.teleportServers(besides: c.host.id) ?? [] },
+                                        request: { await c.teleport(id, $0) },
+                                        open: { [weak self] in self?.showTeleported($0) },
+                                        settings: { [weak self] in self?.openTeleportSettings($0, $1) })
                 }
             },
             newWorktree: { [weak self] id, req in

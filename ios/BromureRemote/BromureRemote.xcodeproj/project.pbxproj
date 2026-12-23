@@ -163,6 +163,7 @@
 		87E7E20668933BD88F05A9F7 /* TaskTranscriptArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9EAFE4A4D25130FF04AF961 /* TaskTranscriptArchive.swift */; };
 		273ACE71B4D5E451211255EF /* TaskTranscriptWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 397F71D65F9055561BA4C3D0 /* TaskTranscriptWindow.swift */; };
 		6F59C4618B96AEBD86A0BE32 /* Teleport.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6A4A820B128A419F5962B27 /* Teleport.swift */; };
+		6DF0F14615AC5107DDE7EDD1 /* TeleportCrossing.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CC6906CE44E4539FC5C1660 /* TeleportCrossing.swift */; };
 		09DF0194161AFA440691C594 /* TeleportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D658B32AE29D5BC0F556A94 /* TeleportView.swift */; };
 		B57BFBAA9AF42AE0A6EE14FA /* TerminalAppDefaults.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB8D84F5B227BEB930AD0A35 /* TerminalAppDefaults.swift */; };
 		10A774FD067F3F2662C09439 /* TerminalScreens.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ADFC9803F7D69066CAD897C /* TerminalScreens.swift */; };
@@ -372,6 +373,7 @@
 		A9EAFE4A4D25130FF04AF961 /* TaskTranscriptArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskTranscriptArchive.swift"; path = "Sources/BromureRemote/_shared/TaskTranscriptArchive.swift"; sourceTree = "<group>"; };
 		397F71D65F9055561BA4C3D0 /* TaskTranscriptWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskTranscriptWindow.swift"; path = "Sources/BromureRemote/_shared/TaskTranscriptWindow.swift"; sourceTree = "<group>"; };
 		E6A4A820B128A419F5962B27 /* Teleport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Teleport.swift"; path = "Sources/BromureRemote/_shared/Teleport.swift"; sourceTree = "<group>"; };
+		8CC6906CE44E4539FC5C1660 /* TeleportCrossing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TeleportCrossing.swift"; path = "Sources/BromureRemote/_shared/TeleportCrossing.swift"; sourceTree = "<group>"; };
 		2D658B32AE29D5BC0F556A94 /* TeleportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TeleportView.swift"; path = "Sources/BromureRemote/_shared/TeleportView.swift"; sourceTree = "<group>"; };
 		CB8D84F5B227BEB930AD0A35 /* TerminalAppDefaults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalAppDefaults.swift"; path = "Sources/BromureRemote/_shared/TerminalAppDefaults.swift"; sourceTree = "<group>"; };
 		5ADFC9803F7D69066CAD897C /* TerminalScreens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TerminalScreens.swift"; path = "Sources/BromureRemote/_shared/TerminalScreens.swift"; sourceTree = "<group>"; };
@@ -605,6 +607,7 @@
 				A9EAFE4A4D25130FF04AF961 /* TaskTranscriptArchive.swift */,
 				397F71D65F9055561BA4C3D0 /* TaskTranscriptWindow.swift */,
 				E6A4A820B128A419F5962B27 /* Teleport.swift */,
+				8CC6906CE44E4539FC5C1660 /* TeleportCrossing.swift */,
 				2D658B32AE29D5BC0F556A94 /* TeleportView.swift */,
 				CB8D84F5B227BEB930AD0A35 /* TerminalAppDefaults.swift */,
 				5ADFC9803F7D69066CAD897C /* TerminalScreens.swift */,
@@ -892,6 +895,7 @@
 				87E7E20668933BD88F05A9F7 /* TaskTranscriptArchive.swift in Sources */,
 				273ACE71B4D5E451211255EF /* TaskTranscriptWindow.swift in Sources */,
 				6F59C4618B96AEBD86A0BE32 /* Teleport.swift in Sources */,
+				6DF0F14615AC5107DDE7EDD1 /* TeleportCrossing.swift in Sources */,
 				09DF0194161AFA440691C594 /* TeleportView.swift in Sources */,
 				B57BFBAA9AF42AE0A6EE14FA /* TerminalAppDefaults.swift in Sources */,
 				10A774FD067F3F2662C09439 /* TerminalScreens.swift in Sources */,

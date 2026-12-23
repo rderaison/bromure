@@ -1855,8 +1855,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.sessionStageDidChange()
             },
             turnHistory: { [weak self] id in
-                guard let host = self?.acDelegate, let session = host.sessionRecord(id),
-                      host.workspaceUp(session.profileID) != nil else { return nil }
+                guard let host = self?.acDelegate, let session = host.sessionRecord(id), host.canTeleport(session) else { return nil }
                 return { [weak host] in host?.openTurnHistory(sessionID: id) }
             },
             delete: { [weak self] id in
@@ -1869,8 +1868,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.confirmDeleteSession(id)
             },
             teleport: { [weak self] id in
-                guard let host = self?.acDelegate, let session = host.sessionRecord(id),
-                      host.workspaceUp(session.profileID) != nil else { return nil }
+                guard let host = self?.acDelegate, let session = host.sessionRecord(id), host.canTeleport(session) else { return nil }
                 return { [weak host] in host?.showTeleport(from: id) }
             },
             newWorktree: { [weak self] id, req in

@@ -1,4 +1,7 @@
-"""Run inside each VM. Transfer one Git branch and its two layers of edits."""
+"""Run inside each VM. Transfer one Git branch and its two layers of edits.
+
+A package made on an attached Mac or PC (teleport-export.sh) is a tar with
+the same members."""
 import hashlib
 import json
 import os
@@ -7,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import urllib.parse
 import zipfile
@@ -123,6 +127,30 @@ def export(folder, package):
     return package.stat().st_size, digest(package)
 
 
+MEMBERS = ("branch.bundle", "staged", "edits", "ref", "head", "remotes")
+
+
+def members(package):
+    """What a package holds, by name."""
+    if zipfile.is_zipfile(package):
+        with zipfile.ZipFile(package) as z:
+            require(sum(i.file_size for i in z.infolist()) <= LIMIT, "Oversize package.")
+            return {name: z.read(name) for name in MEMBERS}
+    found = {}
+    with tarfile.open(package, "r:") as t:
+        for m in t:
+            require(m.isreg() and m.name in MEMBERS and m.name not in found, "Unexpected package.")
+            require(sum(map(len, found.values())) + m.size <= LIMIT, "Oversize package.")
+            found[m.name] = t.extractfile(m).read()
+    require(set(found) == set(MEMBERS), "Incomplete package.")
+    lines = found["remotes"].decode(errors="replace").splitlines()
+    # A remote it would refuse is left behind.
+    found["remotes"] = json.dumps({
+        name: url for name, _, url in (x.partition(" ") for x in lines)
+        if re.fullmatch(r"\w[\w./-]*", name) and url and url == plain_url(url)}).encode()
+    return found
+
+
 def install(package, expected):
     require(digest(package) == expected, "Incomplete transfer.")
     root = Path(tempfile.mkdtemp(prefix="teleport-", dir=Path.home()))
@@ -131,26 +159,26 @@ def install(package, expected):
         root.chmod(0o755)
         os.umask(0o022)
         os.chdir(root)
-        with zipfile.ZipFile(package) as z, tempfile.TemporaryDirectory() as tmp:
-            require(sum(i.file_size for i in z.infolist()) <= LIMIT, "Oversize package.")
+        z = members(package)
+        with tempfile.TemporaryDirectory() as tmp:
             bundle = Path(tmp) / "branch.bundle"
-            bundle.write_bytes(z.read("branch.bundle"))
-            ref = z.read("ref").decode()
+            bundle.write_bytes(z["branch.bundle"])
+            ref = z["ref"].decode()
             require(ref.startswith("refs/heads/"), "Missing branch.")
             git("check-ref-format", ref)
             git("init", "-q")
             git("symbolic-ref", "HEAD", ref)
-            if z.read("head"):
+            if z["head"]:
                 git("fetch", "--quiet", "--no-tags", str(bundle), ref)
-                require(git("rev-parse", "FETCH_HEAD").strip() == z.read("head"), "Branch changed.")
+                require(git("rev-parse", "FETCH_HEAD").strip() == z["head"], "Branch changed.")
                 git("reset", "--hard", "FETCH_HEAD")
             for name in ("staged", "edits"):
                 patch = Path(tmp) / name
-                patch.write_bytes(z.read(name))
+                patch.write_bytes(z[name])
                 if patch.stat().st_size:
                     flags = ["--index"] if name == "staged" else []
                     git("apply", "--whitespace=nowarn", *flags, str(patch))
-            for name, url in json.loads(z.read("remotes")).items():
+            for name, url in json.loads(z["remotes"]).items():
                 require(re.fullmatch(r"\w[\w./-]*", name) and url == plain_url(url), "Bad remote.")
                 git("remote", "add", name, url)
         return root.name

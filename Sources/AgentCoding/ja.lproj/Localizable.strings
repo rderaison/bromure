@@ -5193,3 +5193,8 @@
 "It goes on if you close this." = "閉じても続行されます。";
 "Getting both workspaces ready…" = "両方のワークスペースを準備中…";
 "Copying the repository · %d%%" = "リポジトリをコピー中 · %d%%";
+"That server can’t take this session. Update Bromure there." = "そのサーバーはこのセッションを受け取れません。そちらのBromureをアップデートしてください。";
+"Too many sessions are being teleported at once. Try again in a moment." = "同時にテレポート中のセッションが多すぎます。しばらくしてからもう一度お試しください。";
+"It was stopped." = "転送は停止されました。";
+"Teleport to “%@” on “%@”?" = "“%2$@”の“%1$@”にテレポートしますか？";
+"You can close this, but keep Bromure open." = "このウインドウは閉じてもかまいませんが、Bromureは開いたままにしてください。";

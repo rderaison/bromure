@@ -12,6 +12,11 @@ extension LinuxSessionHost: TeleportHost {
         return Self.running.withLockedValue { $0.contains(id) } && !workspaceStopping(id)
     }
 
+    // @port ACAppDelegate.teleportMachine(_: Profile.ID)
+    func teleportMachine(_ id: Profile.ID) -> TeleportMachine? {
+        LinuxMachines.shared?.attached[id].map { .init(name: $0.name, connected: $0.connected) }
+    }
+
     // @port-skip linux-only: Daemon.subscribedProviders over the proxy's stores
     func subscribedProviders(for profile: Profile) -> Set<ModelProvider> {
         Daemon.subscribedProviders(daemon?.mitm, for: profile)
@@ -20,6 +25,7 @@ extension LinuxSessionHost: TeleportHost {
     // partial: from the roster's tab
     // @port ACAppDelegate.tabAgentStatus(profileID: Profile.ID, window: Int) h=1ddba26895bbf0a9 @2057f574e
     func tabAgentStatus(profileID: Profile.ID, window: Int) -> AgentStatus? {
-        tabsModel(for: profileID)?.tabs.first { $0.index == window }?.agentStatus
+        if let m = LinuxMachines.shared?.attached[profileID] { return m.hostTabStatus(window: window) }
+        return tabsModel(for: profileID)?.tabs.first { $0.index == window }?.agentStatus
     }
 }

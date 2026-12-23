@@ -3,14 +3,24 @@ import SwiftUI
 // Teleport's window (Teleport.swift): where the session goes, what it needs
 // there, what the fresh agent is told; then the copy as it goes. The same on
 // the Mac that holds the workspaces, on a remote Mac, an iPhone and an iPad.
+// A Mac also offers the workspaces of the other servers it's connected to.
 
 /// What to open in a destination's settings.
 enum TeleportFix { case models, credentials }
 
+/// A workspace, on the session's own server (nil) or another.
+struct TeleportPlace: Hashable {
+    var server: UUID?
+    var id: UUID
+}
+
 @MainActor
 final class TeleportModel: ObservableObject {
+    private let session: UUID?
     let title: String
     let agent: String
+    /// The other servers connected to now.
+    private let others: () -> [TeleportServer]
     /// One call to the host (POST …/teleport); nil: no answer.
     private let request: ([String: Any]) async -> [String: Any]?
     /// Show the session it started.
@@ -20,21 +30,40 @@ final class TeleportModel: ObservableObject {
 
     @Published private(set) var plan: TeleportPlan?
     @Published private(set) var required: Set<String> = []
-    @Published var picked: UUID?
+    /// The other servers' workspaces, as last heard.
+    @Published private(set) var away: [(server: TeleportServer, destinations: [TeleportPlan.Destination])] = []
+    @Published var picked: TeleportPlace?
     @Published var handoff = ""
     @Published private(set) var note: String?
     @Published private(set) var status: TeleportStatus?
     @Published private(set) var reading = false
     private var checked = false
 
-    init(title: String, agent: String, request: @escaping ([String: Any]) async -> [String: Any]?,
+    init(session: UUID? = nil, title: String, agent: String, others: @escaping () -> [TeleportServer] = { [] },
+         request: @escaping ([String: Any]) async -> [String: Any]?,
          open: @escaping (UUID) -> Void, settings: @escaping (UUID, TeleportFix) -> Void) {
-        self.title = title; self.agent = agent
+        self.session = session; self.title = title; self.agent = agent; self.others = others
         self.request = request; self.open = open; self.settings = settings
     }
 
     var running: Bool { status?.over == false }
-    var destination: TeleportPlan.Destination? { plan?.destinations.first { $0.id == picked && $0.ready } }
+    /// To another server: carried by this client.
+    private var crossing: TeleportCrossing? { session.flatMap { TeleportCrossing.going[$0] } }
+    var crosses: Bool { crossing != nil }
+
+    private func at(_ p: TeleportPlace?) -> TeleportPlan.Destination? {
+        guard let p else { return nil }
+        let list = p.server == nil ? plan?.destinations : away.first { $0.server.id == p.server }?.destinations
+        return list?.first { $0.id == p.id }
+    }
+    var destination: TeleportPlan.Destination? { at(picked).flatMap { $0.ready ? $0 : nil } }
+    /// The other server picked.
+    var server: TeleportServer? { away.first { $0.server.id == picked?.server }?.server }
+    /// Where the one under way goes.
+    var goingTo: String {
+        if let c = crossing { return c.destination }
+        return plan?.destinations.first { $0.id == status?.to }?.name ?? ""
+    }
     var best: UUID? {
         let ranked = TeleportPlan.ranked(plan?.destinations ?? [])
         return ranked.count > 1 ? ranked.first?.id : nil
@@ -50,6 +79,7 @@ final class TeleportModel: ObservableObject {
     }
 
     func load() async {
+        if status == nil, let c = crossing, !c.status.over { status = c.status }
         let asked = required, first = plan == nil
         guard let r = await request(first ? ["op": "plan"] : ["op": "plan", "required": asked.sorted()]) else {
             if first { note = NSLocalizedString("The host didn’t answer. Trying again…", comment: "teleport") }
@@ -67,12 +97,37 @@ final class TeleportModel: ObservableObject {
             note = nil
             // One place to go: nothing to choose.
             let ready = p.destinations.filter(\.ready)
-            if p.destinations.count == 1, let only = ready.first { picked = only.id }
+            if p.destinations.count == 1, let only = ready.first, p.tool == nil || others().isEmpty {
+                picked = TeleportPlace(id: only.id)
+            }
         }
         if p != plan { plan = p }
         // Closed while it copied, or begun on another device: show it.
         if status == nil, let going = p.going { status = going }
-        if let picked, p.destinations.first(where: { $0.id == picked })?.ready != true { self.picked = nil }
+        await loadAway(p)
+        if picked != nil, destination == nil { picked = nil }
+    }
+
+    private func loadAway(_ p: TeleportPlan) async {
+        guard let tool = p.tool else { return }
+        let servers = others()
+        away.removeAll { a in !servers.contains { $0.id == a.server.id } }
+        let needs = p.options.filter { required.contains($0.id) }.map(TeleportWire.json)
+        // Each when it answers; one that doesn't holds none of the others up.
+        await withTaskGroup(of: Void.self) { group in
+            for s in servers {
+                group.addTask { @MainActor in
+                    guard let r = await s.request(UUID(), ["op": "destinations", "tool": tool, "needs": needs]),
+                          let list = TeleportWire.read([TeleportPlan.Destination].self, r["destinations"]) else { return }
+                    if let i = self.away.firstIndex(where: { $0.server.id == s.id }) {
+                        if self.away[i].destinations != list { self.away[i].destinations = list }
+                    } else if !list.isEmpty {
+                        self.away.append((s, list))
+                        self.away.sort { $0.server.name.localizedStandardCompare($1.server.name) == .orderedAscending }
+                    }
+                }
+            }
+        }
     }
 
     func need(_ id: String, _ on: Bool) {
@@ -87,7 +142,7 @@ final class TeleportModel: ObservableObject {
                                    "from": from, "name": d.name, "title": c.title])
             note = r == nil ? NSLocalizedString("The host didn’t answer.", comment: "teleport") : r?["error"] as? String
             await load()
-            if note == nil, plan?.destinations.first(where: { $0.id == d.id })?.ready == true { picked = d.id }
+            if note == nil, plan?.destinations.first(where: { $0.id == d.id })?.ready == true { picked = TeleportPlace(id: d.id) }
         }
     }
 
@@ -107,6 +162,13 @@ final class TeleportModel: ObservableObject {
 
     func start() {
         guard let d = destination, !running else { return }
+        if let server, let session, let plan, let tool = plan.tool {
+            note = nil
+            status = TeleportCrossing.start(session, from: request, to: server, d, tool: tool,
+                                            needs: plan.options.filter { required.contains($0.id) },
+                                            required: required.sorted(), checked: checked, title: title, message: handoff).status
+            return
+        }
         let run = UUID()
         note = nil
         status = TeleportStatus(run: run, to: d.id, phase: .waking)
@@ -123,6 +185,15 @@ final class TeleportModel: ObservableObject {
     }
 
     private func followRun() async {
+        if let c = crossing, let session {
+            status = c.status
+            guard c.status.over else { return }
+            TeleportCrossing.forget(session)
+            if let more = c.status.required { required.formUnion(more); checked = true }
+            if c.status.phase == .failed { failed(c.status.why ?? "") }
+            if let new = c.status.session { c.server.open(new) }
+            return
+        }
         guard let run = status?.run, let r = await request(["op": "status", "run": run.uuidString]) else { return }
         // Not begun yet: `start` is still on its way.
         if r["error"] as? String == "unknown run", status?.phase == .waking { return }
@@ -149,8 +220,10 @@ final class TeleportModel: ObservableObject {
 
     #if os(macOS)
     /// For the pictures (`__shot-ui teleport…`).
-    func show(plan: TeleportPlan, picked: UUID?, handoff: String, status: TeleportStatus?) {
-        self.plan = plan; required = Set(plan.required); self.picked = picked
+    func show(plan: TeleportPlan, picked: UUID?, handoff: String, status: TeleportStatus?,
+              away: [(server: TeleportServer, destinations: [TeleportPlan.Destination])] = []) {
+        self.away = away
+        self.plan = plan; required = Set(plan.required); self.picked = picked.map { TeleportPlace(id: $0) }
         self.handoff = handoff; self.status = status
     }
     #endif
@@ -168,7 +241,7 @@ struct TeleportView: View {
             header.padding(.horizontal, 22).padding(.top, 22).padding(.bottom, 16)
             if let s = model.status {
                 TeleportProgress(status: s, from: model.plan?.from ?? "",
-                                 to: model.plan?.destinations.first { $0.id == s.to }?.name ?? "")
+                                 to: model.goingTo)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
@@ -195,13 +268,21 @@ struct TeleportView: View {
         } message: {
             Text(NSLocalizedString("Agents there will be able to use them. The copy keeps its approval settings, and stays even if you don’t teleport.", comment: "teleport: copy credentials"))
         }
-        .alert(String(format: NSLocalizedString("Teleport to “%@”?", comment: "teleport: workspace"), model.destination?.name ?? ""),
+        .alert(question,
                isPresented: $asking) {
             Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) {}
             Button(NSLocalizedString("Teleport", comment: "teleport")) { model.start() }
         } message: {
             Text(NSLocalizedString("The branch, its whole history and every file Git doesn’t ignore are copied there, any secrets in them included.", comment: "teleport: confirm"))
         }
+    }
+
+    private var question: String {
+        let name = model.destination?.name ?? ""
+        guard let server = model.server else {
+            return String(format: NSLocalizedString("Teleport to “%@”?", comment: "teleport: workspace"), name)
+        }
+        return String(format: NSLocalizedString("Teleport to “%@” on “%@”?", comment: "teleport: workspace, server"), name, server.name)
     }
 
     private var header: some View {
@@ -230,11 +311,16 @@ struct TeleportView: View {
         VStack(alignment: .leading, spacing: 8) {
             label(NSLocalizedString("Where to", comment: "teleport"))
             if let plan = model.plan {
-                if plan.destinations.isEmpty {
+                if plan.destinations.isEmpty, model.away.isEmpty {
                     Text(NSLocalizedString("There’s no other workspace yet. Create one first.", comment: "teleport"))
                         .font(.system(size: 13)).foregroundStyle(.secondary).padding(.vertical, 8)
                 }
                 ForEach(plan.destinations) { row($0) }
+                ForEach(model.away.filter { !$0.destinations.isEmpty }, id: \.server.id) { a in
+                    Label(a.server.name, systemImage: "server.rack")
+                        .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.top, 8)
+                    ForEach(a.destinations) { row($0, on: a.server) }
+                }
             } else {
                 HStack(spacing: 9) {
                     ProgressView().controlSize(.small)
@@ -245,10 +331,12 @@ struct TeleportView: View {
         }
     }
 
-    private func row(_ d: TeleportPlan.Destination) -> some View {
-        let on = model.picked == d.id && d.ready
+    private func row(_ d: TeleportPlan.Destination, on server: TeleportServer? = nil) -> some View {
+        let place = TeleportPlace(server: server?.id, id: d.id)
+        let on = model.picked == place && d.ready
+        let settings = server?.settings ?? model.settings
         return VStack(alignment: .leading, spacing: 9) {
-            Button { model.picked = d.id } label: {
+            Button { model.picked = place } label: {
                 HStack(spacing: 11) {
                     Image(systemName: on ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 17))
@@ -256,7 +344,7 @@ struct TeleportView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 7) {
                             Text(d.name).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
-                            if d.id == model.best {
+                            if server == nil, d.id == model.best {
                                 Text(NSLocalizedString("Best fit", comment: "teleport: suggested workspace"))
                                     .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Color.accentColor)
                                     .padding(.horizontal, 6).padding(.vertical, 2)
@@ -275,17 +363,17 @@ struct TeleportView: View {
             .accessibilityAddTraits(on ? .isSelected : [])
             if let issue = d.issue {
                 fix(issue, icon: "cpu") {
-                    Button(NSLocalizedString("Models…", comment: "teleport: open the workspace's models")) { model.settings(d.id, .models) }
+                    Button(NSLocalizedString("Models…", comment: "teleport: open the workspace's models")) { settings(d.id, .models) }
                 }
             }
             ForEach(d.missing) { c in
-                fix(String(format: c.copies ? NSLocalizedString("No %@ credentials", comment: "teleport: service")
+                fix(String(format: c.copies || c.none == true ? NSLocalizedString("No %@ credentials", comment: "teleport: service")
                                             : NSLocalizedString("Different %@ credentials", comment: "teleport: service"), c.title),
                     icon: "key") {
                     if c.copies {
                         Button(NSLocalizedString("Copy…", comment: "teleport: copy credentials")) { copying = (c, d) }
                     }
-                    Button(NSLocalizedString("Settings…", comment: "teleport: open the workspace's credentials")) { model.settings(d.id, .credentials) }
+                    Button(NSLocalizedString("Settings…", comment: "teleport: open the workspace's credentials")) { settings(d.id, .credentials) }
                 }
             }
         }
@@ -378,7 +466,8 @@ struct TeleportView: View {
             }
             HStack(spacing: 10) {
                 if model.running {
-                    Text(NSLocalizedString("It goes on if you close this.", comment: "teleport: under way"))
+                    Text(model.crosses ? NSLocalizedString("You can close this, but keep Bromure open.", comment: "teleport: under way, carried by this app")
+                                       : NSLocalizedString("It goes on if you close this.", comment: "teleport: under way"))
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -470,12 +559,17 @@ final class TeleportWindow: NSObject, NSWindowDelegate {
     private let window: NSWindow
     private let id: UUID
 
-    static func show(_ s: AgentSession, request: @escaping ([String: Any]) async -> [String: Any]?,
+    static func show(_ s: AgentSession, others: @escaping () -> [TeleportServer], request: @escaping ([String: Any]) async -> [String: Any]?,
                      open: @escaping (UUID) -> Void, settings: @escaping (UUID, TeleportFix) -> Void) {
         if let w = shown[s.id] { w.window.makeKeyAndOrderFront(nil); return }
         let id = s.id
-        let model = TeleportModel(title: s.title, agent: s.tool.displayName, request: request,
-                                  open: { new in shown[id]?.window.close(); open(new) }, settings: settings)
+        // Another server's `open` too is this window's end.
+        func closing(_ s: TeleportServer) -> TeleportServer {
+            TeleportServer(id: s.id, name: s.name, request: s.request,
+                           open: { new in shown[id]?.window.close(); s.open(new) }, settings: s.settings)
+        }
+        let model = TeleportModel(session: id, title: s.title, agent: s.tool.displayName, others: { others().map(closing) },
+                                  request: request, open: { new in shown[id]?.window.close(); open(new) }, settings: settings)
         let w = TeleportWindow(id: id, model: model, title: s.title)
         shown[id] = w
         w.window.makeKeyAndOrderFront(nil)
@@ -503,7 +597,7 @@ final class TeleportWindow: NSObject, NSWindowDelegate {
 }
 
 enum TeleportPreview {
-    /// `__shot-ui teleport`, `teleport-going`.
+    /// `__shot-ui teleport`, `teleport-servers`, `teleport-going`.
     @MainActor static func view(_ which: String) -> (AnyView, NSSize) {
         func d(_ name: String, _ gb: Int, up: Bool, busy: Int = 0, open: Int = 0, issue: String? = nil,
                missing: [TeleportPlan.Missing] = []) -> TeleportPlan.Destination {
@@ -518,9 +612,13 @@ enum TeleportPreview {
         model.show(plan: TeleportPlan(from: "API", options: [.init(id: "git:x", title: "GitHub · octocat"), .init(id: "linear", title: "Linear")],
                                       required: ["git:x"], checked: true, destinations: list),
                    picked: list[0].id, handoff: which == "teleport" ? "Finish the retry tests, then open a pull request." : "",
-                   status: which == "teleport" ? nil : TeleportStatus(run: UUID(), to: list[0].id, phase: .copying, percent: 62))
+                   status: which != "teleport-going" ? nil : TeleportStatus(run: UUID(), to: list[0].id, phase: .copying, percent: 62),
+                   away: which != "teleport-servers" ? [] : [
+                       (TeleportServer(id: UUID(), name: "Build server", request: { _, _ in nil }, open: { _ in }, settings: { _, _ in }),
+                        [d("Nightly", 64, up: true), d("Release", 16, up: false,
+                                                      missing: [.init(id: "git:x", title: "GitHub · octocat", copies: false, none: true)])])])
         return (AnyView(ZStack { Color(nsColor: .windowBackgroundColor); TeleportView(model: model, close: {}) }),
-                NSSize(width: 540, height: which == "teleport" ? 760 : 460))
+                NSSize(width: 540, height: which == "teleport-going" ? 460 : which == "teleport" ? 760 : 960))
     }
 }
 #endif

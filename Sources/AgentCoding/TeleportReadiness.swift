@@ -1,3 +1,8 @@
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 import Foundation
 
 /// Inspect the launch profile, including inherited Models and workspace overrides.
@@ -63,6 +68,30 @@ enum TeleportReadiness {
             except ValueError: pass
         """#
         return "python3 -c " + BranchMergeCommands.q(script) + " " + BranchMergeCommands.q(SessionHome.guestPath(cwd))
+    }
+
+    /// `hostCommand` for an attached Mac or PC, which may have no Python.
+    static func machineHostCommand(_ cwd: String) -> String {
+        "cd " + BranchMergeCommands.q(SessionHome.guestPath(cwd)) + " && git rev-parse --git-dir >/dev/null && "
+            + #"{ git config --local --get-regexp '^remote\..*\.(url|pushurl)$' || true; } "#
+            + #"| sed -nE 's#^[^ ]+ https://([^/@]*@)?([A-Za-z0-9.-]+)(:[0-9]+)?(/.*)?$#\2#p'"#
+    }
+
+    /// An attached machine as a source. Its own credentials are its own (its
+    /// keychain, its sign-ins): what a workspace needs in their place is one
+    /// for each host its repository is on.
+    static func machine(named name: String, hosts: Set<String>) -> Profile {
+        var p = Profile(name: name, tool: .claude, authMode: .token)
+        p.gitHTTPSCredentials = hosts.sorted().map {
+            GitHTTPSCredential(id: stableID($0), host: $0, username: "", token: TeleportNeed.placeholder)
+        }
+        return p
+    }
+
+    /// The same id for the same host each time it's asked.
+    private static func stableID(_ host: String) -> UUID {
+        let b = Array(SHA256.hash(data: Data(host.utf8)))
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
     }
 
     static func suggested(in source: Profile, hosts: Set<String>) -> Set<CredentialRef> {
@@ -176,5 +205,70 @@ extension Profile {
         default: return false
         }
         return true
+    }
+}
+
+extension TeleportNeed {
+    /// Where a secret would be: only that there is one matters.
+    static let placeholder = "-"
+
+    init?(_ ref: CredentialRef, in p: Profile) {
+        switch ref {
+        case .git(let id):
+            guard let c = p.gitHTTPSCredentials.first(where: { $0.id == id }) else { return nil }
+            self.init(kind: .git, host: c.host)
+        case .docker(let id):
+            guard let c = p.dockerRegistries.first(where: { $0.id == id }) else { return nil }
+            self.init(kind: .docker, host: c.host)
+        case .manual(let id):
+            guard let c = p.manualTokens.first(where: { $0.id == id }) else { return nil }
+            self.init(kind: .manual, name: c.name, variables: ([c.envVarName] + c.envVarAliases).filter { !$0.isEmpty },
+                      hosts: c.hostFilters, paths: c.pathFilters)
+        case .database(let id):
+            guard let c = p.httpDatabases.first(where: { $0.id == id }) else { return nil }
+            self.init(kind: .database, host: c.host, name: c.name, variables: c.envVars, engine: c.engine.rawValue, port: c.port)
+        case .aws: self.init(kind: .aws)
+        case .twilio: self.init(kind: .twilio)
+        case .linear: self.init(kind: .linear)
+        case .digitalOcean: self.init(kind: .digitalOcean)
+        default: return nil
+        }
+    }
+
+    /// Stand it in for the other server's workspace, which this one is
+    /// compared with (`teleportStatus`).
+    func add(to p: inout Profile) -> CredentialRef? {
+        let id = UUID(), some = Self.placeholder
+        switch kind {
+        case .git:
+            p.gitHTTPSCredentials.append(.init(id: id, host: host ?? "", username: "", token: some))
+            return .git(id)
+        case .docker:
+            p.dockerRegistries.append(.init(id: id, host: host ?? "", username: some, password: some))
+            return .docker(id)
+        case .manual:
+            let names = variables ?? []
+            p.manualTokens.append(.init(id: id, name: name ?? "", realValue: some, envVarName: names.first ?? "",
+                                        hostFilters: hosts ?? [], pathFilters: paths ?? [],
+                                        envVarAliases: Array(names.dropFirst())))
+            return .manual(id)
+        case .database:
+            guard let engine = engine.flatMap(HTTPDatabaseEndpoint.Engine.init(rawValue:)) else { return nil }
+            p.httpDatabases.append(.init(id: id, name: name ?? "", engine: engine, host: host ?? "", username: some,
+                                         secret: some, envVars: variables ?? [], port: port))
+            return .database(id)
+        case .aws:
+            p.awsCredentials = .init(accessKeyID: some, secretAccessKey: some)
+            return .aws
+        case .twilio:
+            p.twilioCredential = .init(sid: some, secret: some)
+            return .twilio
+        case .linear:
+            p.linearToken = some
+            return .linear
+        case .digitalOcean:
+            p.digitalOceanToken = some
+            return .digitalOcean
+        }
     }
 }

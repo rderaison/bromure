@@ -1278,6 +1278,7 @@ public actor Daemon {
             "taskAttachments": true,
             // Teleports a session for a client (Teleport.swift).
             "teleport": true,
+            "teleportAcross": true,
             // A server has no window, so no grid (macOS without a window).
             "gridLayout": ["cells": .array([])],
             // Ordering for clients: the generation grows within one daemon

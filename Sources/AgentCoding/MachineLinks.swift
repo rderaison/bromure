@@ -659,7 +659,8 @@ final class MachineLinkHub: @unchecked Sendable {
             let key = (body["id"] as? String ?? "").uppercased()
             return fragments.first { $0.value.sessionIDs.contains(key) }?.key
         }
-        if p.hasPrefix("/agent-sessions/"), let sid = parts.dropFirst().first {
+        // Teleport is this host's own, whatever holds the session.
+        if p.hasPrefix("/agent-sessions/"), parts.last != "teleport", let sid = parts.dropFirst().first {
             let key = (String(sid).removingPercentEncoding ?? String(sid)).uppercased()
             return fragments.first { $0.value.sessionIDs.contains(key) }?.key
         }

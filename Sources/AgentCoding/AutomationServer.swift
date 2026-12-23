@@ -2829,6 +2829,7 @@ final class ACAutomationServer {
                 "taskAttachments": true,
                 // Teleports a session for a client (Teleport.swift).
                 "teleport": true,
+                "teleportAcross": true,
             ]
             // Only present while a client-initiated registration is in flight.
             if let reg = self.onPendingRegistration?() { d["pendingRegistration"] = reg }

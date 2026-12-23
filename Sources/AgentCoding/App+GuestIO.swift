@@ -293,7 +293,8 @@ extension ACAppDelegate {
     /// itself failed; returns the raw response dict otherwise.
     func guestFileOp(profileID: Profile.ID, op: [String: Any],
                      timeout: Int = 30) async throws -> [String: Any] {
-        try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
+        if let m = attachedMachines[profileID] { return try await m.hostFileOp(op, timeout: timeout) }
+        return try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
     }
 
     /// One JSON request on the guest's vsock shell channel (a file op, a

@@ -4807,3 +4807,8 @@
 "It goes on if you close this." = "It goes on if you close this.";
 "Getting both workspaces ready…" = "Getting both workspaces ready…";
 "Copying the repository · %d%%" = "Copying the repository · %d%%";
+"That server can’t take this session. Update Bromure there." = "That server can’t take this session. Update Bromure there.";
+"Too many sessions are being teleported at once. Try again in a moment." = "Too many sessions are being teleported at once. Try again in a moment.";
+"It was stopped." = "It was stopped.";
+"Teleport to “%@” on “%@”?" = "Teleport to “%@” on “%@”?";
+"You can close this, but keep Bromure open." = "You can close this, but keep Bromure open.";

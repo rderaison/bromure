@@ -5193,3 +5193,8 @@
 "It goes on if you close this." = "关闭后仍会继续。";
 "Getting both workspaces ready…" = "正在准备两个工作区…";
 "Copying the repository · %d%%" = "正在复制仓库 · %d%%";
+"That server can’t take this session. Update Bromure there." = "该服务器无法接收此会话。请更新那里的 Bromure。";
+"Too many sessions are being teleported at once. Try again in a moment." = "同时传送的会话过多。请稍后再试。";
+"It was stopped." = "传输已停止。";
+"Teleport to “%@” on “%@”?" = "传送到“%2$@”上的“%1$@”？";
+"You can close this, but keep Bromure open." = "可以关闭此窗口，但请保持 Bromure 打开。";

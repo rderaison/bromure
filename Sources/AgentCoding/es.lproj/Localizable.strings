@@ -5195,3 +5195,8 @@
 "It goes on if you close this." = "Continúa aunque cierres esto.";
 "Getting both workspaces ready…" = "Preparando ambos espacios de trabajo…";
 "Copying the repository · %d%%" = "Copiando el repositorio · %d %%";
+"That server can’t take this session. Update Bromure there." = "Ese servidor no puede recibir esta sesión. Actualiza Bromure allí.";
+"Too many sessions are being teleported at once. Try again in a moment." = "Se están teletransportando demasiadas sesiones a la vez. Inténtalo de nuevo en un momento.";
+"It was stopped." = "La transferencia se detuvo.";
+"Teleport to “%@” on “%@”?" = "¿Teletransportar a «%@» en «%@»?";
+"You can close this, but keep Bromure open." = "Puedes cerrar esta ventana, pero deja Bromure abierto.";

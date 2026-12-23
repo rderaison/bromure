@@ -131,6 +131,7 @@ SHARED = [
     "Subagents.swift",           # the agents an agent started: the reader and its model
     "SubagentsPanel.swift",      # …and the panel that shows them
     "Teleport.swift",            # a session's branch to another workspace: what the host says of it
+    "TeleportCrossing.swift",    # …and one on its way to another server
     "TeleportView.swift",        # …and its window
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
