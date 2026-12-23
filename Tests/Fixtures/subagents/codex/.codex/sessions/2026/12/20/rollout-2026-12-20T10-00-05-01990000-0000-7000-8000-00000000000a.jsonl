@@ -1,0 +1,8 @@
+{"timestamp":"2026-12-20T10:00:05.000Z","type":"session_meta","payload":{"id":"01990000-0000-7000-8000-00000000000a","timestamp":"2026-12-20T10:00:05.000Z","cwd":"/w","parent_thread_id":"01990000-0000-7000-8000-000000000001","agent_path":"/root/map_checkout","agent_role":"explorer","source":{"subagent":{"thread_spawn":{"parent_thread_id":"01990000-0000-7000-8000-000000000001","depth":1,"agent_path":"/root/map_checkout","agent_role":"explorer","agent_nickname":"Ada"}}},"subagent_history_start_ordinal":3}}
+{"timestamp":"2026-12-20T10:00:05.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"old","arguments":"{\"cmd\":\"not mine\"}"},"ordinal":1}
+{"timestamp":"2026-12-20T10:00:05.000Z","type":"turn_context","payload":{"model":"gpt-6-codex"},"ordinal":3}
+{"timestamp":"2026-12-20T10:00:06.000Z","type":"event_msg","payload":{"type":"task_started"},"ordinal":4}
+{"timestamp":"2026-12-20T10:00:07.000Z","type":"response_item","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":"{\"cmd\":\"rg applyDiscount\"}"},"ordinal":5}
+{"timestamp":"2026-12-20T10:00:08.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"c1","output":"ok"},"ordinal":6}
+{"timestamp":"2026-12-20T10:00:09.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":4200}}},"ordinal":7}
+{"timestamp":"2026-12-20T10:00:12.000Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Applied twice."},"ordinal":8}

@@ -221,6 +221,9 @@ export function codexFragment(since: number, varName: string): string {
     + "| xargs -r ls -t 2>/dev/null | head -24); do "
     + "head -c 8192 \"$c\" 2>/dev/null "
     + "| grep -qF -e \"\\\"cwd\\\":\\\"$d\\\"\" -e \"\\\"cwd\\\":\\\"$r\\\"\" "
+    // Not a subagent's: it works in the same folder, and is the one being
+    // written while its parent waits.
+    + "&& ! head -c 8192 \"$c\" 2>/dev/null | grep -qF '\"source\":{\"subagent\"' "
     + "&& { " + varName + "=\"$c\"; break; }; done; ";
 }
 
@@ -231,9 +234,11 @@ export function grokFragment(path: string, since: number, varName: string): stri
     + "ge=$(python3 -c 'import urllib.parse,sys;"
     + "print(urllib.parse.quote(sys.argv[1],safe=\"\"))' \"$r\" 2>/dev/null); "
     + "[ -n \"$ge\" ] && g2=\"$HOME/.grok/sessions/$ge\"; fi; "
-    + varName + "=$(find \"$g1\" ${g2:+\"$g2\"} -maxdepth 2 -name updates.jsonl "
+    // Not a subagent's session, kept beside its parent's.
+    + varName + "=\"\"; for c in $(find \"$g1\" ${g2:+\"$g2\"} -maxdepth 2 -name updates.jsonl "
     + "-newermt @" + findEpoch(since) + " 2>/dev/null | sort -u | xargs -r ls -t 2>/dev/null "
-    + "| head -1); ";
+    + "| head -24); do grep -qE '\"session_kind\": *\"subagent' \"${c%/*}/summary.json\" 2>/dev/null "
+    + "|| { " + varName + "=\"$c\"; break; }; done; ";
 }
 
 /** `$kb`/`$kh`/`$kr`: Kimi's workspace-bucket slug and hashes for `$d`/`$r`. */

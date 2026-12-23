@@ -1,0 +1,3 @@
+{"type":"session","timestamp":"2026-12-20T10:00:05.000Z"}
+{"type":"session_init","task":"Fix it","agent":"task"}
+{"type":"message","timestamp":"2026-12-20T10:01:40.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"o1","name":"bash","arguments":{"command":"npm test"}}]}}

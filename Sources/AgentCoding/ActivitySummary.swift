@@ -71,9 +71,10 @@ enum ActivitySummary {
             return .edit
         case "grep", "glob", "find", "search", "ls", "list", "list_dir", "toolsearch", "codebase_search", "rg":
             return .search
-        case "webfetch", "websearch", "fetch", "web_search", "browse", "web_fetch":
+        case "webfetch", "websearch", "fetch", "web_search", "browse", "web_fetch", "web_extract":
             return .web
-        case "task", "agent", "subagent", "spawn_agent":
+        case "task", "agent", "subagent", "spawn_agent", "spawn_subagent", "subagent_spawn", "delegate_task",
+             "agentswarm", "workflow":
             return .agent
         default:
             return .other

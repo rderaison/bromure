@@ -1,0 +1,5 @@
+{
+ "agentType": "worker",
+ "description": "Read the docs",
+ "toolUseId": "call-c"
+}

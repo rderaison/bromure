@@ -5143,3 +5143,14 @@
 "Leave this one out" = "Excluir este";
 "Include this one" = "Incluir este";
 "Group messages one answer settles" = "Agrupar lo que se resuelve con una sola respuesta";
+"Subagents" = "Subagentes";
+"Subagent" = "Subagente";
+"%1$d of %2$d done" = "%1$d de %2$d listos";
+"Finished with errors" = "Terminado con errores";
+"Split into %d tasks" = "Dividido en %d tareas";
+"Elapsed" = "Duración";
+"Steps" = "Pasos";
+"Tokens" = "Tokens";
+"Expanded" = "Expandido";
+"Collapsed" = "Contraído";
+"Stopped" = "Detenido";

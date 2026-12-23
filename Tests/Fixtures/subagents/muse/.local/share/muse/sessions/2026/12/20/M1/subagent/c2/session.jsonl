@@ -1,0 +1,2 @@
+{"recorded_at":1797760807000000,"payload_type":"runtime.session","payload":{"event":{"kind":"started"}}}
+{"recorded_at":1797760900000000,"payload_type":"runtime.session","payload":{"event":{"kind":"assistant_tool_calls_committed","tool_calls":[{"call_id":"m1","name":"bash","args":{"command":"npm test"}}]}}}

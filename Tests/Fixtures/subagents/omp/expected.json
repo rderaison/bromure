@@ -1,0 +1,68 @@
+{
+ "agents": [
+  {
+   "calls": 1,
+   "end": 0,
+   "error": "",
+   "id": "Fixer",
+   "kind": "task",
+   "model": "",
+   "parent": "",
+   "start": 1797760805000,
+   "state": "running",
+   "steps": [
+    {
+     "d": "npm test",
+     "n": "bash",
+     "r": 1
+    }
+   ],
+   "text": "",
+   "title": "Fix the discount",
+   "tokens": 0
+  },
+  {
+   "calls": 1,
+   "end": 1797760820000,
+   "error": "",
+   "id": "Mapper",
+   "kind": "explore",
+   "model": "claude-opus-5-6",
+   "parent": "",
+   "start": 1797760805000,
+   "state": "done",
+   "steps": [
+    {
+     "d": "applyDiscount",
+     "n": "search"
+    }
+   ],
+   "text": "Applied twice.",
+   "title": "Map the checkout flow",
+   "tokens": 1200
+  },
+  {
+   "calls": 1,
+   "end": 1797760850000,
+   "error": "",
+   "id": "Mapper.Reader",
+   "kind": "quick",
+   "model": "",
+   "parent": "Mapper",
+   "start": 1797760808000,
+   "state": "cancelled",
+   "steps": [
+    {
+     "d": "/w/a.test.ts",
+     "e": 1,
+     "n": "read"
+    }
+   ],
+   "text": "",
+   "title": "Read the tests",
+   "tokens": 0
+  }
+ ],
+ "now": 1797760910000,
+ "v": 1
+}

@@ -30,7 +30,7 @@ final class TranscriptFeed {
     /// history has aged out and the budget comes back down.
     private var raisedUntil: Int?
 
-    private var path: String?
+    private(set) var path: String?
     private var data = Data()
     private var base = 0
     private var end = 0

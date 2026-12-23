@@ -497,6 +497,11 @@ final class BeautifiedSessionModel: ObservableObject {
     /// the agent may have changed.
     @Published var imagesByPath: [String: Data] = [:]
 
+    /// The agents this session's agent started, and what they're doing.
+    let subagents = SubagentsModel()
+    /// When the user last spoke, by the conversation's own record.
+    var lastPromptAt: Date? { Subagent.lastPrompt(parsedItems) }
+
     /// The delegations this session is part of — the panel above the
     /// composer. nil where the window keeps no such records (a bare tab).
     var delegationStore: DelegationStore?
@@ -1775,7 +1780,19 @@ final class BeautifiedSessionModel: ObservableObject {
                    || (compactingUntil.map { Date() < $0 } ?? false))
         reconcileQueued()
         settleBlockIfIdle()
+        followSubagents(working: isWorking)
         if !background { await backfillContinuity() }
+    }
+
+    /// Beside the poll, never in its way: the machine is asked in its own time.
+    private func followSubagents(working: Bool) {
+        guard !background else { return }
+        let agent = agentKind, path = currentPath, started = agentStartedAt, items = parsedItems
+        Task { [weak self, subagents] in
+            await subagents.poll(agent: agent, path: path, started: started, items: items, working: working) {
+                [weak self] in await self?.provider.execGuest($0, timeout: $1)
+            }
+        }
     }
 
     /// A first read is a byte window from the file's end — 1.5 MB over a
@@ -3789,6 +3806,8 @@ struct BeautifiedSessionView: View {
             // Its own view: it reads the session and delegation stores,
             // which change with every mirror push — only the panel should
             // re-render then, not the whole transcript above it.
+            // The agents this one started, at work.
+            if delegations { SubagentsPanel(model: model.subagents, since: model.lastPromptAt) }
             if delegations { DelegationPanelHost(model: model) }
             // /term: a shell in this session's folder, right above the composer.
             if model.terminalShown {

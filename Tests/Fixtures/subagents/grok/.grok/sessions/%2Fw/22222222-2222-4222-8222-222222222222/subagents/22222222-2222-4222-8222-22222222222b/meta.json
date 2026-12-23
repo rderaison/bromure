@@ -1,0 +1,9 @@
+{
+ "subagent_id": "22222222-2222-4222-8222-22222222222b",
+ "child_session_id": "22222222-2222-4222-8222-22222222222b",
+ "parent_session_id": "22222222-2222-4222-8222-22222222222a",
+ "subagent_type": "general",
+ "description": "Fix the discount",
+ "status": "running",
+ "started_at": "2026-12-20T10:00:08.000Z"
+}

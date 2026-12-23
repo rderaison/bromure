@@ -128,6 +128,8 @@ SHARED = [
     "AgentTranscripts.swift",   # transcript models + parsers (the views are in ClaudeTranscriptView)
     "ClaudeTranscriptView.swift",
     "TranscriptFeed.swift",      # the iOS readers' bounded incremental transcript feed
+    "Subagents.swift",           # the agents an agent started: the reader and its model
+    "SubagentsPanel.swift",      # …and the panel that shows them
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
     "ActivitySummary.swift",    # what a run of activity amounts to (TranscriptActivity's model)

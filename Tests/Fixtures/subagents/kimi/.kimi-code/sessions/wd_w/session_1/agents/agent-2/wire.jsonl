@@ -1,0 +1,3 @@
+{"type":"subagent.x"}
+{"type":"context.append_loop_event","time":1797760830000,"event":{"type":"tool.call","toolCallId":"k1","name":"ReadFile","args":{"path":"/w/a.test.ts"}}}
+{"type":"context.append_loop_event","time":1797760831000,"event":{"type":"tool.result","toolCallId":"k1","result":{"isError":true}}}

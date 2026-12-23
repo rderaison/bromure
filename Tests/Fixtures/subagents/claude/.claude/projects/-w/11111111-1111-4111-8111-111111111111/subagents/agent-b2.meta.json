@@ -1,0 +1,5 @@
+{
+ "agentType": "general-purpose",
+ "description": "Fix the discount",
+ "toolUseId": "call-b"
+}

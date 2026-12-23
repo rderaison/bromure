@@ -1,0 +1,4 @@
+{"recorded_at":1797760810000000,"payload_type":"runtime.session","payload":{"event":{"kind":"started"}}}
+{"recorded_at":1797760811000000,"payload_type":"runtime.session","payload":{"event":{"kind":"assistant_tool_calls_committed","tool_calls":[{"call_id":"m1","name":"read","args":{"path":"/w/a.test.ts"}}]}}}
+{"recorded_at":1797760812000000,"payload_type":"runtime.session","payload":{"event":{"kind":"tool_result_batch_committed","results":[{"tool_call_id":"m1","is_error":true}]}}}
+{"recorded_at":1797760813000000,"payload_type":"runtime.session","payload":{"event":{"kind":"terminal","terminal":"failed","reason":"quota"}}}

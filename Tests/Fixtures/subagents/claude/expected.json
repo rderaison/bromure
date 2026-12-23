@@ -1,0 +1,73 @@
+{
+ "agents": [
+  {
+   "calls": 1,
+   "end": 1797760809000,
+   "error": "",
+   "id": "a1",
+   "kind": "Explore",
+   "model": "claude-opus-5-6",
+   "parent": "",
+   "start": 1797760802000,
+   "state": "done",
+   "steps": [
+    {
+     "d": "applyDiscount",
+     "n": "Grep"
+    }
+   ],
+   "text": "Applied **twice**.",
+   "title": "Map the checkout flow",
+   "tokens": 1152
+  },
+  {
+   "calls": 2,
+   "end": 0,
+   "error": "",
+   "id": "b2",
+   "kind": "general-purpose",
+   "model": "claude-opus-5-6",
+   "parent": "",
+   "start": 1797760802000,
+   "state": "running",
+   "steps": [
+    {
+     "d": "/w/total.ts",
+     "e": 1,
+     "n": "Edit"
+    },
+    {
+     "d": "Run the tests",
+     "h": 1,
+     "n": "Bash",
+     "r": 1
+    }
+   ],
+   "text": "",
+   "title": "Fix the discount",
+   "tokens": 1152
+  },
+  {
+   "calls": 1,
+   "end": 1797760890000,
+   "error": "",
+   "id": "c3",
+   "kind": "worker",
+   "model": "claude-opus-5-6",
+   "parent": "",
+   "start": 1797760820000,
+   "state": "cancelled",
+   "steps": [
+    {
+     "d": "https://example.com",
+     "n": "WebFetch"
+    }
+   ],
+   "text": "",
+   "title": "Read the docs",
+   "tokens": 1152
+  }
+ ],
+ "now": 1797760910000,
+ "v": 1
+}

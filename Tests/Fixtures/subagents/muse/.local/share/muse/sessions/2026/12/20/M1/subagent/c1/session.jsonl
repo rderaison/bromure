@@ -1,0 +1,8 @@
+{"recorded_at":1797760806000000,"payload_type":"runtime.session","payload":{"event":{"kind":"started","prompt":"Find where"}}}
+{"recorded_at":1797760807000000,"payload_type":"runtime.session","payload":{"event":{"kind":"assistant_tool_calls_committed","tool_calls":[{"call_id":"m1","name":"grep","args":{"pattern":"applyDiscount"}}]}}}
+{"recorded_at":1797760808000000,"payload_type":"runtime.session","payload":{"event":{"kind":"tool_result_batch_committed","results":[{"tool_call_id":"m1"}]}}}
+{"recorded_at":1797760809000000,"payload_type":"runtime.session","payload":{"event":{"kind":"model_completed","model":"muse-1","usage":{"input_tokens":700,"output_tokens":60}}}}
+{"recorded_at":1797760809000000,"payload_type":"subagent.control.spawn_accepted","payload":{"record":{"subagent_id":"s3","role":"reader","description":"Read the tests"}}}
+{"recorded_at":1797760809000000,"payload_type":"subagent.control.child_session_bound","payload":{"record":{"subagent_id":"s3","child_session_id":"c3"}}}
+{"recorded_at":1797760814000000,"payload_type":"runtime.session","payload":{"event":{"kind":"assistant_message_committed","text":"Applied twice."}}}
+{"recorded_at":1797760815000000,"payload_type":"runtime.session","payload":{"event":{"kind":"terminal","terminal":"completed"}}}

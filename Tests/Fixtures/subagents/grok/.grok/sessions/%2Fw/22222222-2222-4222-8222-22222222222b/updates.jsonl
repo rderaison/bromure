@@ -1,0 +1,3 @@
+{"timestamp":1797760810.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"g1","title":"run_terminal_command","rawInput":{"command":"npm test"}}}}
+{"timestamp":1797760811.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"g1","status":"failed"}}}
+{"timestamp":1797760900.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"g2","title":"search_replace","rawInput":{"target_file":"/w/total.ts"}}}}

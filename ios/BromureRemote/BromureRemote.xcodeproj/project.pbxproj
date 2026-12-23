@@ -152,6 +152,8 @@
 		F508C137A218C5B85B9A5B09 /* SquelchViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8B3ECA30D79673393D2C03A /* SquelchViews.swift */; };
 		BAE14BC53711F7B67E3F690C /* StatePatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8B725870E830FFC00820922 /* StatePatch.swift */; };
 		A762B807BDAA82660BD1275F /* StoreFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EE7ED829A83449483B1C0C7 /* StoreFile.swift */; };
+		18132AD7D9D48213965DF07A /* Subagents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 149F08DE7FAC21CA534E80BB /* Subagents.swift */; };
+		B68CC096E3521F8C090B2BA5 /* SubagentsPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB96E4D6DEDF3F66D1E4D853 /* SubagentsPanel.swift */; };
 		5A7824EB8C68A0DBDE6D8629 /* SubscriptionNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1054AEC8AC9CA45D9B14C76E /* SubscriptionNotifications.swift */; };
 		A5E1FADC7FFF52EE930B61F7 /* SubscriptionTokenSwapState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 39FE1E7BD7F0967BFE964C3E /* SubscriptionTokenSwapState.swift */; };
 		577807738D2EEF47B7223B81 /* TailFollowRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E150424947F60AE7784055 /* TailFollowRule.swift */; };
@@ -356,6 +358,8 @@
 		A8B3ECA30D79673393D2C03A /* SquelchViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SquelchViews.swift"; path = "Sources/BromureRemote/_shared/SquelchViews.swift"; sourceTree = "<group>"; };
 		A8B725870E830FFC00820922 /* StatePatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StatePatch.swift"; path = "Sources/BromureRemote/_shared/StatePatch.swift"; sourceTree = "<group>"; };
 		4EE7ED829A83449483B1C0C7 /* StoreFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "StoreFile.swift"; path = "Sources/BromureRemote/_shared/StoreFile.swift"; sourceTree = "<group>"; };
+		149F08DE7FAC21CA534E80BB /* Subagents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Subagents.swift"; path = "Sources/BromureRemote/_shared/Subagents.swift"; sourceTree = "<group>"; };
+		DB96E4D6DEDF3F66D1E4D853 /* SubagentsPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SubagentsPanel.swift"; path = "Sources/BromureRemote/_shared/SubagentsPanel.swift"; sourceTree = "<group>"; };
 		1054AEC8AC9CA45D9B14C76E /* SubscriptionNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SubscriptionNotifications.swift"; path = "Sources/BromureRemote/_shared/SubscriptionNotifications.swift"; sourceTree = "<group>"; };
 		39FE1E7BD7F0967BFE964C3E /* SubscriptionTokenSwapState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SubscriptionTokenSwapState.swift"; path = "Sources/BromureRemote/_shared/SubscriptionTokenSwapState.swift"; sourceTree = "<group>"; };
 		87E150424947F60AE7784055 /* TailFollowRule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TailFollowRule.swift"; path = "Sources/BromureRemote/_shared/TailFollowRule.swift"; sourceTree = "<group>"; };
@@ -584,6 +588,8 @@
 				A8B3ECA30D79673393D2C03A /* SquelchViews.swift */,
 				A8B725870E830FFC00820922 /* StatePatch.swift */,
 				4EE7ED829A83449483B1C0C7 /* StoreFile.swift */,
+				149F08DE7FAC21CA534E80BB /* Subagents.swift */,
+				DB96E4D6DEDF3F66D1E4D853 /* SubagentsPanel.swift */,
 				1054AEC8AC9CA45D9B14C76E /* SubscriptionNotifications.swift */,
 				39FE1E7BD7F0967BFE964C3E /* SubscriptionTokenSwapState.swift */,
 				87E150424947F60AE7784055 /* TailFollowRule.swift */,
@@ -866,6 +872,8 @@
 				F508C137A218C5B85B9A5B09 /* SquelchViews.swift in Sources */,
 				BAE14BC53711F7B67E3F690C /* StatePatch.swift in Sources */,
 				A762B807BDAA82660BD1275F /* StoreFile.swift in Sources */,
+				18132AD7D9D48213965DF07A /* Subagents.swift in Sources */,
+				B68CC096E3521F8C090B2BA5 /* SubagentsPanel.swift in Sources */,
 				5A7824EB8C68A0DBDE6D8629 /* SubscriptionNotifications.swift in Sources */,
 				A5E1FADC7FFF52EE930B61F7 /* SubscriptionTokenSwapState.swift in Sources */,
 				577807738D2EEF47B7223B81 /* TailFollowRule.swift in Sources */,

@@ -1,0 +1,3 @@
+{"type":"session","timestamp":"2026-12-20T10:00:00.000Z","cwd":"/w"}
+{"type":"message","timestamp":"2026-12-20T10:00:04.000Z","message":{"role":"toolResult","toolCallId":"q","toolName":"task","details":{"progress":[{"id":"Mapper","description":"Map the checkout flow"},{"id":"Fixer","description":"Fix the discount"}]}}}
+{"type":"custom_message","customType":"async-result","timestamp":"2026-12-20T10:00:20.000Z","details":{"jobs":[{"agentId":"Mapper","status":"completed","durationMs":9000}]}}

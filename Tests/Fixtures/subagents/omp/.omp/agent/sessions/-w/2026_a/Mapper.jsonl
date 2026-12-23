@@ -1,0 +1,5 @@
+{"type":"session","timestamp":"2026-12-20T10:00:05.000Z"}
+{"type":"session_init","task":"Find where","agent":"explore","resolvedModel":"claude-opus-5-6"}
+{"type":"message","timestamp":"2026-12-20T10:00:06.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"o1","name":"search","arguments":{"pattern":"applyDiscount"}}],"usage":{"totalTokens":900}}}
+{"type":"message","timestamp":"2026-12-20T10:00:07.000Z","message":{"role":"toolResult","toolCallId":"o1","isError":false}}
+{"type":"message","timestamp":"2026-12-20T10:00:14.000Z","message":{"role":"assistant","content":[{"type":"text","text":"Applied twice."}],"usage":{"totalTokens":1200}}}

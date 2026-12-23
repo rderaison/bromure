@@ -6,9 +6,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/transcripts"
@@ -16,12 +18,14 @@ import (
 )
 
 // RunPython is the `python3` shim (bin/python3[.exe]). Bromure AC runs two
-// small Python programs on a native machine as it does in a Linux guest,
-// and neither works with a Windows Python (it can't open Git Bash's
+// few small Python programs on a native machine as it does in a Linux guest,
+// and none works with a Windows Python (it can't open Git Bash's
 // /c/… paths, and it prints CRLF): the beautified view's transcript reader
-// (CodingTasks.transcriptReaderPython, `python3 - f known off bytes mode`)
-// and Grok's cwd percent-encoding. Both are answered here, in Go; anything
-// else goes to a real Python further down the PATH.
+// (CodingTasks.transcriptReaderPython, `python3 - f known off bytes mode`),
+// the subagents panel's (SubagentReader, `python3 -I bromure-subagents-….py
+// agent file started held`) and Grok's cwd percent-encoding. They are
+// answered here, in Go; anything else goes to a real Python further down
+// the PATH.
 func RunPython(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) >= 6 && args[0] == "-" {
 		script, _ := io.ReadAll(io.LimitReader(stdin, 1<<20))
@@ -30,11 +34,39 @@ func RunPython(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return realPython(args, bytes.NewReader(script), stdout, stderr)
 	}
+	if len(args) >= 6 && args[0] == "-I" && strings.HasPrefix(path.Base(filepath.ToSlash(args[1])), "bromure-subagents-") {
+		return subagents(args[1:], stdout, stderr)
+	}
 	if len(args) == 3 && args[0] == "-c" && strings.Contains(args[1], "urllib.parse.quote(sys.argv[1],safe=") {
 		fmt.Fprintln(stdout, transcripts.GrokEncode(args[2]))
 		return 0
 	}
 	return realPython(args, stdin, stdout, stderr)
+}
+
+// subagents is the panel's reader's argv: script, agent, transcript, the
+// agent's start, what the client holds.
+func subagents(a []string, stdout, stderr io.Writer) int {
+	m := vpath.Default()
+	real := func(p string) string {
+		if r, err := m.ToReal(p); err == nil {
+			return r
+		}
+		return p
+	}
+	if a[1] == "hermes" {
+		// It keeps a database, which its own Python reads.
+		script, err := os.ReadFile(real(a[0]))
+		if err != nil {
+			return 1
+		}
+		return realPython(append([]string{"-I", "-", a[1], real(a[2])}, a[3:]...), bytes.NewReader(script), stdout, stderr)
+	}
+	started, _ := strconv.ParseInt(a[3], 10, 64)
+	stdout.Write(append(transcripts.Subagents(transcripts.SubagentQuery{
+		Agent: a[1], Transcript: real(a[2]), Started: started,
+		Held: strings.Split(a[4], ","), Now: time.Now().UnixMilli()}), '\n'))
+	return 0
 }
 
 // isTranscriptReader recognises the client's reader by its own functions.

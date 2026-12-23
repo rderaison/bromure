@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"2026-12-20T10:00:00.000Z","message":{"role":"user","content":"Go"}}
+{"type":"user","timestamp":"2026-12-20T10:00:03.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call-a","content":"x"}]},"toolUseResult":{"status":"async_launched","agentId":"a1"}}
+{"type":"user","timestamp":"2026-12-20T10:01:30.000Z","message":{"role":"user","content":"<task-notification>\n<task-id>c3</task-id>\n<status>killed</status>\n<summary>Stopped by the user</summary>\n</task-notification>"}}

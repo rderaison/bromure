@@ -2,6 +2,8 @@
 .build/
 .swiftpm/
 .claude/
+# (a recorded session the tests read)
+!Tests/Fixtures/subagents/claude/.claude/
 *.o
 *.d
 *.swiftdeps

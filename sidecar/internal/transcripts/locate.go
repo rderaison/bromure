@@ -2,6 +2,7 @@ package transcripts
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -202,6 +203,11 @@ func codex(w Where) string {
 		head := make([]byte, 8192)
 		n, _ := bufio.NewReader(fh).Read(head)
 		fh.Close()
+		// A subagent works in the same folder, and its file is the one being
+		// written while its parent waits.
+		if bytes.Contains(head[:n], []byte(`"source":{"subagent"`)) {
+			continue
+		}
 		for _, nd := range needles {
 			if strings.Contains(string(head[:n]), string(nd)) {
 				return p
@@ -226,6 +232,8 @@ func GrokEncode(s string) string {
 	return b.String()
 }
 
+var grokSubagent = regexp.MustCompile(`"session_kind": *"subagent`)
+
 func grok(w Where) string {
 	base := filepath.Join(paths.Home(), ".grok", "sessions")
 	if uuidRe.MatchString(w.SessionID) {
@@ -241,6 +249,10 @@ func grok(w Where) string {
 		items, _ := os.ReadDir(d)
 		for _, it := range items {
 			p := filepath.Join(d, it.Name(), "updates.jsonl")
+			// Not a subagent's session, kept beside its parent's.
+			if sum, _ := os.ReadFile(filepath.Join(d, it.Name(), "summary.json")); grokSubagent.Match(sum) {
+				continue
+			}
 			if st, err := os.Stat(p); err == nil && (w.Since.IsZero() || !st.ModTime().Before(w.Since)) {
 				if best == "" || st.ModTime().After(bestT) {
 					best, bestT = p, st.ModTime()

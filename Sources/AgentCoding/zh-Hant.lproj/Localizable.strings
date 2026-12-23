@@ -5144,3 +5144,14 @@
 "Leave this one out" = "排除這一則";
 "Include this one" = "包含這一則";
 "Group messages one answer settles" = "合併一次回答即可處理的訊息";
+"Subagents" = "子代理程式";
+"Subagent" = "子代理程式";
+"%1$d of %2$d done" = "已完成 %1$d/%2$d";
+"Finished with errors" = "已結束，有錯誤";
+"Split into %d tasks" = "拆分為 %d 個任務";
+"Elapsed" = "用時";
+"Steps" = "步驟";
+"Tokens" = "Token";
+"Expanded" = "已展開";
+"Collapsed" = "已收合";
+"Stopped" = "已停止";

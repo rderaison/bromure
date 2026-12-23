@@ -238,6 +238,8 @@ struct BromureAC: ParsableCommand {
             switch which {
             case let w where w.hasPrefix("hub-"):
                 (view, size) = AutomationHubPreview.view(w)
+            case let w where w.hasPrefix("subagents"):
+                (view, size) = SubagentsPreview.view(w)
             case let w where w.hasPrefix("inbox"):
                 (view, size) = DecisionInboxPreview.view(w)
             case "slash":

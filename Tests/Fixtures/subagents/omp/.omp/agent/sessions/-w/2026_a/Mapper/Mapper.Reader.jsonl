@@ -1,0 +1,4 @@
+{"type":"session","timestamp":"2026-12-20T10:00:08.000Z"}
+{"type":"session_init","task":"Read the tests","agent":"quick"}
+{"type":"message","timestamp":"2026-12-20T10:00:09.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"o1","name":"read","arguments":{"path":"/w/a.test.ts"}}]}}
+{"type":"message","timestamp":"2026-12-20T10:00:10.000Z","message":{"role":"toolResult","toolCallId":"o1","isError":true}}

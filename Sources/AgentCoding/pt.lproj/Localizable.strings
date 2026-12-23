@@ -5141,3 +5141,14 @@
 "Leave this one out" = "Excluir este";
 "Include this one" = "Incluir este";
 "Group messages one answer settles" = "Agrupar o que uma só resposta resolve";
+"Subagents" = "Subagentes";
+"Subagent" = "Subagente";
+"%1$d of %2$d done" = "%1$d de %2$d concluídos";
+"Finished with errors" = "Concluído com erros";
+"Split into %d tasks" = "Dividido em %d tarefas";
+"Elapsed" = "Duração";
+"Steps" = "Etapas";
+"Tokens" = "Tokens";
+"Expanded" = "Expandido";
+"Collapsed" = "Recolhido";
+"Stopped" = "Parado";

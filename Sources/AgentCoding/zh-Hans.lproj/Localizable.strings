@@ -5141,3 +5141,14 @@
 "Leave this one out" = "排除这一条";
 "Include this one" = "包含这一条";
 "Group messages one answer settles" = "合并一次回答即可处理的消息";
+"Subagents" = "子代理";
+"Subagent" = "子代理";
+"%1$d of %2$d done" = "已完成 %1$d/%2$d";
+"Finished with errors" = "已结束，有错误";
+"Split into %d tasks" = "拆分为 %d 个任务";
+"Elapsed" = "用时";
+"Steps" = "步骤";
+"Tokens" = "Token";
+"Expanded" = "已展开";
+"Collapsed" = "已折叠";
+"Stopped" = "已停止";

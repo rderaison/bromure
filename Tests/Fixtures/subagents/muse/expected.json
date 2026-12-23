@@ -1,0 +1,68 @@
+{
+ "agents": [
+  {
+   "calls": 1,
+   "end": 1797760815000,
+   "error": "",
+   "id": "c1",
+   "kind": "explore",
+   "model": "muse-1",
+   "parent": "",
+   "start": 1797760805000,
+   "state": "done",
+   "steps": [
+    {
+     "d": "applyDiscount",
+     "n": "grep"
+    }
+   ],
+   "text": "Applied twice.",
+   "title": "Map the checkout flow",
+   "tokens": 760
+  },
+  {
+   "calls": 1,
+   "end": 0,
+   "error": "",
+   "id": "c2",
+   "kind": "worker",
+   "model": "",
+   "parent": "",
+   "start": 1797760806000,
+   "state": "running",
+   "steps": [
+    {
+     "d": "npm test",
+     "n": "bash",
+     "r": 1
+    }
+   ],
+   "text": "",
+   "title": "Fix the discount",
+   "tokens": 0
+  },
+  {
+   "calls": 1,
+   "end": 1797760813000,
+   "error": "quota",
+   "id": "c3",
+   "kind": "reader",
+   "model": "",
+   "parent": "c1",
+   "start": 1797760809000,
+   "state": "failed",
+   "steps": [
+    {
+     "d": "/w/a.test.ts",
+     "e": 1,
+     "n": "read"
+    }
+   ],
+   "text": "",
+   "title": "Read the tests",
+   "tokens": 0
+  }
+ ],
+ "now": 1797760910000,
+ "v": 1
+}

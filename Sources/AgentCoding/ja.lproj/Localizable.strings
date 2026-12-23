@@ -5141,3 +5141,14 @@
 "Leave this one out" = "これを除外";
 "Include this one" = "これを含める";
 "Group messages one answer settles" = "1つの回答で済むメッセージをまとめる";
+"Subagents" = "サブエージェント";
+"Subagent" = "サブエージェント";
+"%1$d of %2$d done" = "%2$d 件中 %1$d 件完了";
+"Finished with errors" = "エラーありで終了";
+"Split into %d tasks" = "%d 件のタスクに分割";
+"Elapsed" = "経過時間";
+"Steps" = "ステップ";
+"Tokens" = "トークン";
+"Expanded" = "展開済み";
+"Collapsed" = "折りたたみ済み";
+"Stopped" = "停止";

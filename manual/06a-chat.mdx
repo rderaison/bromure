@@ -77,6 +77,14 @@ What the agent does between two messages — commands it runs, files it reads an
 
 Click a line to open it ("Show what the agent did") and see every step as a card, and click again to fold it ("Hide the details"). While the agent is in the middle of a run, the line shows a spinner and the step in progress — "Running npm test…", "Reading src/app.ts…", "Editing …", "Searching …", "Fetching …", "Thinking…". Between runs, a "Thinking…" cue, or a blinking caret while a reply is being written, shows the agent is still going.
 
+### Subagents
+
+When an agent splits its work, a panel above the composer shows each agent it started: what it was asked, how long it has been at it, and the step it's on now. One that has finished keeps only its answer. Click any of them for its latest steps and the whole answer. Agents started by a subagent sit under it.
+
+Click the panel's header to fold it to one line, which still says what's going on. It goes away once everything is done and you send your next message. The panel only shows: to stop a subagent, stop the agent itself or ask it to.
+
+It works with every coding agent, on every kind of machine, and on the iPhone and iPad. On a Mac used through the Sidecar it needs Apple's developer tools (`xcode-select --install`).
+
 ### What a turn changed
 
 When the agent's turn edited files, the turn ends with a button such as **Changed 3 files +120 −35** — the files its edits touched and the lines added and removed, counted from its own edit calls. Hover it for the list of files; click it to open the session's review window on those files. See [Branches & Review](06c-branches.mdx).

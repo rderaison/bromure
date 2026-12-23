@@ -1,0 +1,4 @@
+{"timestamp":1797760806.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"g1","title":"grep","rawInput":{"pattern":"applyDiscount"}}}}
+{"timestamp":1797760807.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"g1","status":"completed"}}}
+{"timestamp":1797760809.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Applied "}}}}
+{"timestamp":1797760809.0,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"twice."}}}}

@@ -924,6 +924,7 @@ private struct TranscriptReaderView: View {
     @State private var renderLimit = TranscriptWindow.step
     @State private var renderChars = TranscriptWindow.charStep
     @State private var loadingEarlier = false
+    @StateObject private var subagents = SubagentsModel()
     @FocusState private var composing: Bool
 
     var body: some View {
@@ -942,6 +943,8 @@ private struct TranscriptReaderView: View {
                 .environment(\.modDraft, { draft += (draft.isEmpty ? "" : "\n\n") + $0 })
             transcript
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Typing leaves no room for it.
+            if !composing { SubagentsPanel(model: subagents, since: Subagent.lastPrompt(items)) }
             composerBar
         }
         .padding(.bottom, bottomInset)
@@ -1308,6 +1311,11 @@ private struct TranscriptReaderView: View {
             loaded = true
             store.everLoaded.insert(window)
             first = false
+            let seen = (path: feed.path, items: items, working: working)
+            Task { [subagents, agent, since] in
+                await subagents.poll(agent: agent, path: seen.path, started: since, items: seen.items,
+                                     working: seen.working) { cmd, _ in await exec(cmd) }
+            }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }

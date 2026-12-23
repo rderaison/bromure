@@ -1,0 +1,12 @@
+{
+ "subagent_id": "22222222-2222-4222-8222-22222222222a",
+ "child_session_id": "22222222-2222-4222-8222-22222222222a",
+ "parent_session_id": "22222222-2222-4222-8222-222222222222",
+ "subagent_type": "explore",
+ "description": "Map the checkout flow",
+ "prompt": "p",
+ "status": "completed",
+ "started_at": "2026-12-20T10:00:05.000Z",
+ "completed_at": "2026-12-20T10:00:15.000Z",
+ "effective_model_id": "grok-5"
+}

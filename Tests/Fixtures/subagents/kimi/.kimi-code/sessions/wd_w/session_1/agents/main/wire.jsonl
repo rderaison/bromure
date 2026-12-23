@@ -1,0 +1,5 @@
+{"type":"metadata","created_at":1797760800000}
+{"type":"subagent.spawned","time":1797760805000,"subagentId":"agent-0","subagentName":"coder","parentToolCallId":"p","description":"Map the checkout flow","model":"kimi-k3"}
+{"type":"subagent.started","time":1797760806000,"subagentId":"agent-0"}
+{"type":"subagent.spawned","time":1797760807000,"subagentId":"agent-1","subagentName":"coder","description":"Fix the discount","model":"kimi-k3"}
+{"type":"subagent.completed","time":1797760815000,"subagentId":"agent-0","resultSummary":"Applied twice.","usage":{}}

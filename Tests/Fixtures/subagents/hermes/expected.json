@@ -1,0 +1,67 @@
+{
+ "agents": [
+  {
+   "calls": 1,
+   "end": 1797760815000,
+   "error": "",
+   "id": "sa-0-aa",
+   "kind": "leaf",
+   "model": "hermes-5",
+   "parent": "",
+   "start": 1797760805000,
+   "state": "done",
+   "steps": [
+    {
+     "d": "applyDiscount",
+     "n": "search_files"
+    }
+   ],
+   "text": "Applied twice.",
+   "title": "Map the checkout flow",
+   "tokens": 1000
+  },
+  {
+   "calls": 1,
+   "end": 0,
+   "error": "",
+   "id": "sa-1-bb",
+   "kind": "",
+   "model": "hermes-5",
+   "parent": "",
+   "start": 1797760805000,
+   "state": "running",
+   "steps": [
+    {
+     "d": "npm test",
+     "n": "terminal",
+     "r": 1
+    }
+   ],
+   "text": "",
+   "title": "Fix the discount",
+   "tokens": 55
+  },
+  {
+   "calls": 1,
+   "end": 1797760830000,
+   "error": "gave up",
+   "id": "sa-0-cc",
+   "kind": "",
+   "model": "hermes-5",
+   "parent": "sa-1-bb",
+   "start": 1797760820000,
+   "state": "failed",
+   "steps": [
+    {
+     "d": "/w/a.test.ts",
+     "n": "read_file"
+    }
+   ],
+   "text": "",
+   "title": "Read the tests",
+   "tokens": 11
+  }
+ ],
+ "now": 1797760910000,
+ "v": 1
+}

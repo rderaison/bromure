@@ -1227,6 +1227,7 @@ struct RoomTranscriptView: View {
     @State private var renderLimit = TranscriptWindow.step
     @State private var renderChars = TranscriptWindow.charStep
     @State private var loadingEarlier = false
+    @StateObject private var subagents = SubagentsModel()
 
     private var window: Int { session.windowIndex ?? 0 }
     private var working: Bool { SessionHome.bucket(for: session, in: controller.listModel) == .working }
@@ -1265,6 +1266,7 @@ struct RoomTranscriptView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                SubagentsPanel(model: subagents, since: Subagent.lastPrompt(items)).padding(.bottom, 8)
             }
         }
         .onAppear {
@@ -1304,6 +1306,11 @@ struct RoomTranscriptView: View {
             }
             loaded = true
             tick += 1
+            let seen = (path: feed.path, items: items, working: working)
+            Task { [subagents] in
+                await subagents.poll(agent: agent, path: seen.path, started: 0, items: seen.items,
+                                     working: seen.working) { cmd, _ in await exec(cmd) }
+            }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
         }
     }

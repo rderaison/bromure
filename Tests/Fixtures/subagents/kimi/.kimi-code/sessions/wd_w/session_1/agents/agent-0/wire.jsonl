@@ -1,0 +1,7 @@
+{"type":"metadata","created_at":1797760805000}
+{"type":"context.append_loop_event","time":1797760807000,"event":{"type":"tool.call","toolCallId":"k1","name":"Grep","args":{"pattern":"applyDiscount"}}}
+{"type":"context.append_loop_event","time":1797760808000,"event":{"type":"tool.result","toolCallId":"k1","result":{"output":"x"}}}
+{"type":"usage.record","time":1797760809000,"usage":{"inputOther":500,"output":50,"inputCacheRead":1000}}
+{"type":"subagent.spawned","time":1797760809000,"subagentId":"agent-2","subagentName":"reader","description":"Read the tests"}
+{"type":"subagent.failed","time":1797760840000,"subagentId":"agent-2","error":"no slot"}
+{"type":"context.append_loop_event","time":1797760812000,"event":{"type":"content.part","part":{"type":"text","text":"Applied twice."}}}
