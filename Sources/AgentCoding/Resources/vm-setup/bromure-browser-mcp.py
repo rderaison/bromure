@@ -343,6 +343,7 @@ class CDPClient:
         self.ws = None
         self.session = None
         self.target_id = None
+        self.wanted = None      # the tab on screen, when the host said which
         self.next_id = 1
         self.sent = False         # a page command went out (since the caller cleared it)
         self.lock = threading.Lock()
@@ -501,9 +502,9 @@ class CDPClient:
         works and cleanly supports coexisting clients (tab-agent, IME)."""
         self.ws = self._ws_upgrade(self._browser_ws_path())
         targets = (self._raw_call("Target.getTargets", timeout=CDP_CONNECT_TIMEOUT) or {}).get("targetInfos", [])
-        page = next((t for t in targets
-                     if t.get("type") == "page" and not str(t.get("url", "")).startswith("devtools://")),
-                    None)
+        pages = [t for t in targets
+                 if t.get("type") == "page" and not str(t.get("url", "")).startswith("devtools://")]
+        page = next((t for t in pages if t.get("targetId") == self.wanted), pages[0] if pages else None)
         if page is None:
             raise RuntimeError("no page target")
         self.target_id = page.get("targetId")
@@ -577,6 +578,13 @@ class CDPClient:
                                timeout=CDP_CONNECT_TIMEOUT)
             except Exception:  # noqa: BLE001
                 self._forget()
+
+    def follow(self, tab):
+        """Work on `tab`, the one on screen, from the next command."""
+        with self.lock:
+            if tab and tab != self.target_id:
+                self._forget()
+                self.wanted = tab
 
     def _forget(self):
         self.session = None
@@ -760,7 +768,7 @@ def run_cdp_tool(cdp, name, args):
               "    var obs = new MutationObserver(function(){\n"
               "      if (document.querySelector(%s)) { clearTimeout(t); obs.disconnect(); resolve(true); }\n"
               "    });\n"
-              "    obs.observe(document.documentElement, {childList:true, subtree:true});\n"
+              "    obs.observe(document, {childList:true, subtree:true});\n"
               "  });\n"
               "})()" % (q, int(timeout), q))
         cdp.evaluate(js, timeout=CDP_CALL_TIMEOUT + tool_wait(args))
@@ -809,6 +817,19 @@ class Server:
                                if isinstance(resp, dict) else "no CDP endpoint")
         return CDPClient(res["ip"], int(res.get("port", 9223)), res["secret"])
 
+    def _active_tab(self):
+        """The id of the tab on screen, from the host; None when it can't say."""
+        if self.host.sock is None:
+            return None
+        self.endpoint_id += 1
+        resp = self.host.request({"jsonrpc": "2.0", "id": self.endpoint_id, "method": "tools/call",
+                                  "params": {"name": "browser_list_tabs", "arguments": {}}}, timeout=5)
+        try:
+            tabs = json.loads(resp["result"]["content"][0]["text"])
+            return next((t.get("id") for t in tabs if t.get("active")), None)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            return None
+
     def _cdp_tool(self, req):
         name = (req.get("params") or {}).get("name") or ""
         args = (req.get("params") or {}).get("arguments") or {}
@@ -827,6 +848,7 @@ class Server:
                 if self.cdp is None:
                     self.cdp = self._fetch_endpoint()
                 self.cdp.sent = False
+                self.cdp.follow(self._active_tab())
                 self.cdp.check()
                 result = run_cdp_tool(self.cdp, name, args)
                 return {"jsonrpc": "2.0", "id": req.get("id"), "result": result}

@@ -81,6 +81,36 @@ class CDPTools(unittest.TestCase):
         self.assertEqual(r["content"][0]["text"], "text")
         self.assertEqual(len(self.cdp.seen), 2)
 
+    def test_tools_follow_the_tab_on_screen(self):
+        self.tool(lambda *a: {"result": {"value": "x"}}, "browser_get_text")
+        self.assertEqual(self.cdp.connects, 1)
+        tabs = [{"id": "t", "active": True}, {"id": "u", "active": False}]
+        text = json.dumps(tabs)
+        self.srv.host.sock = object()
+        self.srv.host.request = lambda obj, timeout=0: {"result": {"content": [{"text": text}]}}
+        self.again("browser_get_text")
+        self.assertEqual(self.cdp.connects, 1)
+        text = json.dumps([{"id": "t", "active": False}, {"id": "u", "active": True}])
+        self.again("browser_get_text")
+        self.assertEqual((self.cdp.connects, self.srv.cdp.wanted), (2, "u"))
+        # A host that can't say leaves it where it is.
+        self.srv.cdp.target_id = "u"
+        self.srv.host.request = lambda obj, timeout=0: {"error": {"message": "no"}}
+        self.again("browser_get_text")
+        self.assertEqual(self.cdp.connects, 2)
+
+    def test_it_attaches_to_the_tab_on_screen_else_the_first(self):
+        for wanted, got in (("b", "b"), ("gone", "a"), (None, "a")):
+            c = self.m.CDPClient("ip", 1, "secret")
+            c._browser_ws_path = lambda: "/"
+            c._ws_upgrade = lambda path: None
+            infos = [{"type": "page", "targetId": "d", "url": "devtools://x"}, {"type": "worker", "targetId": "b2"},
+                     {"type": "page", "targetId": "a"}, {"type": "page", "targetId": "b"}]
+            c._raw_call = lambda method, *a, **k: {"targetInfos": infos, "sessionId": "s"}
+            c.wanted = wanted
+            c._connect()
+            self.assertEqual(c.target_id, got)
+
     def test_the_call_not_the_socket_sets_the_wait(self):
         self.m.CDP_CONNECT_TIMEOUT = 0.1
 

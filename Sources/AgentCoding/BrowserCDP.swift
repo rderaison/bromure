@@ -35,6 +35,11 @@ final class BrowserCDP {
     /// survives navigations, so one connection serves the whole session; we
     /// only reconnect when it drops.
     private var cachedWS: CDPWSConnection?
+    /// The page `cachedWS` is on.
+    private var cachedTarget: String?
+    /// The tab on screen, as the tab bar knows it (a CDP target id): what
+    /// "the active page" is to every tool here.
+    var activeTab: () -> String? = { nil }
 
     init(socketDevice: VZVirtioSocketDevice) {
         bridge = CDPBridge(socketDevice: socketDevice)
@@ -179,7 +184,7 @@ final class BrowserCDP {
             var obs = new MutationObserver(function(){
               if (document.querySelector(\(sel))) { clearTimeout(t); obs.disconnect(); resolve(true); }
             });
-            obs.observe(document.documentElement, {childList:true, subtree:true});
+            obs.observe(document, {childList:true, subtree:true});
           });
         })()
         """
@@ -433,13 +438,17 @@ final class BrowserCDP {
     /// A live CDP WebSocket to the active page. Reuses the cached one; only when
     /// it's missing/dropped does it pay the `/json/list` + upgrade handshake.
     private func activeConnection() async throws -> CDPWSConnection {
-        if let ws = cachedWS, ws.isConnected { return ws }
+        let wanted = activeTab()
+        if let ws = cachedWS, ws.isConnected, wanted == nil || wanted == cachedTarget { return ws }
         cachedWS?.disconnect(); cachedWS = nil
-        let path = try await activePageWSPath()
+        // The hook lives as long as the connection that registered it.
+        consoleHookInstalled = false
+        let (target, path) = try await activePage(wanted)
         guard let conn = dequeueConnection() else { throw CDPError.notReady }
         let ws = CDPWSConnection(connection: conn)
         try await ws.connect(path: path)
         cachedWS = ws
+        cachedTarget = target
         return ws
     }
 
@@ -448,21 +457,26 @@ final class BrowserCDP {
     }
 
     /// The active page target's devtools WS path (`/devtools/page/<id>`), via
-    /// an HTTP `GET /json/list` over a pooled connection.
-    private func activePageWSPath() async throws -> String {
+    /// an HTTP `GET /json/list` over a pooled connection, and its id.
+    private func activePage(_ wanted: String?) async throws -> (id: String?, path: String) {
         guard let conn = dequeueConnection() else { throw CDPError.notReady }
         defer { conn.close() }
         let body = try await CDPWSConnection.httpGet(fd: conn.fileDescriptor, path: "/json/list")
         guard let targets = try? JSONSerialization.jsonObject(with: body) as? [[String: Any]] else {
             throw CDPError.failed("bad /json/list response")
         }
-        // Prefer a "page" target; take the first one otherwise.
-        let page = targets.first { ($0["type"] as? String) == "page" } ?? targets.first
-        guard let ws = page?["webSocketDebuggerUrl"] as? String,
+        guard let page = Self.pick(targets, wanted: wanted),
+              let ws = page["webSocketDebuggerUrl"] as? String,
               let url = URL(string: ws) else {
             throw CDPError.noPage
         }
-        return url.path.isEmpty ? "/" : url.path
+        return (page["id"] as? String, url.path.isEmpty ? "/" : url.path)
+    }
+
+    /// The tab on screen, else the first "page" target, else the first one.
+    nonisolated static func pick(_ targets: [[String: Any]], wanted: String?) -> [String: Any]? {
+        targets.first { wanted != nil && $0["id"] as? String == wanted }
+            ?? targets.first { ($0["type"] as? String) == "page" } ?? targets.first
     }
 }
 
@@ -568,7 +582,9 @@ final class CDPWSConnection: @unchecked Sendable {
                     let n = Darwin.read(fd, &buf, buf.count)
                     if n <= 0 { break }
                     raw.append(contentsOf: buf[0..<n])
-                    if raw.count > 8 * 1024 * 1024 { break }
+                    // Chromium leaves the connection open, "close" or not:
+                    // waiting for its end took the whole timeout.
+                    if isWholeResponse(raw) || raw.count > 8 * 1024 * 1024 { break }
                 }
                 // Split headers/body on the blank line.
                 guard let sep = raw.range(of: Data("\r\n\r\n".utf8)) else {
@@ -578,6 +594,18 @@ final class CDPWSConnection: @unchecked Sendable {
                 cont.resume(returning: raw.subdata(in: sep.upperBound..<raw.endIndex))
             }
         }
+    }
+
+    /// The head and all of the body its Content-Length announces are there.
+    static func isWholeResponse(_ raw: Data) -> Bool {
+        guard let sep = raw.range(of: Data("\r\n\r\n".utf8)) else { return false }
+        for line in String(decoding: raw[..<sep.lowerBound], as: UTF8.self).components(separatedBy: "\r\n") {
+            let kv = line.split(separator: ":", maxSplits: 1)
+            guard kv.count == 2, kv[0].lowercased() == "content-length",
+                  let n = Int(kv[1].trimmingCharacters(in: .whitespaces)) else { continue }
+            return raw.distance(from: sep.upperBound, to: raw.endIndex) >= n
+        }
+        return false
     }
 
     // MARK: - WebSocket frame I/O (verbatim from Web's CDPConnection)
