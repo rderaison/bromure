@@ -1,8 +1,36 @@
 import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
 
-/// The end of a transcript's record. Not `isNewline`: JSON may hold U+2028,
-/// U+2029 or U+0085 as they are, and a record cut there was lost.
-func isRecordEnd(_ c: Character) -> Bool { c == "\n" || c == "\r\n" }
+/// A transcript's records, blank ones left out. They end at "\n" or "\r\n",
+/// not at every `isNewline`: JSON may hold U+2028, U+2029 or U+0085 as they
+/// are, and a record cut there was lost. This looks for the byte: forming
+/// every character of the text was half of what reading a conversation cost.
+/// `limit`: only the first ones.
+func transcriptRecords(_ text: String, limit: Int = .max) -> [Substring] {
+    var text = text
+    var cuts: [(start: Int, end: Int)] = []
+    text.withUTF8 { bytes in
+        guard let base = bytes.baseAddress else { return }
+        var start = 0
+        while start < bytes.count, cuts.count < limit {
+            let end = memchr(base + start, 0x0A, bytes.count - start)
+                .map { base.distance(to: $0.assumingMemoryBound(to: UInt8.self)) }
+            let stop = end ?? bytes.count
+            // The "\r" goes with its "\n"; one alone is part of the record.
+            let last = end != nil && stop > start && bytes[stop - 1] == 0x0D ? stop - 1 : stop
+            if last > start { cuts.append((start, last)) }
+            start = stop + 1
+        }
+    }
+    let utf8 = text.utf8
+    return cuts.map {
+        text[utf8.index(utf8.startIndex, offsetBy: $0.start)..<utf8.index(utf8.startIndex, offsetBy: $0.end)]
+    }
+}
 
 // The agents' transcript models and parsers (Claude, Codex, Grok, Kimi,
 // omp): what a transcript says, without SwiftUI. The views that render them
@@ -289,165 +317,181 @@ enum ClaudeTranscriptParser {
     /// The items, and whether a `/clear` emptied the conversation on the way
     /// (what was before it isn't shown).
     static func parseNotingClear(_ data: Data) -> (items: [TranscriptItem], cleared: Bool) {
-        var cleared = false
         guard let text = String(data: data, encoding: .utf8) else { return ([], false) }
-        var items: [TranscriptItem] = []
-        /// tool_use id → tool name, so results can name their tool.
-        var toolNames: [String: String] = [:]
-        /// AskUserQuestion tool_use id → its question items, so the
-        /// result can mark them answered.
-        var questionItems: [String: [Int]] = [:]
-        /// Question texts of the last AskUserQuestion seen in the
-        /// transcript proper — a pq hook dump matching that round is
-        /// stale or already displayed, not pending.
-        var lastAskedQuestions: [String] = []
-        var pendingDumps: [[TranscriptQuestion]] = []
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let isoPlain = ISO8601DateFormatter()
+        var reading = Reading()
+        reading.read(text)
+        return reading.finished()
+    }
 
-        // In batches, each in its own autorelease pool: every line's JSON is a
-        // tree of autoreleased Foundation objects, and a 944 MB transcript
-        // held all of them at once (4.1 GB) until the parse returned.
-        let lines = text.split(whereSeparator: isRecordEnd)
-        var next = 0
-        while next < lines.count {
-            let batchEnd = min(next + 256, lines.count)
-            threadAutoreleasepool {
-            for line in lines[next..<batchEnd] {
-                guard let obj = try? JSONSerialization.jsonObject(
-                    with: Data(line.utf8)) as? [String: Any] else { continue }
-                let type = obj["type"] as? String ?? ""
-                // A PreToolUse hook dump of a PENDING AskUserQuestion (appended
-                // to the tail by the plan-transcript fetch): the question is on
-                // screen in the session but not yet in the transcript proper.
-                if type.isEmpty, obj["tool_name"] as? String == "AskUserQuestion",
-                   let input = obj["tool_input"] as? [String: Any] {
-                    // Defer: whether this is genuinely pending depends on the
-                    // rest of the transcript (see the flush below).
-                    let qs = TranscriptQuestion.parse(input)
-                    if !qs.isEmpty { pendingDumps.append(qs) }
-                    continue
-                }
-                guard type == "user" || type == "assistant",
-                      let message = obj["message"] as? [String: Any] else { continue }
-                // Meta lines (command echoes, hook chatter) aren't conversation.
-                if obj["isMeta"] as? Bool == true { continue }
-                let stamp = (obj["timestamp"] as? String).flatMap {
-                    iso.date(from: $0) ?? isoPlain.date(from: $0)
-                }
+    /// A transcript read so far. Whole records can be added to it later, and
+    /// say the same as if all had been read at once (`GrowingTranscript`).
+    struct Reading {
+        var cleared = false
+            var items: [TranscriptItem] = []
+            /// tool_use id → tool name, so results can name their tool.
+            var toolNames: [String: String] = [:]
+            /// AskUserQuestion tool_use id → its question items, so the
+            /// result can mark them answered.
+            var questionItems: [String: [Int]] = [:]
+            /// Question texts of the last AskUserQuestion seen in the
+            /// transcript proper — a pq hook dump matching that round is
+            /// stale or already displayed, not pending.
+            var lastAskedQuestions: [String] = []
+            var pendingDumps: [[TranscriptQuestion]] = []
 
-                func add(_ kind: TranscriptItem.Kind) {
-                    items.append(TranscriptItem(id: items.count, kind: kind, timestamp: stamp))
-                }
+        mutating func read(_ text: String) {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let isoPlain = ISO8601DateFormatter()
 
-                // `/compact`'s summary is written as a user message ("This
-                // session is being continued from a previous conversation…"):
-                // not something the user said — one folded row, the summary
-                // behind its disclosure.
-                if type == "user", obj["isCompactSummary"] as? Bool == true {
-                    add(compactSummaryItem(resultText(message["content"])))
-                    continue
-                }
-
-                // A refused API call ("Please run /login · API Error: 401 …"),
-                // written as a synthetic assistant turn but tagged with its enum
-                // and status — the tags are the signal, the text only the detail.
-                if type == "assistant", obj["isApiErrorMessage"] as? Bool == true {
-                    let text = resultText(message["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    add(.agentError(.claude(error: obj["error"] as? String,
-                                            status: obj["apiErrorStatus"] as? Int, message: text)))
-                    continue
-                }
-
-                // content is either a bare string or an array of typed blocks.
-                if let s = message["content"] as? String {
-                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if type == "user", isLocalRecord(trimmed) {
-                        // `/clear` empties the conversation on screen; older
-                        // Claude Codes kept writing to the same file after it.
-                        if isClearCommand(trimmed) { items.removeAll(); cleared = true }
+            // In batches, each in its own autorelease pool: every line's JSON is a
+            // tree of autoreleased Foundation objects, and a 944 MB transcript
+            // held all of them at once (4.1 GB) until the parse returned.
+            let lines = transcriptRecords(text)
+            var next = 0
+            while next < lines.count {
+                let batchEnd = min(next + 256, lines.count)
+                threadAutoreleasepool {
+                for line in lines[next..<batchEnd] {
+                    guard let obj = try? JSONSerialization.jsonObject(
+                        with: Data(line.utf8)) as? [String: Any] else { continue }
+                    let type = obj["type"] as? String ?? ""
+                    // A PreToolUse hook dump of a PENDING AskUserQuestion (appended
+                    // to the tail by the plan-transcript fetch): the question is on
+                    // screen in the session but not yet in the transcript proper.
+                    if type.isEmpty, obj["tool_name"] as? String == "AskUserQuestion",
+                       let input = obj["tool_input"] as? [String: Any] {
+                        // Defer: whether this is genuinely pending depends on the
+                        // rest of the transcript (see the flush below).
+                        let qs = TranscriptQuestion.parse(input)
+                        if !qs.isEmpty { pendingDumps.append(qs) }
                         continue
                     }
-                    if !trimmed.isEmpty {
-                        add(type == "user" ? .userText(unwrapPasted(trimmed)) : .assistantText(trimmed))
+                    guard type == "user" || type == "assistant",
+                          let message = obj["message"] as? [String: Any] else { continue }
+                    // Meta lines (command echoes, hook chatter) aren't conversation.
+                    if obj["isMeta"] as? Bool == true { continue }
+                    let stamp = (obj["timestamp"] as? String).flatMap {
+                        iso.date(from: $0) ?? isoPlain.date(from: $0)
                     }
-                    continue
-                }
-                guard let blocks = message["content"] as? [[String: Any]] else { continue }
-                for block in blocks {
-                    switch block["type"] as? String {
-                    case "text":
-                        let s = (block["text"] as? String ?? "")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !s.isEmpty else { continue }
-                        if type == "user", isLocalRecord(s) {
-                            if isClearCommand(s) { items.removeAll(); cleared = true }
+
+                    func add(_ kind: TranscriptItem.Kind) {
+                        items.append(TranscriptItem(id: items.count, kind: kind, timestamp: stamp))
+                    }
+
+                    // `/compact`'s summary is written as a user message ("This
+                    // session is being continued from a previous conversation…"):
+                    // not something the user said — one folded row, the summary
+                    // behind its disclosure.
+                    if type == "user", obj["isCompactSummary"] as? Bool == true {
+                        add(compactSummaryItem(resultText(message["content"])))
+                        continue
+                    }
+
+                    // A refused API call ("Please run /login · API Error: 401 …"),
+                    // written as a synthetic assistant turn but tagged with its enum
+                    // and status — the tags are the signal, the text only the detail.
+                    if type == "assistant", obj["isApiErrorMessage"] as? Bool == true {
+                        let text = resultText(message["content"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        add(.agentError(.claude(error: obj["error"] as? String,
+                                                status: obj["apiErrorStatus"] as? Int, message: text)))
+                        continue
+                    }
+
+                    // content is either a bare string or an array of typed blocks.
+                    if let s = message["content"] as? String {
+                        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if type == "user", isLocalRecord(trimmed) {
+                            // `/clear` empties the conversation on screen; older
+                            // Claude Codes kept writing to the same file after it.
+                            if isClearCommand(trimmed) { items.removeAll(); cleared = true }
                             continue
                         }
-                        add(type == "user" ? .userText(unwrapPasted(s)) : .assistantText(s))
-                    case "thinking":
-                        let s = (block["thinking"] as? String ?? "")
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !s.isEmpty { add(.thinking(s)) }
-                    case "tool_use":
-                        let name = block["name"] as? String ?? "tool"
-                        if let id = block["id"] as? String { toolNames[id] = name }
-                        let input = block["input"] as? [String: Any] ?? [:]
-                        let questions = name == "AskUserQuestion"
-                            ? TranscriptQuestion.parse(input) : []
-                        if !questions.isEmpty {
-                            lastAskedQuestions = questions.map(\.question)
-                            let first = items.count
-                            questions.forEach { add(.question($0)) }
-                            if let id = block["id"] as? String {
-                                questionItems[id] = Array(first..<items.count)
-                            }
-                        } else {
-                            add(.toolUse(name: name,
-                                         summary: toolSummary(name: name, input: input),
-                                         detail: prettyJSON(input)))
+                        if !trimmed.isEmpty {
+                            add(type == "user" ? .userText(unwrapPasted(trimmed)) : .assistantText(trimmed))
                         }
-                    case "tool_result":
-                        let useID = block["tool_use_id"] as? String
-                        if let useID, let idxs = questionItems.removeValue(forKey: useID) {
-                            // The question's answer (Claude records the picks
-                            // by question text) or its dismissal.
-                            let declined = block["is_error"] as? Bool ?? false
-                            let answers = (obj["toolUseResult"] as? [String: Any])?["answers"]
-                                as? [String: String] ?? [:]
-                            for i in idxs where items.indices.contains(i) {
-                                guard case .question(var q) = items[i].kind else { continue }
-                                if declined { q.declined = true } else { q.answer = answers[q.question] ?? "" }
-                                items[i].kind = .question(q)
-                            }
-                        }
-                        let tool = useID.flatMap { toolNames[$0] } ?? "tool"
-                        add(.toolResult(tool: tool,
-                                        content: resultText(block["content"]),
-                                        isError: block["is_error"] as? Bool ?? false))
-                    default:
                         continue
                     }
+                    guard let blocks = message["content"] as? [[String: Any]] else { continue }
+                    for block in blocks {
+                        switch block["type"] as? String {
+                        case "text":
+                            let s = (block["text"] as? String ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !s.isEmpty else { continue }
+                            if type == "user", isLocalRecord(s) {
+                                if isClearCommand(s) { items.removeAll(); cleared = true }
+                                continue
+                            }
+                            add(type == "user" ? .userText(unwrapPasted(s)) : .assistantText(s))
+                        case "thinking":
+                            let s = (block["thinking"] as? String ?? "")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !s.isEmpty { add(.thinking(s)) }
+                        case "tool_use":
+                            let name = block["name"] as? String ?? "tool"
+                            if let id = block["id"] as? String { toolNames[id] = name }
+                            let input = block["input"] as? [String: Any] ?? [:]
+                            let questions = name == "AskUserQuestion"
+                                ? TranscriptQuestion.parse(input) : []
+                            if !questions.isEmpty {
+                                lastAskedQuestions = questions.map(\.question)
+                                let first = items.count
+                                questions.forEach { add(.question($0)) }
+                                if let id = block["id"] as? String {
+                                    questionItems[id] = Array(first..<items.count)
+                                }
+                            } else {
+                                add(.toolUse(name: name,
+                                             summary: toolSummary(name: name, input: input),
+                                             detail: prettyJSON(input)))
+                            }
+                        case "tool_result":
+                            let useID = block["tool_use_id"] as? String
+                            if let useID, let idxs = questionItems.removeValue(forKey: useID) {
+                                // The question's answer (Claude records the picks
+                                // by question text) or its dismissal.
+                                let declined = block["is_error"] as? Bool ?? false
+                                let answers = (obj["toolUseResult"] as? [String: Any])?["answers"]
+                                    as? [String: String] ?? [:]
+                                for i in idxs where items.indices.contains(i) {
+                                    guard case .question(var q) = items[i].kind else { continue }
+                                    if declined { q.declined = true } else { q.answer = answers[q.question] ?? "" }
+                                    items[i].kind = .question(q)
+                                }
+                            }
+                            let tool = useID.flatMap { toolNames[$0] } ?? "tool"
+                            add(.toolResult(tool: tool,
+                                            content: resultText(block["content"]),
+                                            isError: block["is_error"] as? Bool ?? false))
+                        default:
+                            continue
+                        }
+                    }
+                }
+                }
+                next = batchEnd
+            }
+        }
+
+        /// What was read, with the questions still waiting for an answer.
+        func finished() -> (items: [TranscriptItem], cleared: Bool) {
+            var items = items
+            // Flush pending-question dumps: only a dump whose questions are
+            // NOT the transcript's last (already answered or declined)
+            // AskUserQuestion round is genuinely pending.
+            for qs in pendingDumps {
+                // A dump matching the transcript's last AskUserQuestion round is
+                // never pending: resolved → stale file; unresolved-but-present →
+                // the transcript items already carry it.
+                if qs.map(\.question) == lastAskedQuestions { continue }
+                qs.forEach {
+                    items.append(TranscriptItem(id: items.count,
+                                                kind: .question($0), timestamp: nil))
                 }
             }
-            }
-            next = batchEnd
+            return (items, cleared)
         }
-        // Flush pending-question dumps: only a dump whose questions are
-        // NOT the transcript's last (already answered or declined)
-        // AskUserQuestion round is genuinely pending.
-        for qs in pendingDumps {
-            // A dump matching the transcript's last AskUserQuestion round is
-            // never pending: resolved → stale file; unresolved-but-present →
-            // the transcript items already carry it.
-            if qs.map(\.question) == lastAskedQuestions { continue }
-            qs.forEach {
-                items.append(TranscriptItem(id: items.count,
-                                            kind: .question($0), timestamp: nil))
-            }
-        }
-        return (items, cleared)
     }
 
     /// Claude Code records what happened in the terminal as user turns
@@ -653,6 +697,81 @@ enum GuestSharePaths {
     }
 }
 
+// MARK: - A transcript that grows
+
+/// Reads one chat's transcript again as it grows: what
+/// `GuestSharePaths.rewrite(AgentTranscript.parse(data))` gives, reading only
+/// the records added since the last time. An agent at work adds some every
+/// second, and reading the whole conversation for each kept a core busy.
+/// Claude Code's format only (its hooks write Hermes's and Muse Code's in it);
+/// the others are read whole, and only their share paths are kept.
+final class GrowingTranscript: @unchecked Sendable {
+    private let lock = NSLock()
+    /// What the records up to `readTo` say; `digest` is of those bytes, so a
+    /// history that changed in front (an earlier page, another file) is read
+    /// from its start.
+    private var reading = ClaudeTranscriptParser.Reading()
+    private var readTo = 0
+    private var digest: SHA256.Digest?
+    private var names: [String: String] = [:]
+    private var raw: [TranscriptItem] = []
+    private var shown: [TranscriptItem] = []
+    /// Bytes of records read, for the tests.
+    private(set) var bytesRead = 0
+
+    /// `extra`: records that aren't the file's (a question's hook dump), never kept.
+    func items(_ data: Data, extra: Data = Data(), names: [String: String]) -> [TranscriptItem] {
+        lock.lock()
+        defer { lock.unlock() }
+        let whole = extra.isEmpty ? data : data + extra
+        var items: [TranscriptItem]
+        if AgentTranscript.sniff(whole) == "claude" {
+            items = AgentTranscript.stableIDs(claude(data, extra: extra))
+        } else {
+            forget()
+            items = AgentTranscript.parse(whole)
+        }
+        if names != self.names { self.names = names; raw = []; shown = [] }
+        // An item that says what it said keeps its rewritten text.
+        let parsed = items
+        for i in items.indices {
+            items[i] = i < raw.count && raw[i] == parsed[i] ? shown[i]
+                : GuestSharePaths.rewrite([parsed[i]], names: names)[0]
+        }
+        raw = parsed
+        shown = items
+        return items
+    }
+
+    private func forget() {
+        reading = .init()
+        readTo = 0
+        digest = nil
+    }
+
+    private func claude(_ data: Data, extra: Data) -> [TranscriptItem] {
+        let start = data.startIndex
+        if let digest, data.count < readTo || SHA256.hash(data: data[start..<start + readTo]) != digest { forget() }
+        // The last record may still be being written: read, not kept.
+        let end = data.lastIndex(of: 0x0A).map { $0 + 1 - start } ?? 0
+        if end > readTo {
+            guard let text = String(data: data[(start + readTo)..<(start + end)], encoding: .utf8) else {
+                forget()
+                return []
+            }
+            reading.read(text)
+            bytesRead += end - readTo
+            readTo = end
+            digest = SHA256.hash(data: data[start..<start + end])
+        }
+        guard let rest = String(data: data[(start + readTo)...] + extra, encoding: .utf8) else { return [] }
+        guard !rest.isEmpty else { return reading.finished().items }
+        var now = reading
+        now.read(rest)
+        return now.finished().items
+    }
+}
+
 // MARK: - Multi-agent dispatch
 
 /// Entry point for every transcript render: picks the parser matching the
@@ -737,7 +856,7 @@ enum AgentTranscript {
 
     static func sniff(_ data: Data) -> String {
         guard let text = String(data: data, encoding: .utf8) else { return "claude" }
-        for line in text.split(whereSeparator: isRecordEnd).prefix(sniffLines) {
+        for line in transcriptRecords(text, limit: sniffLines) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             // Grok: persisted ACP notifications — {"method":"session/update",
@@ -817,7 +936,7 @@ enum OmpTranscriptParser {
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoPlain = ISO8601DateFormatter()
 
-        for line in text.split(whereSeparator: isRecordEnd) {
+        for line in transcriptRecords(text) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             guard obj["type"] as? String == "message",
@@ -1128,7 +1247,7 @@ enum CodexTranscriptParser {
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let isoPlain = ISO8601DateFormatter()
 
-        for line in text.split(whereSeparator: isRecordEnd) {
+        for line in transcriptRecords(text) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             let stamp = (obj["timestamp"] as? String).flatMap {
@@ -1186,7 +1305,7 @@ enum CodexTranscriptParser {
     static func latestModel(_ data: Data) -> String? {
         let text = String(decoding: data, as: UTF8.self)
         var model: String?
-        for line in text.split(whereSeparator: isRecordEnd) where line.contains("\"turn_context\"") {
+        for line in transcriptRecords(text) where line.contains("\"turn_context\"") {
             guard let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
                   obj["type"] as? String == "turn_context",
                   let p = obj["payload"] as? [String: Any] else { continue }
@@ -1880,7 +1999,7 @@ enum GrokTranscriptParser {
         var recordKind = ""
         var lastUserPromptIndex: Int?
 
-        for line in text.split(whereSeparator: isRecordEnd) {
+        for line in transcriptRecords(text) {
             guard let obj = try? JSONSerialization.jsonObject(
                     with: Data(line.utf8)) as? [String: Any],
                   let params = obj["params"] as? [String: Any],
@@ -2110,7 +2229,7 @@ enum KimiTranscriptParser {
         let tail = data.suffix(256_000)
         let text = String(decoding: tail, as: UTF8.self)
         var lastTime: Double?
-        for line in text.split(whereSeparator: isRecordEnd).reversed() {
+        for line in transcriptRecords(text).reversed() {
             guard line.contains("\"type\""),
                   let obj = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
             else { continue }
@@ -2139,7 +2258,7 @@ enum KimiTranscriptParser {
         /// accumulating — parts of the same step and type concatenate.
         var lastPartStep: String?
 
-        for line in text.split(whereSeparator: isRecordEnd) {
+        for line in transcriptRecords(text) {
             guard let obj = try? JSONSerialization.jsonObject(
                 with: Data(line.utf8)) as? [String: Any] else { continue }
             let stamp = (obj["time"] as? Double)

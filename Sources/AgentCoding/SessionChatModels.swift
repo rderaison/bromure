@@ -142,6 +142,14 @@ enum GuestDrop {
 
     /// The drop paths in a turn's text that name images, in order.
     static func imagePaths(in text: String) -> [String] {
+        // Most turns name none, and every turn is looked at each time the
+        // conversation grows.
+        var utf8 = text
+        let named = utf8.withUTF8 { b in
+            guard let at = b.baseAddress else { return false }
+            return [".bromure/drops/", legacyBaseDir + "/"].contains { memmem(at, b.count, $0, $0.utf8.count) != nil }
+        }
+        guard named else { return [] }
         var out: [String] = []
         for tok in text.split(whereSeparator: { $0.isWhitespace }) {
             let path = String(tok)

@@ -766,6 +766,7 @@ final class BeautifiedSessionModel: ObservableObject {
     private var firstScanRunning = false
     /// The history changed since the last parse.
     private var parseDirty = false
+    private let growing = GrowingTranscript()
     private var lastParseAt = Date.distantPast
     private var lastParseDuration: TimeInterval = 0
     /// The local copy (`transcriptSink`) is behind the history.
@@ -1891,16 +1892,12 @@ final class BeautifiedSessionModel: ObservableObject {
     /// main actor.
     private func parseCurrent() async -> [TranscriptItem] {
         parseDirty = false
-        var input = currentPath.flatMap { buffers[$0]?.data } ?? Data()
-        if !pqLine.isEmpty {
-            input.append(0x0A)
-            input.append(pqLine)
-            input.append(0x0A)
-        }
+        let input = currentPath.flatMap { buffers[$0]?.data } ?? Data()
+        let extra = pqLine.isEmpty ? Data() : Data([0x0A]) + pqLine + Data([0x0A])
         let t0 = Date()
         let names = provider.guestPathNames
-        let items = await Task.detached(priority: .userInitiated) {
-            GuestSharePaths.rewrite(AgentTranscript.parse(input), names: names)
+        let items = await Task.detached(priority: .userInitiated) { [growing] in
+            growing.items(input, extra: extra, names: names)
         }.value
         lastParseAt = Date()
         lastParseDuration = lastParseAt.timeIntervalSince(t0)
