@@ -7,10 +7,11 @@ extension Daemon {
     // @port ACAppDelegate.automationGuestFileOp(idOrName: String, op: [String:Any], timeout: Int) h=10aa7acfb8707f45 @419a8ef59
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onGuestFileOp h=d7c0b2d40da72235 @d3ebbda2
     func guestFileRoute(_ rec: VMRecord, _ body: JSONValue) async -> ControlResponse {
-        guard live[rec.id] != nil, let pid = UUID(uuidString: rec.id) else {
+        let op = body["op"]?.foundationObject as? [String: Any] ?? [:]
+        // Off, its files can still be read (guestFileOp).
+        guard live[rec.id] != nil || GuestExecError.answeredOff(op), let pid = UUID(uuidString: rec.id) else {
             return ControlResponse(409, ["error": .string("VM not running: \(rec.name)")])
         }
-        let op = body["op"]?.foundationObject as? [String: Any] ?? [:]
         let timeout = body["timeout"]?.intValue(in: 0...1_000_000) ?? 30
         do {
             let r = try await guestFileOp(profileID: pid, op: op, timeout: timeout)

@@ -5199,3 +5199,6 @@
 "Teleport to “%@” on “%@”?" = "Teletransportar para “%@” em “%@”?";
 "You can close this, but keep Bromure open." = "Você pode fechar esta janela, mas mantenha o Bromure aberto.";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "“%@” não respondeu. A sessão pode ter sido iniciada lá: verifique antes de tentar novamente.";
+"VM off: files read from its disk" = "VM desligada: arquivos lidos do disco dela";
+"Changed files aren't marked, and nothing can be added, until the VM is on." = "Os arquivos alterados não são marcados e nada pode ser adicionado até a VM ser ligada.";
+"The VM wasn't shut down cleanly: what it wrote last may be missing." = "A VM não foi desligada corretamente: o que ela gravou por último pode estar faltando.";

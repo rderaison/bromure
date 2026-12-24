@@ -5199,3 +5199,6 @@
 "Teleport to “%@” on “%@”?" = "Nach „%@“ auf „%@“ teleportieren?";
 "You can close this, but keep Bromure open." = "Du kannst dieses Fenster schließen, aber lass Bromure geöffnet.";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "„%@“ hat nicht geantwortet. Die Sitzung wurde dort vielleicht schon gestartet: Sieh nach, bevor du es erneut versuchst.";
+"VM off: files read from its disk" = "VM aus: Dateien von ihrer Festplatte gelesen";
+"Changed files aren't marked, and nothing can be added, until the VM is on." = "Geänderte Dateien werden erst markiert, und Dateien lassen sich erst hinzufügen, wenn die VM läuft.";
+"The VM wasn't shut down cleanly: what it wrote last may be missing." = "Die VM wurde nicht sauber heruntergefahren: Was sie zuletzt geschrieben hat, fehlt möglicherweise.";

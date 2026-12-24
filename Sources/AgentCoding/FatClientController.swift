@@ -3453,7 +3453,8 @@ final class RemoteHostController {
     /// Run one native file op in the remote guest — the remote file browser's
     /// data plane (upload/download/list/delete as base64 JSON over the tunnel).
     func guestFileOp(_ id: Profile.ID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
-        try checkGuestReachable(id)
+        // Off, the server reads its files from its disk (OfflineFiles).
+        do { try checkGuestReachable(id) } catch GuestExecError.vmOff where GuestExecError.answeredOff(op) {}
         let host = self.host
         let path = "/vms/\(seg(id))/file"
         let resp = try await Task.detached(priority: .userInitiated) {

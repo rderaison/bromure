@@ -216,6 +216,7 @@ final class FileExplorerModel {
 
     var canGoUp: Bool { (root ?? "/") != "/" }
     var canTransfer: Bool { fileOpProvider != nil && root != nil && profileID != nil }
+    var canReceive: Bool { canTransfer && offline == nil }
     /// The profile whose guest the queries run in — changing VMs swaps this.
     private(set) var profileID: Profile.ID?
 
@@ -229,6 +230,16 @@ final class FileExplorerModel {
     /// A repository's `git status` failed (see `RepoGitPrograms.failedStatus`):
     /// its changes aren't marked — not "nothing changed".
     private(set) var statusFailed = false
+    /// The VM is off, and what shows was read from its disk: no git, so no
+    /// changes are marked, and nothing can be put in it.
+    enum Offline: Equatable {
+        case disk
+        /// It wasn't shut down cleanly: its last writes may be missing.
+        case unsettled
+    }
+    private(set) var offline: Offline?
+    /// The folders read from its disk, which doesn't change while it's off.
+    @ObservationIgnored private var offlineDirs: [String] = []
     /// Status reads in a row that got no answer.
     @ObservationIgnored private var statusMisses = 0
     /// The last listing, to redraw the tree when the status lands.
@@ -500,6 +511,8 @@ final class FileExplorerModel {
         statusOrigins = [:]
         statusFailed = false
         statusMisses = 0
+        offline = nil
+        offlineDirs = []
         listings = [:]
         expandedDirs = []
         selectedPath = nil
@@ -516,7 +529,7 @@ final class FileExplorerModel {
     /// link answers instead of being superseded forever.
     func pollRefresh() async {
         guard !refreshInFlight else { return }
-        await refresh()
+        await refresh(polled: true)
     }
 
     /// Re-list the folder (one level, plus every unfolded folder), then read
@@ -527,7 +540,7 @@ final class FileExplorerModel {
     /// listed, whatever git takes (or never answers) in a big repository.
     /// Both payloads are base64-wrapped in the guest: filenames are raw
     /// bytes, and one non-UTF-8 name must not poison the channel.
-    func refresh() async {
+    func refresh(polled: Bool = false) async {
         guard let root else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
@@ -544,6 +557,11 @@ final class FileExplorerModel {
             repoRoot = listed.toplevel
             repos = listed.repos
             listings = listed.byDir
+        } catch GuestExecError.vmOff where fileOpProvider != nil {
+            guard generation == refreshGeneration else { return }
+            if polled, offline != nil, offlineDirs == dirs { return }
+            await readFromDisk(root: root, dirs: dirs, generation: generation)
+            return
         } catch {
             guard generation == refreshGeneration else { return }
             loadError = error.localizedDescription
@@ -555,6 +573,8 @@ final class FileExplorerModel {
         truncated = false
         loadError = nil
         loading = false
+        offline = nil
+        offlineDirs = []
 
         var sections: [(toplevel: String, porcelain: String)] = []
         do {
@@ -577,6 +597,45 @@ final class FileExplorerModel {
         // The selected file's change state may have moved under us (the
         // agent edited it) — re-pull the detail so the diff stays live.
         if selectedPath != nil { await loadDetail() }
+    }
+
+    /// The same folders while the VM is off, from its disk: the file
+    /// service's `list`, which the host answers then (OfflineFiles).
+    private func readFromDisk(root: String, dirs: [String], generation: Int) async {
+        var byDir: [String: [(name: String, isDir: Bool)]] = [:]
+        var unsettled = false, cut = false, failure: String?
+        for dir in dirs {
+            do {
+                let r = try await fileOp(["op": "list", "path": dir])
+                unsettled = unsettled || r["unsettled"] as? Bool == true
+                cut = cut || r["truncated"] as? Bool == true
+                byDir[dir] = (r["entries"] as? [[String: Any]] ?? []).compactMap { e in
+                    guard let name = e["name"] as? String, name != ".git" else { return nil }
+                    return (name, e["dir"] as? Bool == true)
+                }
+            } catch {
+                // An unfolded folder that's gone only shows empty.
+                if dir == root { failure = error.localizedDescription }
+            }
+            guard generation == refreshGeneration, root == self.root else { return }
+            if failure != nil { break }
+        }
+        loading = false
+        let was = offline
+        offline = failure == nil ? (unsettled ? .unsettled : .disk) : nil
+        offlineDirs = failure == nil ? dirs : []
+        listings = byDir
+        statuses = [:]
+        statusOrigins = [:]
+        statusFailed = false
+        statusMisses = 0
+        rootNodes = Self.buildTree(root: root, listings: byDir, expanded: expandedDirs, statuses: [:])
+        truncated = cut
+        loadError = failure
+        if was == nil, offline != nil, selectedPath != nil {
+            detailMode = .preview
+            await loadDetail()
+        }
     }
 
     private func setStatuses(_ mapped: [String: GitFileStatus],
@@ -827,7 +886,7 @@ final class FileExplorerModel {
     /// Copy files dropped from the Finder into the folder on show (or the
     /// given root-relative folder), folders whole, chunked.
     func receive(_ urls: [URL], into dir: String? = nil) {
-        guard let root, canTransfer, let profileID, let op = transferOp(for: profileID) else { return }
+        guard let root, canReceive, let profileID, let op = transferOp(for: profileID) else { return }
         let base = dir.map { (root as NSString).appendingPathComponent($0) } ?? root
         Task { @MainActor in
             var note: String?
@@ -1004,10 +1063,17 @@ final class FileExplorerModel {
                 scoped.scope = Self.mediaScope(profileID: profileID, stamp: stamp)
                 detail = .media(path: (root as NSString).appendingPathComponent(path), reader: scoped)
             } else {
-                let out = try await exec(
-                    "head -c \(Self.maxPreviewBytes + 1) \(qroot)/\(qpath) | base64 -w0")
+                let data: Data
+                if offline != nil {
+                    let r = try await fileOp(["op": "read", "path": (root as NSString).appendingPathComponent(path),
+                                              "offset": 0, "length": Self.maxPreviewBytes + 1])
+                    data = Data(base64Encoded: r["data"] as? String ?? "") ?? Data()
+                } else {
+                    let out = try await exec(
+                        "head -c \(Self.maxPreviewBytes + 1) \(qroot)/\(qpath) | base64 -w0")
+                    data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
+                }
                 guard generation == detailGeneration else { return }
-                let data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
                 if data.count > Self.maxPreviewBytes {
                     detail = .tooLarge
                 } else if data.prefix(8192).contains(0) {

@@ -5199,3 +5199,6 @@
 "Teleport to “%@” on “%@”?" = "“%2$@”の“%1$@”にテレポートしますか？";
 "You can close this, but keep Bromure open." = "このウインドウは閉じてもかまいませんが、Bromureは開いたままにしてください。";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "“%@”から応答がありません。そちらでセッションが開始されている可能性があります。確認してからもう一度お試しください。";
+"VM off: files read from its disk" = "VMはオフ: ディスクから読み取ったファイル";
+"Changed files aren't marked, and nothing can be added, until the VM is on." = "VMがオンになるまで、変更されたファイルは表示されず、ファイルの追加もできません。";
+"The VM wasn't shut down cleanly: what it wrote last may be missing." = "VMが正常にシャットダウンされなかったため、最後に書き込まれた内容が欠けている可能性があります。";

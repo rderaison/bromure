@@ -5199,3 +5199,6 @@
 "Teleport to “%@” on “%@”?" = "传送到“%2$@”上的“%1$@”？";
 "You can close this, but keep Bromure open." = "可以关闭此窗口，但请保持 Bromure 打开。";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "“%@”没有响应。会话可能已在那里启动：请先确认再重试。";
+"VM off: files read from its disk" = "虚拟机已关闭：文件读取自其磁盘";
+"Changed files aren't marked, and nothing can be added, until the VM is on." = "虚拟机开启之前，不会标记已更改的文件，也无法添加文件。";
+"The VM wasn't shut down cleanly: what it wrote last may be missing." = "虚拟机未正常关闭：最后写入的内容可能缺失。";

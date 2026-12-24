@@ -122,7 +122,7 @@ struct FileExplorerPane: View {
         // Drop files from the Finder anywhere on the pane: they land in the
         // folder on show.
         .overlay {
-            if dropTargeted && model.canTransfer {
+            if dropTargeted && model.canReceive {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(Color.accentColor, lineWidth: 2)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.06)))
@@ -131,7 +131,7 @@ struct FileExplorerPane: View {
             }
         }
         .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-            guard model.canTransfer else { return false }
+            guard model.canReceive else { return false }
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
@@ -402,12 +402,33 @@ struct FileExplorerPane: View {
         statusFailed ? statusFailedText : "No changes"
     }
 
+    static func offlineText(_ o: FileExplorerModel.Offline) -> (short: String, full: String) {
+        let short = NSLocalizedString("VM off: files read from its disk", comment: "files pane")
+        switch o {
+        case .disk:
+            return (short, NSLocalizedString("Changed files aren't marked, and nothing can be added, until the VM is on.", comment: "files pane: the VM is off"))
+        case .unsettled:
+            return (short, NSLocalizedString("The VM wasn't shut down cleanly: what it wrote last may be missing.", comment: "files pane: the VM is off"))
+        }
+    }
+
     private var tree: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
+                if let o = model.offline {
+                    let t = Self.offlineText(o)
+                    Label(t.short, systemImage: o == .disk ? "power" : "exclamationmark.triangle")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .help(t.full)
+                }
                 if model.changedOnly {
                     let changed = model.statuses.keys.sorted()
-                    if changed.isEmpty {
+                    if let o = model.offline {
+                        Text(Self.offlineText(o).full)
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .padding(8)
+                    } else if changed.isEmpty {
                         // A status that failed marks nothing: that isn't "no
                         // changes" — say what it is, as the list's headline.
                         Text(LocalizedStringKey(Self.changedEmptyText(statusFailed: model.statusFailed)))

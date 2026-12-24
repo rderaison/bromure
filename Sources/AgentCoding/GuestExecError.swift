@@ -12,6 +12,11 @@ enum GuestExecError: LocalizedError {
     /// The machine is there, but every connection to it stayed in use.
     case busy
     case commandFailed(exitCode: Int, stderr: String)
+    /// A file op the host answers for a workspace that is off, from its
+    /// disk (OfflineFiles).
+    static func answeredOff(_ op: [String: Any]) -> Bool {
+        ["list", "read"].contains(op["op"] as? String ?? "") && op["path"] is String
+    }
     var errorDescription: String? {
         switch self {
         case .vmNotRunning: "The VM isn't running"

@@ -4813,3 +4813,6 @@
 "Teleport to “%@” on “%@”?" = "Teleport to “%@” on “%@”?";
 "You can close this, but keep Bromure open." = "You can close this, but keep Bromure open.";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "“%@” didn’t answer. The session may have started there: check before trying again.";
+"VM off: files read from its disk" = "VM off: files read from its disk";
+"Changed files aren't marked, and nothing can be added, until the VM is on." = "Changed files aren't marked, and nothing can be added, until the VM is on.";
+"The VM wasn't shut down cleanly: what it wrote last may be missing." = "The VM wasn't shut down cleanly: what it wrote last may be missing.";
