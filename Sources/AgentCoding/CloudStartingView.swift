@@ -121,7 +121,7 @@ struct CloudStartingView: View {
 
 /// A server, the environment on it, and the cloud over both. What is there
 /// is lit, and light passes over what is being made.
-private struct CloudStackArt: View {
+struct CloudStackArt: View {
     let stage: CloudStart.Stage
     let still: Bool
 

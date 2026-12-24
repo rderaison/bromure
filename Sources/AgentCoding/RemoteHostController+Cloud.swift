@@ -52,6 +52,7 @@ final class CloudMirror {
         guard quota != nil, kept == nil || kept != quotaToken else { return }
         quota = nil
         quotaToken = nil
+        CloudHoursWarning.forget(environment.base)
         hoursPace = CloudHoursPace()
     }
 
@@ -107,6 +108,13 @@ extension RemoteHostController {
                 MainActor.assumeIsolated { if self?.cloud?.asleep == true { self?.cloudTick() } }
             }
         }
+        cloud.observers.append(NotificationCenter.default.addObserver(forName: RepoWatchNotifier.cloudHoursOpened, object: nil, queue: .main) { [weak self] n in
+            let id = n.userInfo?["host"] as? UUID
+            MainActor.assumeIsolated {
+                guard let self, id == self.host.id else { return }
+                self.cloud?.windows().first?.makeKeyAndOrderFront(nil)
+            }
+        })
         cloud.monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { [weak self] e in
             if let self, let c = self.cloud, c.asleep, let w = e.window, c.windows().contains(where: { $0 === w }) { self.wakeCloud() }
             return e
@@ -141,11 +149,12 @@ extension RemoteHostController {
         askCloudQuota()
     }
 
-    /// Only for someone who can see it: asking is a request like another.
+    /// Often for someone who can see it, seldom otherwise. It keeps no VM on.
     private func askCloudQuota() {
-        guard let cloud, connected, !cloud.asleep, !cloud.held, !cloud.askingQuota, CloudAttention.canSee(cloud.windows()) else { return }
+        guard let cloud, connected, !cloud.asleep, !cloud.held, !cloud.askingQuota else { return }
         let running = Set(listModel.profileRows.map(\.id).filter { runState(for: $0) == .running })
-        guard cloud.hoursPace.isDue(now: Date(), hasHours: cloud.quota?.hours != nil, running: running) else { return }
+        guard cloud.hoursPace.isDue(now: Date(), hasHours: cloud.quota?.hours != nil, running: running,
+                                     seen: CloudAttention.canSee(cloud.windows())) else { return }
         guard let token = CloudTokenStore.load(cloud.environment.base)?.token else { return }
         cloud.askingQuota = true
         Task { @MainActor in
@@ -153,7 +162,20 @@ extension RemoteHostController {
             // One that failed changes nothing: the last count stays.
             guard let q = try? await BromureCloud.quota(cloud.environment) else { return }
             cloud.take(q, askedBy: token, kept: CloudTokenStore.load(cloud.environment.base)?.token)
+            self.warnOfHours()
         }
+    }
+
+    private func warnOfHours() {
+        guard let cloud, let h = cloud.quota?.hours else { return }
+        let base = cloud.environment.base
+        let before = CloudHoursWarning.load(base)
+        var now = before
+        let tell = now.next(h) != nil
+        if now != before { now.save(base) }
+        guard tell else { return }
+        let t = CloudHoursWarning.text(h)
+        RepoWatchNotifier.shared.notifyCloudHours(host: host.id, title: host.name + ": " + t.title, body: t.body)
     }
 
     /// An agent works, or asked the user something.

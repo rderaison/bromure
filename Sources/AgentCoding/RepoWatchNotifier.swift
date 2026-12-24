@@ -14,6 +14,9 @@ final class RepoWatchNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// Where a click lands: the hub, on a finding when there is one.
     var onOpen: ((UUID?) -> Void)?
 
+    /// A click on a warning about a cloud's hours; `host` is whose.
+    static let cloudHoursOpened = Notification.Name("io.bromure.cloudHoursOpened")
+
     private var authorized: Bool?
     private var installed = false
 
@@ -28,7 +31,7 @@ final class RepoWatchNotifier: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().delegate = self
     }
 
-    private func post(title: String, body: String, findingID: UUID?) {
+    private func post(title: String, body: String, findingID: UUID?, cloudHost: UUID? = nil) {
         guard available else { return }
         install()
         let center = UNUserNotificationCenter.current()
@@ -37,6 +40,7 @@ final class RepoWatchNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.body = body
         content.sound = .default
         if let findingID { content.userInfo = ["findingID": findingID.uuidString] }
+        if let cloudHost { content.userInfo = ["cloudHost": cloudHost.uuidString] }
         let req = UNNotificationRequest(identifier: UUID().uuidString,
                                         content: content, trigger: nil)
         Task {
@@ -64,6 +68,10 @@ final class RepoWatchNotifier: NSObject, UNUserNotificationCenterDelegate {
         post(title: title, body: body, findingID: worst?.id)
     }
 
+    func notifyCloudHours(host: UUID, title: String, body: String) {
+        post(title: title, body: body, findingID: nil, cloudHost: host)
+    }
+
     func notifyCritical(_ f: RepoFinding) {
         post(title: String(format: NSLocalizedString("Critical finding in %@", comment: "notification title"),
                            f.repo),
@@ -82,8 +90,14 @@ final class RepoWatchNotifier: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse) async {
         let id = (response.notification.request.content.userInfo["findingID"] as? String)
             .flatMap(UUID.init(uuidString:))
+        let host = (response.notification.request.content.userInfo["cloudHost"] as? String)
+            .flatMap(UUID.init(uuidString:))
         await MainActor.run {
             NSApp.activate(ignoringOtherApps: true)
+            if let host {
+                NotificationCenter.default.post(name: Self.cloudHoursOpened, object: nil, userInfo: ["host": host])
+                return
+            }
             self.onOpen?(id)
         }
     }

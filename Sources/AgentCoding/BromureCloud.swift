@@ -337,6 +337,15 @@ struct CloudQuota: Equatable {
     var manageURL: URL?
     /// Nil: hours aren't limited.
     var hours: CloudHours?
+    /// Where to buy more; nil when this person can't now.
+    var buyURL: URL?
+
+    /// A page where money is spent: only bromure.io's own.
+    static func ours(_ s: String) -> URL? {
+        guard let u = URL(string: s), u.scheme == "https", u.user == nil, u.port == nil, let host = u.host?.lowercased(),
+              host == "bromure.io" || host.hasSuffix(".bromure.io") else { return nil }
+        return u
+    }
 
     init?(_ v: Any?) {
         guard let o = v as? [String: Any], !o.isEmpty else { return nil }
@@ -348,7 +357,8 @@ struct CloudQuota: Equatable {
             return VM(id: id, name: n.isEmpty ? id : n)
         }
         stage = o["stage"] as? String ?? "active"
-        hours = CloudHours(o["hours"])
+        hours = CloudHours.read(o)
+        buyURL = billing ? (o["buyURL"] as? String).flatMap(Self.ours) : nil
         manageURL = billing ? (o["manageURL"] as? String).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } : nil
     }
 }

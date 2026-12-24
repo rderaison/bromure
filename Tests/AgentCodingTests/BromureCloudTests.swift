@@ -136,6 +136,112 @@ struct BromureCloudTests {
         #expect(h.level == .out && h.fraction == 1 && h.leftText == "0 hours left.")
     }
 
+    @Test("Extra hours count once the month's are gone; a trial has an end instead of a reset")
+    func extraHours() throws {
+        func quota(_ hours: [String: Any], _ more: [String: Any] = [:]) throws -> CloudQuota {
+            try #require(CloudQuota(["billing": true, "hours": hours.merging(["included": 150]) { a, _ in a }].merging(more) { _, b in b }))
+        }
+        let h = try #require(try quota(["used": 150, "extra": ["left": 112.5, "bought": 150], "byVM": [["id": "a", "hours": 3, "rate": 2]]]).hours)
+        #expect(h.onExtra && h.level == .fine && h.left == 112.5 && h.vms[0].rate == 2)
+        #expect(h.leftText == "\(112.5.formatted()) hours left.")
+        #expect(try quota(["used": 149, "extra": ["left": 3, "bought": 150]]).hours?.level == .low)
+        #expect(try quota(["used": 150, "extra": ["left": 0, "bought": 150]]).hours?.level == .out)
+        // Trials.
+        let ends = "2027-01-02T10:00:00Z"
+        #expect(try quota(["used": 0, "included": 8], ["trial": ["lasts": 86400]]).hours?.trial == .ready)
+        let on = try #require(try quota(["used": 4, "included": 8], ["trial": ["ends": ends]]).hours)
+        #expect(on.level == .fine && on.trial == .on(ends: BromureCloud.date(ends)!))
+        #expect(try quota(["used": 4, "included": 8], ["trial": ["ended": ends, "why": "time"]]).hours?.level == .out)
+        // Money is only spent on bromure.io, and only where there is billing.
+        func buy(_ s: String, _ billing: Bool = true) throws -> URL? { try quota(["used": 1], ["buyURL": s, "billing": billing]).buyURL }
+        #expect(try buy("https://bromure.io/app/x") != nil && buy("https://bromure.io/app/x", false) == nil)
+        for bad in ["http://bromure.io/", "https://bromure.io.evil.example/", "https://evilbromure.io/", "https://bromure.io@evil.example/", "https://bromure.io:8443/", "javascript:1"] {
+            #expect(try buy(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test("Each warning about the hours comes once, until they start over or more are bought")
+    func hoursWarning() throws {
+        func h(_ used: Double, extra: Double = 0, resets: String = "2027-01-14T00:00:00Z") throws -> CloudHours {
+            try #require(CloudHours(["used": used, "included": 150, "resets": resets, "extra": ["left": extra, "bought": 150]]))
+        }
+        var w = CloudHoursWarning()
+        func next(_ h: CloudHours) -> CloudHoursWarning.Stage? { w.next(h) }
+        #expect(try next(h(100)) == nil && next(h(120)) == .most && next(h(140)) == nil)
+        w = try JSONDecoder().decode(CloudHoursWarning.self, from: JSONEncoder().encode(w))
+        #expect(try next(h(141)) == nil && next(h(145)) == .few && next(h(150)) == .out && next(h(150)) == nil)
+        #expect(try next(h(150, extra: 150)) == nil && next(h(150, extra: 4)) == .few)
+        #expect(try next(h(150, extra: 3)) == nil && next(h(130, resets: "2027-02-14T00:00:00Z")) == .most)
+        var out = try h(150)
+        #expect(!CloudHoursWarning.text(out).body.contains("suspended"))
+        out.suspends = true
+        #expect(CloudHoursWarning.text(out).body.contains("suspended"))
+    }
+
+    static let offer: [String: Any] = [
+        "v": 1, "available": true,
+        "plan": ["price": ["amount": 900, "currency": "usd"], "interval": "month", "vms": 2, "hours": 150, "url": "https://bromure.io/app/cloud/subscribe"],
+        "trial": ["hours": 8, "lasts": 86400, "card": false, "url": "https://bromure.io/app/cloud/trial"],
+        "terms": ["url": "https://bromure.io/en/cloud-terms", "summary": [["title": "Cancelling", "text": "Any time."]]],
+    ]
+
+    @Test("The offer: all of it from bromure.io, and nothing shown of one that is off or not understood")
+    func offerParsing() throws {
+        let us = Locale(identifier: "en_US")
+        let o = try #require(CloudOffer(Self.offer))
+        #expect(o.price.text(us) == "$9" && o.vms == 2 && o.hours == 150 && o.trial?.lasts == 24 && o.trial?.card == false && o.clauses.count == 1)
+        #expect(CloudPrice(["amount": 950, "currency": "usd"])?.text(us) == "$9.50" && CloudPrice(["amount": 900, "currency": "jpy"])?.text(us) == "¥900")
+        #expect(CloudPrice(["amount": -1, "currency": "usd"]) == nil)
+        func with(_ k: String, _ v: Any?) -> CloudOffer? { var d = Self.offer; d[k] = v; return CloudOffer(d) }
+        #expect(with("available", false) == nil && with("v", 2) == nil && with("terms", nil) == nil && CloudOffer(nil) == nil)
+        #expect(with("trial", nil)?.trial == nil && with("trial", nil) != nil)
+        #expect(with("trial", ["hours": 8, "lasts": 86400, "url": "https://evil.example/"])?.trial == nil)
+        #expect(with("trial", ["hours": 8, "lasts": 86400, "url": "https://bromure.io/t"])?.trial?.card == true)
+        let s = with("special", ["title": "Launch", "text": "x", "until": "2027-02-01T00:00:00Z"])
+        let end = try #require(BromureCloud.date("2027-02-01T00:00:00Z"))
+        #expect(s?.special(at: end.addingTimeInterval(-1))?.title == "Launch" && s?.special(at: end) == nil)
+    }
+
+    @Test("The account's plan: nothing without billing, and pages only on bromure.io")
+    func entitlement() throws {
+        let d: [String: Any] = ["billing": true, "state": "active", "plan": "Bromure Cloud", "price": ["amount": 900, "currency": "usd"], "owner": true,
+                                "periodEnd": "2027-01-14T00:00:00Z", "manageURL": "https://bromure.io/app/settings/cloud", "buyURL": "https://evil.example/",
+                                "hours": ["used": 62.5, "included": 150]]
+        let e = try #require(CloudEntitlement(d))
+        #expect(e.isOn && e.status.contains("14") && e.status.hasPrefix("Renews") && e.manageURL != nil && e.buyURL == nil && e.hours?.used == 62.5)
+        func with(_ k: String, _ v: Any?) -> CloudEntitlement? { var c = d; c[k] = v; return CloudEntitlement(c) }
+        #expect(with("billing", false) == nil && with("state", "new-one") == nil && CloudEntitlement(nil) == nil)
+        #expect(with("cancelAtPeriodEnd", true)?.status.hasPrefix("Cancelled") == true && with("hours", nil)?.hours == nil)
+        #expect(with("state", "suspended")?.isOn == false && with("state", "grace")?.isOn == true)
+        // This Mac's sign-in to bromure.io goes nowhere else.
+        #expect(CloudAccount.page("https://bromure.io")?.absoluteString == "https://bromure.io/api/v1/cloud/entitlement")
+        #expect(CloudAccount.page("https://bromure.acme.example") == nil && CloudAccount.page("http://bromure.io") == nil)
+    }
+
+    @Test("Setup offers the cloud once, at the first run, and only while there is an offer")
+    @MainActor func setupSteps() throws {
+        let account = CloudAccount(), on = try #require(CloudEntitlement(["billing": true, "state": "active"]))
+        func after(_ purpose: OnboardingWizardModel.Purpose = .firstRun, signedIn: Bool = false, managed: Bool = false) -> OnboardingWizardModel.Step {
+            let m = OnboardingWizardModel(needsImage: false, purpose: purpose)
+            m.step = .models
+            m.advanceToCloud(account, signedIn: signedIn, managed: managed)
+            return m.step
+        }
+        #expect(after() == .done)
+        let offer = CloudOffer(Self.offer)
+        account.show(offer: offer, entitlement: nil)
+        #expect(after() == .account && after(signedIn: true) == .cloud)
+        #expect(after(.newWorkspace) == .done && after(managed: true) == .done)
+        account.show(offer: offer, entitlement: on)
+        #expect(after(signedIn: true) == .done)
+        // No page opens before the terms are agreed to.
+        let m = OnboardingWizardModel(needsImage: false)
+        m.cloudOffer = offer
+        m.step = .cloud
+        m.openCloudPage(trial: true)
+        #expect(m.step == .cloud && m.cloudWants == nil)
+    }
+
     @Test("A count goes with the sign-in that asked for it")
     @MainActor func hoursOfAnother() {
         let m = CloudMirror(CloudEnvironment(base: CloudEnvironment.bromure, env: "main"))
@@ -166,6 +272,10 @@ struct BromureCloudTests {
         #expect(due(0) && !due(5) && !due(55) && due(60))
         #expect(!due(62, true, [vm]) && due(65, true, [vm]) && !due(70, true, [vm]))
         #expect(!due(130, false, [vm]) && due(665, false, [vm]))
+        func unseen(_ s: Double, _ on: Set<UUID>) -> Bool { p.isDue(now: t0.addingTimeInterval(s), hasHours: true, running: on, seen: false) }
+        #expect(!unseen(900, [vm]))
+        #expect(unseen(965, [vm]))
+        #expect(!unseen(9000, []))
     }
 
     @Test("An environment is called by its server, never by a name the server made up")

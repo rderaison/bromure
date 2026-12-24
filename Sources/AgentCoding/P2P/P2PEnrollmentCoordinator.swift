@@ -102,8 +102,9 @@ final class P2PEnrollmentCoordinator {
     /// Open the browser to the bromure.io enrollment handoff. Only used when
     /// there's no existing identity (a personal account). Enrollment just
     /// registers the device; server reachability is the Remote Access switch.
-    func signIn() {
-        let (state, page) = beginSignIn()
+    /// `register`: for someone who has no account yet.
+    func signIn(register: Bool = false) {
+        let (state, page) = beginSignIn(register: register)
         if let url = page {
 #if os(macOS)
             NSWorkspace.shared.open(url)
@@ -124,7 +125,7 @@ final class P2PEnrollmentCoordinator {
     }
 
     /// A new sign-in's nonce, and its page.
-    private func beginSignIn() -> (String, URL?) {
+    private func beginSignIn(register: Bool = false) -> (String, URL?) {
         let state = UUID().uuidString
         pendingState = state
         redeeming = nil
@@ -134,6 +135,7 @@ final class P2PEnrollmentCoordinator {
             URLQueryItem(name: "capability", value: "client"),
             URLQueryItem(name: "state", value: state),
         ]
+        if register { comps.queryItems?.append(URLQueryItem(name: "register", value: "1")) }
 #if os(visionOS)
         // Name the device class (the web view's UA reads as a Mac) and flag
         // the embedded sheet so the login page hides its passkey button —

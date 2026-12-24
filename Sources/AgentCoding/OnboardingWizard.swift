@@ -31,6 +31,13 @@ final class OnboardingWizardModel {
         case models
         /// This Mac chosen: install agents on the Mac itself.
         case agents
+        /// The offer of a bromure.io account, then of cloud VMs: only while
+        /// there is one (OnboardingCloud.swift).
+        case account
+        case cloud
+        /// Its page is open in the browser.
+        case cloudPage
+        case cloudReady
         case done
     }
 
@@ -106,6 +113,14 @@ final class OnboardingWizardModel {
     }
     var signIn: SignIn?
 
+    /// Set once the Account and Cloud steps are part of this run.
+    var cloudOffer: CloudOffer?
+    var agreedToCloud = false
+    /// The trial, not the plan.
+    var cloudTrial = false
+    /// Chosen before being signed in: the trial, or the plan.
+    var cloudWants: Bool?
+
     init(needsImage: Bool, purpose: Purpose = .firstRun) {
         self.needsImage = needsImage
         self.purpose = purpose
@@ -118,14 +133,14 @@ final class OnboardingWizardModel {
 
     /// Linear order used only for the rail's progress rendering.
     private var order: [Step] {
-        mode == .thisMac ? [.welcome, .agents, .done] : [.welcome, .installing, .scanOffer, .pick, .models, .done]
+        (mode == .thisMac ? [.welcome, .agents] : [.welcome, .installing, .scanOffer, .pick, .models]) + [.account, .cloud, .done]
     }
 
     /// Whether this run shows the Models step: first run only.
     var showsModels: Bool { purpose == .firstRun }
 
     func state(of s: Step) -> StepState {
-        guard let a = order.firstIndex(of: s), let b = order.firstIndex(of: step) else {
+        guard let a = order.firstIndex(of: s), let b = order.firstIndex(of: step == .cloudPage || step == .cloudReady ? .cloud : step) else {
             return .upcoming
         }
         return a < b ? .done : (a == b ? .current : .upcoming)
@@ -199,6 +214,8 @@ struct OnboardingWizardView: View {
     /// Welcome step, "Only as a client": skip the rest and open the server
     /// picker (ClientOnlyMode).
     var onClientOnly: () -> Void = {}
+    /// Leave setup for the Connect window, where Bromure Cloud is.
+    var onOpenCloud: () -> Void = {}
     /// Sign-in / log-out / model-list hooks for the Models step (nil hides
     /// the sign-in buttons — the pane still takes API keys).
     var modelsHooks: ModelsSubscriptionHooks? = nil
@@ -230,6 +247,7 @@ struct OnboardingWizardView: View {
             .background(.background)
         }
         .frame(width: Self.contentSize.width, height: Self.contentSize.height)
+        .onChange(of: P2PEnrollmentCoordinator.shared.signedIn) { _, on in if on { model.signedInToAccount() } }
     }
 
     // MARK: Rail
@@ -247,6 +265,7 @@ struct OnboardingWizardView: View {
         if model.mode == .clientOnly { return s }
         if model.mode == .thisMac {
             s.append((.agents, NSLocalizedString("Agents", comment: "wizard step")))
+            s += cloudSteps
             s.append((.done, NSLocalizedString("Done", comment: "wizard step")))
             return s
         }
@@ -258,8 +277,16 @@ struct OnboardingWizardView: View {
         if model.showsModels {
             s.append((.models, NSLocalizedString("Models", comment: "wizard step")))
         }
+        s += cloudSteps
         s.append((.done, NSLocalizedString("Done", comment: "wizard step")))
         return s
+    }
+
+    private var cloudSteps: [(OnboardingWizardModel.Step, String)] {
+        guard model.cloudOffer != nil || (model.purpose == .firstRun && CloudAccount.shared.offer != nil && !P2PEnrollmentCoordinator.shared.isEnterprise)
+        else { return [] }
+        return [(.account, NSLocalizedString("Account", comment: "wizard step")),
+                (.cloud, NSLocalizedString("Cloud", comment: "wizard step"))]
     }
 
     private var railImage: Image? {
@@ -376,6 +403,13 @@ struct OnboardingWizardView: View {
         case .pick:       pick
         case .models:     models
         case .agents:     agents
+        case .account:    WizardAccountStep(error: P2PEnrollmentCoordinator.shared.error)
+        case .cloud:
+            if let o = model.cloudOffer {
+                WizardCloudStep(offer: o, agreed: $model.agreedToCloud, error: P2PEnrollmentCoordinator.shared.error)
+            }
+        case .cloudPage:  WizardCloudResult.waiting(trial: model.cloudTrial).task { await model.waitForCloud() }
+        case .cloudReady: if let o = model.cloudOffer { WizardCloudResult.ready(o, trial: model.cloudTrial) }
         case .done:       done
         }
     }
@@ -608,6 +642,15 @@ struct OnboardingWizardView: View {
                     Label("Add .env file…", systemImage: "plus")
                 }
             }
+            if model.step == .account {
+                Button(NSLocalizedString("Skip", comment: "wizard")) { model.step = .cloud }
+            }
+            if model.step == .cloud {
+                Button(NSLocalizedString("Skip", comment: "wizard")) { model.step = .done }
+            }
+            if model.step == .cloudPage {
+                Button(NSLocalizedString("Back", comment: "wizard")) { model.step = .cloud }
+            }
             Spacer()
             switch model.step {
             case .welcome:
@@ -635,7 +678,7 @@ struct OnboardingWizardView: View {
                     m.agents.filter { m.selected.contains($0.id) && !$0.installed }.map(\.id)
                 } ?? []
                 if picked.isEmpty {
-                    Button(NSLocalizedString("Continue", comment: "wizard")) { model.step = .done }
+                    Button(NSLocalizedString("Continue", comment: "wizard")) { model.advanceToCloud() }
                         .keyboardShortcut(.defaultAction)
                 } else {
                     // Installs keep going in the background; the sidebar's
@@ -644,7 +687,7 @@ struct OnboardingWizardView: View {
                            ? NSLocalizedString("Install & Continue", comment: "wizard")
                            : String(format: NSLocalizedString("Install %d & Continue", comment: "wizard"), picked.count)) {
                         model.agentsModel?.install(picked)
-                        model.step = .done
+                        model.advanceToCloud()
                     }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.agentsModel?.busy == true)
@@ -667,11 +710,30 @@ struct OnboardingWizardView: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(model.scanning)
             case .models:
-                Button("Continue") { model.step = .done }
+                Button("Continue") { model.advanceToCloud() }
                     .keyboardShortcut(.defaultAction)
                     // Not while a sign-in is mid-flight: leaving would strand
                     // the hidden machine and lose the tokens it's about to get.
                     .disabled(model.signIn.map { !$0.succeeded && $0.error == nil } ?? false)
+            case .account:
+                Button(NSLocalizedString("Sign In…", comment: "wizard cloud")) { P2PEnrollmentCoordinator.shared.signIn() }
+                Button(NSLocalizedString("Register…", comment: "wizard cloud")) { P2PEnrollmentCoordinator.shared.signIn(register: true) }
+                    .keyboardShortcut(.defaultAction)
+            case .cloud:
+                Button(NSLocalizedString("Subscribe…", comment: "cloud")) { model.openCloudPage(trial: false) }
+                    .disabled(!model.agreedToCloud)
+                if model.cloudOffer?.trial != nil {
+                    Button(NSLocalizedString("Try Free", comment: "wizard cloud")) { model.openCloudPage(trial: true) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.agreedToCloud)
+                }
+            case .cloudPage:
+                Button(NSLocalizedString("Open the Page Again", comment: "wizard cloud")) { model.openCloudPage(trial: model.cloudTrial) }
+                Button(NSLocalizedString("Continue Without It", comment: "wizard cloud")) { model.step = .done }
+            case .cloudReady:
+                Button(NSLocalizedString("Start Later", comment: "wizard cloud")) { model.step = .done }
+                Button(NSLocalizedString("Open Bromure Cloud", comment: "wizard cloud"), action: onOpenCloud)
+                    .keyboardShortcut(.defaultAction)
             case .done:
                 Button("Start Using Bromure", action: onDone)
                     .keyboardShortcut(.defaultAction)

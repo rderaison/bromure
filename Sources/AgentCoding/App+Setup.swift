@@ -64,6 +64,7 @@ extension ACAppDelegate {
             default: break
             }
         }
+        if onboarding == nil, model.purpose == .firstRun { Task { await CloudAccount.shared.refreshOffer(); await CloudAccount.shared.refresh() } }
         onboarding = model
         win.contentView = NSHostingView(rootView: OnboardingWizardView(
             model: model,
@@ -73,6 +74,7 @@ extension ACAppDelegate {
             onFinish: { [weak self] findings in self?.finishOnboarding(findings) },
             onDone: { [weak self] in self?.leaveOnboarding() },
             onClientOnly: { [weak self] in self?.enterClientOnlyMode() },
+            onOpenCloud: { [weak self] in self?.leaveOnboarding(); self?.promptConnectRemoteHost() },
             modelsHooks: wizardModelsHooks(),
             onCancelSignIn: { [weak self] in self?.cancelWizardSignIn() },
             onDismissSignIn: { [weak self] in self?.onboarding?.signIn = nil }))

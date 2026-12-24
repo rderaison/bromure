@@ -401,13 +401,16 @@ extension ACAppDelegate {
                         case .installing: break
                         case .scanOffer: wizard.beginScan()
                         case .pick: self.finishOnboarding(wizard.findings.filter(\.include))
-                        case .models: wizard.step = .done
+                        case .models: wizard.advanceToCloud()
+                        // Nothing is registered for or bought by script.
+                        case .account, .cloud, .cloudPage: break
+                        case .cloudReady: wizard.step = .done
                         case .agents:
                             // As "Install & Continue": the ticked agents.
                             if let m = wizard.agentsModel {
                                 m.install(m.agents.filter { m.selected.contains($0.id) && !$0.installed }.map(\.id))
                             }
-                            wizard.step = .done
+                            wizard.advanceToCloud()
                         case .done: self.leaveOnboarding()
                         }
                     case "this-mac", "sandboxed", "both", "client-only":
@@ -429,6 +432,8 @@ extension ACAppDelegate {
                     case "secondary":
                         switch wizard.step {
                         case .scanOffer, .pick: self.finishOnboarding([])
+                        case .account: wizard.step = .cloud
+                        case .cloud, .cloudPage, .cloudReady: wizard.step = .done
                         default: break
                         }
                     case "signin":

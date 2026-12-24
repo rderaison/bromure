@@ -50,6 +50,8 @@ extension ACAppDelegate {
         placeSettingsWindow(win, avoiding: editorWindow)
         win.isReleasedWhenClosed = false
         win.delegate = self
+        // Whether there is a Billing pane.
+        Task { await CloudAccount.shared.refresh() }
         win.contentView = NSHostingView(rootView: PreferencesWindowView(
             hosts: hosts,
             initialTarget: initial,

@@ -105,6 +105,9 @@ enum EditorCategory: String, CaseIterable, Identifiable {
     /// from "Bromure → Preferences" (i.e., `storageContext == nil`); the
     /// settings here are not per-profile.
     case automation  = "Automation"
+    /// The bromure.io account's cloud plan; Preferences on this Mac only, and
+    /// only where there is something to pay for.
+    case billing     = "Billing"
 
     var id: String { rawValue }
 
@@ -119,7 +122,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .localModels, .fusion, .squelch: return .models
         case .folders, .environment, .resources, .browser, .mcp: return .machine
         case .credentials, .guardrails, .firewall, .supplyChain, .promptInjection, .pii, .tracing: return .security
-        case .thisMac, .automation: return .app
+        case .thisMac, .automation, .billing: return .app
         }
     }
 
@@ -145,6 +148,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .resources:       return "cpu memory ram disk"
         case .thisMac:         return "native local mac sandbox no vm sidecar agents install claude codex kimi grok omp unsandboxed"
         case .automation:      return "automation api control remote"
+        case .billing:         return "plan subscription payment invoice cloud hours price cancel trial"
         }
     }
 
@@ -169,6 +173,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .resources:   "memorychip.fill"
         case .thisMac:     "desktopcomputer"
         case .automation:  "antenna.radiowaves.left.and.right"
+        case .billing:     "creditcard.fill"
         }
     }
 
@@ -193,6 +198,7 @@ enum EditorCategory: String, CaseIterable, Identifiable {
         case .resources:   .gray
         case .thisMac:     .orange
         case .automation:  .cyan
+        case .billing:     .green
         }
     }
 }
@@ -897,11 +903,12 @@ struct ProfileEditorView: View {
             // Client only runs no agent here: This Mac's switch isn't offered
             // (the client-only menu's "Set Up Agents on This Mac…" leaves it).
             if c == .thisMac && ClientOnlyMode.isOn { return false }
+            if c == .billing { return isLocalPreferences && CloudAccount.shared.entitlement != nil }
             return (c != .automation && c != .thisMac) || isLocalPreferences
             #else
             // iOS editor is always remote: this-machine Automation + Models panes
             // (MLX catalog / global store) don't apply.
-            return c != .automation && c != .localModels && c != .thisMac
+            return c != .automation && c != .localModels && c != .thisMac && c != .billing
             #endif
         }
     }
@@ -1286,7 +1293,17 @@ struct ProfileEditorView: View {
         case .resources:   resourcesSection
         case .thisMac:     thisMacSection
         case .automation:  automationSection
+        case .billing:     billingSection
         }
+    }
+
+    @ViewBuilder
+    private var billingSection: some View {
+        #if os(macOS)
+        CloudBillingView()
+        #else
+        EmptyView()
+        #endif
     }
 
     /// This Mac (app-wide, Preferences only): agents without a VM.
