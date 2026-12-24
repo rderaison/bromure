@@ -142,9 +142,10 @@ struct OfflineFilesLinuxTests {
 }
 
 extension DaemonGlobalSuites.ShareRulesDaemonLinuxTests {
-    static func fileOp(_ w: World, _ rec: VMRecord, _ op: String, _ path: String) async -> ControlResponse {
-        await w.d.handle(ControlRequest(method: "POST", path: "/vms/\(rec.id)/file",
-                                        body: ["op": ["op": .string(op), "path": .string(path)]]))
+    static func fileOp(_ w: World, _ rec: VMRecord, _ op: String, _ path: String, offline: Bool? = nil) async -> ControlResponse {
+        var o: [String: JSONValue] = ["op": .string(op), "path": .string(path)]
+        if let offline { o["offline"] = .bool(offline) }
+        return await w.d.handle(ControlRequest(method: "POST", path: "/vms/\(rec.id)/file", body: ["op": .object(o)]))
     }
     static func text(_ r: ControlResponse) -> String? {
         r.body["data"]?.stringValue.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self) }
@@ -155,9 +156,10 @@ extension DaemonGlobalSuites.ShareRulesDaemonLinuxTests {
         try await Self.withWorld { w in
             try Data("in proj".utf8).write(to: URL(fileURLWithPath: w.home + "/proj/readme"))
             try FileManager.default.createSymbolicLink(atPath: w.home + "/lp", withDestinationPath: w.home + "/proj")
-            func stopped(_ p: Profile, cid: UInt32) async throws -> VMRecord {
+            func stopped(_ p: Profile, cid: UInt32, suspended: Bool = false) async throws -> VMRecord {
                 var rec = RepairMarksTests.stopped(p.id.uuidString.lowercased())
                 rec.name = p.name; rec.cid = cid
+                if suspended { rec.state = .suspended }
                 try await w.d.registerForTesting(rec)
                 let vm = await w.d.vmDir(rec.id)
                 try FileManager.default.createDirectory(atPath: vm, withIntermediateDirectories: true)
@@ -184,6 +186,17 @@ extension DaemonGlobalSuites.ShareRulesDaemonLinuxTests {
                 #expect(r.status == 409 && r.body["entries"] == nil, "\(path): \(r.body)")
             }
             #expect(Self.text(await Self.fileOp(w, ok, "read", "/home/ubuntu/notes.txt")) == "hello\n")
+
+            // Suspended: only for who asks for the disk ("offline": true).
+            let sus = try await stopped(try Self.existing(w, "off-sus", [w.home + "/proj"]), cid: 7, suspended: true)
+            for offline in [nil, false] as [Bool?] {
+                let r = await Self.fileOp(w, sus, "read", "/home/ubuntu/notes.txt", offline: offline)
+                #expect(r.status == 409 && r.body["data"] == nil, "\(String(describing: offline)): \(r.body)")
+            }
+            #expect(Self.text(await Self.fileOp(w, sus, "read", "/home/ubuntu/notes.txt", offline: true)) == "hello\n")
+            #expect(Self.text(await Self.fileOp(w, sus, "read", "/home/ubuntu/proj/readme", offline: true)) == "in proj")
+            #expect(await Self.fileOp(w, sus, "list", "/home/ubuntu", offline: true).body["offline"] == .bool(true))
+            #expect(await w.d.registry.find(sus.id)?.state == .suspended, "not resumed")
 
             // Saved with Bromure's own folder before the rules.
             let bad = try await stopped(try Self.existing(w, "off-bad", [w.d.config.stateDir]), cid: 6)
