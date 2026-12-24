@@ -6,6 +6,7 @@
 //                    28 pt title bar, as __shot-ui host-folders)
 //   agent-update-pick / agent-update  Update Agents: the choice, then the
 //                    progress (AgentUpdatePreview’s rows, 560×600 under a 28 pt title bar, as the window)
+//   base-image       the newer-base notice and its chooser (BaseImageUpdates.tsx)
 
 import React from 'react';
 import { GuestLinkSheet } from '../guestlinks/GuestLinks';
@@ -20,6 +21,17 @@ function updateHost(json: unknown): any {
 }
 const row = (id: string, name: string, color: string, tools: string[], power = 'on', extra: Record<string, unknown> = {}) =>
   ({ id, name, color, phase: 'queued', power, agents: tools.map(tool => ({ tool, phase: 'waiting' })), restarted: 0, pending: 0, manual: 0, ...extra });
+import { BaseImageChooser, NoticeBar } from '../machines/BaseImageUpdates';
+import { parseBaseDoc, undecided } from '../machines/baseImage';
+import type { RemoteHost } from '../../core/remote/host';
+
+const BASE_DOC = parseBaseDoc({ current: '201.1', workspaces: [
+  { id: 'a1', name: 'Payments API', base: '201', state: 'older', onOlderBase: true },
+  { id: 'b2', name: 'Web Frontend', base: '201', state: 'older', onOlderBase: true },
+  { id: 'c3', name: 'Data Pipeline', base: null, state: 'unknown', onOlderBase: true },
+] })!;
+const baseHost = { state: { workspaces: [{ id: 'a1', name: 'Payments API', state: 'running' }] }, onState: () => () => {},
+                   request: async () => ({}) } as unknown as RemoteHost;
 
 export function shotFixtureName(): string | null {
   try { return new URLSearchParams(location.search).get('shot'); } catch { return null; }
@@ -62,6 +74,13 @@ export function RemoteShots({ name }: { name: string }) {
         { ...row('studio', 'studio-native', '#5E8BDE', []), phase: 'finished', restarted: 1, manual: 1, agents: [done('claude', '2.1.340', '2.1.353')] }] };
       return <div className="au-shot" style={{ position: 'fixed', inset: 0, zIndex: 9000, background: 'var(--ac-canvas)' }}><div style={{ width: 560, height: 600, marginTop: 32, display: 'grid' }}><AgentUpdateSheet host={updateHost(live)} onClose={none} /></div></div>;
     }
+    case 'base-image':
+      return (
+        <div style={{ position: 'fixed', inset: 0, background: 'var(--ac-canvas)' }}>
+          <NoticeBar current="201.1" count={3} onLater={none} onChoose={none} />
+          <BaseImageChooser host={baseHost} current="201.1" rows={undecided(BASE_DOC)} onDone={none} />
+        </div>
+      );
     default:
       return null;
   }
