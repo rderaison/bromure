@@ -595,7 +595,13 @@ struct BromureCloudTests {
         #expect(try RemoteTransport.client(for: h).request("POST", "/vms/a/lost").status == 502)
         #expect(log.all.filter { $0 == "/vms/a/lost" }.count == 1)
         #expect(CloudLink.shared(for: h.id).now.trouble == nil && CloudLink.shared(for: h.id).now.notice == nil)
-        #expect(CloudLink.restarting(503, [:]) && !CloudLink.restarting(503, ["code": "starting"]) && !CloudLink.restarting(502, ["code": "restarting"]))
+        let now = Date(), said = ["code": "restarting"]
+        #expect(CloudLink.restarting(503, said, bare: false, since: now) && CloudLink.restarting(503, [:], bare: true, since: now))
+        #expect(!CloudLink.restarting(503, [:], bare: false, since: now) && !CloudLink.restarting(502, said, bare: true, since: now)
+                && !CloudLink.restarting(503, ["code": "starting"], bare: true, since: now))
+        // Held for the 40 s the front takes, it's still sent again; not for ever.
+        #expect(CloudLink.restarting(503, said, bare: false, since: now.addingTimeInterval(-41))
+                && !CloudLink.restarting(503, said, bare: false, since: now.addingTimeInterval(-71)))
     }
 
     @Test("Limits say what runs; plans and money only with billing")

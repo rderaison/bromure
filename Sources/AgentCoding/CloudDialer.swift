@@ -63,11 +63,16 @@ final class CloudLink: @unchecked Sendable {
     /// The cloud's own front is being replaced: 503 `restarting`, or a 503
     /// from the proxy before it, with no JSON. The request went nowhere, so
     /// sending it again can't do it twice. A 502 may have been done.
-    static func restarting(_ status: Int, _ json: [String: Any]) -> Bool {
-        status == 503 && (json.isEmpty || json["code"] as? String == "restarting")
+    /// Someone else's server may say a bare 503 after all: `bare` is for what
+    /// can be sent twice, and for our own cloud.
+    static func restarting(_ status: Int, _ json: [String: Any], bare: Bool, since: Date) -> Bool {
+        status == 503 && (json["code"] as? String == "restarting" || (json.isEmpty && bare))
+            && Date().timeIntervalSince(since) < longestRestart
     }
     static let restartPause: TimeInterval = 1
-    static let longestRestart: TimeInterval = 30
+    /// From the first attempt. The front itself holds a request for up to
+    /// 40 s before it says so; half a minute more for it to come back.
+    static let longestRestart: TimeInterval = 70
 
     /// The requests that are about the environment as a whole. Their callers
     /// ask again themselves.
@@ -85,15 +90,12 @@ final class CloudLink: @unchecked Sendable {
             else if case .starting? = state.notice { state.notice = nil }
             return generation
         }
-        let waited = Date().timeIntervalSince(since)
         guard !Self.isState(path) else { return false }
         if case .starting? = a {
-            guard waited < Self.longestStart else { return false }
+            guard Date().timeIntervalSince(since) < Self.longestStart else { return false }
             Thread.sleep(forTimeInterval: Self.askAgain)
         } else {
-            // The front itself holds a request for up to 40 s before it says so.
-            guard json["code"] as? String == "restarting", Self.restarting(status, json),
-                  waited < 40 + Self.longestRestart else { return false }
+            guard Self.restarting(status, json, bare: false, since: since) else { return false }
             Thread.sleep(forTimeInterval: Self.restartPause)
         }
         return lock.withLock { generation == mine } && !CloudSleep.isAsleep(host)
@@ -150,7 +152,7 @@ final class CloudDialer: NSObject, @unchecked Sendable {
             link.set { $0.trouble = nil; $0.waiting = true }
             s.run()
             return sp[0]
-        case .refused(503) where Date().timeIntervalSince(since) < CloudLink.longestRestart:
+        case .refused(503) where CloudLink.restarting(503, [:], bare: true, since: since):
             // Nothing was opened (CloudLink.restarting).
             task.cancel()
             Darwin.close(sp[0]); Darwin.close(sp[1])

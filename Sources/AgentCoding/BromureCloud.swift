@@ -207,7 +207,8 @@ enum BromureCloud {
             r.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         var status = 0, j: [String: Any] = [:]
-        let since = Date()
+        let since = Date(), host = r.url?.host?.lowercased() ?? ""
+        let bare = method == "GET" || host == "bromure.io" || host.hasSuffix(".bromure.io")
         while true {
             let data: Data, resp: URLResponse
             do { (data, resp) = try await session.data(for: r, delegate: NoRedirects.shared) }
@@ -218,7 +219,7 @@ enum BromureCloud {
             }
             status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            guard CloudLink.restarting(status, j), Date().timeIntervalSince(since) < CloudLink.longestRestart else { break }
+            guard CloudLink.restarting(status, j, bare: bare, since: since) else { break }
             try await Task.sleep(nanoseconds: UInt64(CloudLink.restartPause * 1e9))
         }
         guard (200..<300).contains(status) else {
