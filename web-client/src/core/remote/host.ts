@@ -4,6 +4,7 @@
 // UI calls. Everything rides one SSH connection; every request is its own
 // exec channel.
 
+import { presenceHeaders } from './presence';
 import { SSHConnection, type SSHChannel, type ConnectOptions, type HostKeyInfo, type ClientKey } from '../ssh/client';
 export type { HostKeyInfo } from '../ssh/client';
 import { mergeState } from './statePatch';
@@ -322,7 +323,9 @@ export class RemoteHost {
   private async pollOnce() {
     const pushes = this.pushes;
     try {
-      const s = await this.request<RemoteState>('GET', '/state');
+      // Stamped: the server then knows a client that can answer its
+      // questions is here (presence.ts).
+      const s = await this.request<RemoteState>('GET', '/state', undefined, { headers: presenceHeaders() });
       // A push that came in meanwhile is newer: this one would bring back
       // what it removed (an answered prompt).
       if (pushes === this.pushes) this.applyState(s);
@@ -348,7 +351,7 @@ export class RemoteHost {
     while (!this.stopped && gen === this.streamGen) {
       let connected = false;
       try {
-        const ch = await this.openStream('GET', '/state/subscribe', {}, { 'X-Bromure-State-Delta': '1', 'X-Bromure-Sync': '2' });
+        const ch = await this.openStream('GET', '/state/subscribe', {}, { 'X-Bromure-State-Delta': '1', 'X-Bromure-Sync': '2', ...presenceHeaders() });
         if (this.stopped || gen !== this.streamGen) { ch.close(); return; }
         connected = true;
         await new Promise<void>(resolve => {
