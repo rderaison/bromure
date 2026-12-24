@@ -5338,3 +5338,4 @@
 "Billing" = "請求";
 "Your plan has ended." = "プランは終了しました。";
 "This account is blocked. Contact support." = "このアカウントは停止されています。サポートにお問い合わせください。";
+"%@ a month, plus tax" = "月額%@（税別）";

@@ -5341,3 +5341,4 @@
 "Billing" = "帳單";
 "Your plan has ended." = "您的方案已結束。";
 "This account is blocked. Contact support." = "此帳號已被封鎖，請聯絡支援。";
+"%@ a month, plus tax" = "每月 %@，稅金另計";

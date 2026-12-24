@@ -218,6 +218,8 @@ struct BromureCloudTests {
         func tax(_ m: [String: Any]) -> Bool? { CloudPrice(m.merging(["amount": 900, "currency": "usd"]) { a, _ in a })?.taxIncluded }
         #expect(tax(["taxIncluded": false, "taxBehavior": "exclusive"]) == false && tax(["taxIncluded": true]) == true)
         #expect(tax(["taxIncluded": false, "taxBehavior": "unspecified"]) == nil && tax([:]) == nil)
+        #expect(CloudPrice(["amount": 900, "currency": "usd", "taxIncluded": false])?.monthly.hasSuffix("a month, plus tax") == true)
+        #expect(CloudPrice(["amount": 900, "currency": "usd"])?.monthly.hasSuffix("a month") == true)
         // Its own words for the trial, and its levels for the warnings.
         var t = d
         t["trial"] = ["startedAt": "2099-01-01T00:00:00Z", "endsAt": "2099-01-02T00:00:00Z"]

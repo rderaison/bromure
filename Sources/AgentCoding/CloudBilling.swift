@@ -22,6 +22,12 @@ struct CloudPrice: Equatable {
         taxIncluded = o["taxBehavior"] as? String == "unspecified" ? nil : o["taxIncluded"] as? Bool
     }
 
+    /// Tax is mentioned where it comes on top.
+    var monthly: String {
+        String(format: taxIncluded == false ? NSLocalizedString("%@ a month, plus tax", comment: "cloud billing: a price")
+               : NSLocalizedString("%@ a month", comment: "cloud billing: a price"), text())
+    }
+
     /// "$9", "$9.50", "¥900".
     func text(_ locale: Locale = .current) -> String {
         let f = NumberFormatter()
@@ -272,7 +278,7 @@ struct CloudBillingView: View {
             }
             Spacer(minLength: 0)
             if e.state == .active || e.state == .grace || e.state == .suspended, let p = e.price {
-                Text(String(format: NSLocalizedString("%@ a month", comment: "cloud billing: a price"), p.text())).font(.system(size: 13, weight: .medium))
+                Text(p.monthly).font(.system(size: 13, weight: .medium))
             }
         }
         if let h = e.hours { CloudHoursCard(hours: h) }

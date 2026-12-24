@@ -5338,3 +5338,4 @@
 "Billing" = "Faturamento";
 "Your plan has ended." = "Seu plano terminou.";
 "This account is blocked. Contact support." = "Esta conta está bloqueada. Fale com o suporte.";
+"%@ a month, plus tax" = "%@ por mês, mais impostos";
