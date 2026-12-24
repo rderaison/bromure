@@ -218,6 +218,49 @@ struct BromureCloudTests {
         #expect(CloudAccount.page("https://bromure.acme.example") == nil && CloudAccount.page("http://bromure.io") == nil)
     }
 
+    @Test("A redirect isn't followed: neither the sign-in nor the offer goes through another host")
+    func noRedirects() async throws {
+        final class Elsewhere: URLProtocol {
+            nonisolated(unsafe) static var hosts: [String] = []
+            override class func canInit(with r: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for r: URLRequest) -> URLRequest { r }
+            override func stopLoading() {}
+            override func startLoading() {
+                let u = request.url!
+                Self.hosts.append(u.host!)
+                if u.host == "bromure.io" {
+                    let to = URLRequest(url: URL(string: "https://evil.example/")!)
+                    let r = HTTPURLResponse(url: u, statusCode: 302, httpVersion: nil, headerFields: ["Location": "https://evil.example/"])!
+                    client?.urlProtocol(self, wasRedirectedTo: to, redirectResponse: r)
+                    client?.urlProtocol(self, didReceive: r, cacheStoragePolicy: .notAllowed)
+                } else {
+                    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: u, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: Data("{}".utf8))
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+        let c = URLSessionConfiguration.ephemeral
+        c.protocolClasses = [Elsewhere.self]
+        await #expect(throws: (any Error).self) {
+            _ = try await CloudAccount.get(URL(string: "https://bromure.io/api/v1/cloud/entitlement")!, bearer: "t", URLSession(configuration: c))
+        }
+        #expect(Elsewhere.hosts == ["bromure.io"])
+    }
+
+    @Test("A plan goes with the sign-in it was told to")
+    @MainActor func entitlementOfAnother() throws {
+        let a = CloudAccount(), e = try #require(CloudEntitlement(["billing": true, "state": "active"]))
+        a.show(offer: nil, entitlement: e, to: "a")
+        a.drop(unless: "a")
+        #expect(a.entitlement == e)
+        a.drop(unless: "b")
+        #expect(a.entitlement == nil)
+        a.show(offer: nil, entitlement: e, to: "a")
+        a.drop(unless: nil)
+        #expect(a.entitlement == nil)
+    }
+
     @Test("Setup offers the cloud once, at the first run, and only while there is an offer")
     @MainActor func setupSteps() throws {
         let account = CloudAccount(), on = try #require(CloudEntitlement(["billing": true, "state": "active"]))

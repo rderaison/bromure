@@ -232,7 +232,7 @@ enum BromureCloud {
     }()
 
     /// The token goes to the server that gave it and nowhere it points to.
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    final class NoRedirects: NSObject, URLSessionTaskDelegate {
         static let shared = NoRedirects()
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
@@ -359,7 +359,7 @@ struct CloudQuota: Equatable {
         stage = o["stage"] as? String ?? "active"
         hours = CloudHours.read(o)
         buyURL = billing ? (o["buyURL"] as? String).flatMap(Self.ours) : nil
-        manageURL = billing ? (o["manageURL"] as? String).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } : nil
+        manageURL = billing ? (o["manageURL"] as? String).flatMap(Self.ours) : nil
     }
 }
 

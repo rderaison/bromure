@@ -962,6 +962,12 @@ struct ProfileEditorView: View {
         // pre-filled draft doesn't sit under a stale title until first keypress.
         .onAppear { onTitleChange?(editorTitleString) }
         .onChange(of: draft.name) { _, _ in onTitleChange?(editorTitleString) }
+        #if os(macOS)
+        // Its pane goes with the plan: signed out of bromure.io meanwhile.
+        .onChange(of: CloudAccount.shared.entitlement == nil) { _, gone in
+            if gone, selectedCategory == .billing { selectedCategory = .general }
+        }
+        #endif
         // Attach the import sheet at the root of the editor so it stays
         // in the hierarchy regardless of which sidebar category is
         // selected when the user kicks off `presentImportPicker`. When

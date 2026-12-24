@@ -27,7 +27,7 @@ struct CloudPrice: Equatable {
         f.numberStyle = .currency
         f.locale = locale
         f.currencyCode = currency
-        let digits = f.maximumFractionDigits
+        let digits = min(4, max(0, f.maximumFractionDigits))
         let v = NSDecimalNumber(mantissa: UInt64(amount), exponent: Int16(-digits), isNegative: false)
         if amount % Int(pow(10, Double(digits))) == 0 { f.maximumFractionDigits = 0; f.minimumFractionDigits = 0 }
         return f.string(from: v) ?? "\(v) \(currency)"
@@ -60,7 +60,7 @@ struct CloudOffer: Equatable {
     init?(_ v: Any?) {
         guard let o = v as? [String: Any], o["v"] as? Int == 1, o["available"] as? Bool == true,
               let p = o["plan"] as? [String: Any], let price = CloudPrice(p["price"]), p["interval"] as? String == "month",
-              let vms = p["vms"] as? Int, vms > 0, let hours = p["hours"] as? Int, hours > 0,
+              let vms = p["vms"] as? Int, (1...1000).contains(vms), let hours = p["hours"] as? Int, (1...100_000).contains(hours),
               let url = (p["url"] as? String).flatMap(CloudQuota.ours),
               let t = o["terms"] as? [String: Any], let terms = (t["url"] as? String).flatMap(CloudQuota.ours) else { return nil }
         self.price = price
@@ -172,6 +172,21 @@ final class CloudAccount {
     /// The last question about the account got no answer.
     private(set) var failed = false
     @ObservationIgnored private var asked: String?
+    @ObservationIgnored private var observer: NSObjectProtocol?
+
+    init() {
+        observer = NotificationCenter.default.addObserver(forName: .p2pIdentityChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.drop(unless: P2PIdentity.current()?.bearer) }
+        }
+    }
+
+    /// What was told to another sign-in than `kept` isn't this one's.
+    func drop(unless kept: String?) {
+        guard kept == nil || kept != asked else { return }
+        entitlement = nil
+        asked = nil
+        failed = false
+    }
 
     func refreshOffer() async {
         // One that got no answer leaves none: a price may have changed.
@@ -181,12 +196,10 @@ final class CloudAccount {
     /// Only bromure.io is asked, with this Mac's own sign-in to it.
     func refresh(_ session: URLSession = CloudOffer.plain) async {
         guard let me = P2PIdentity.current(), let page = Self.page(me.apiBase) else {
-            entitlement = nil
-            asked = nil
-            failed = false
+            drop(unless: nil)
             return
         }
-        if asked != me.bearer { entitlement = nil }
+        drop(unless: me.bearer)
         asked = me.bearer
         do {
             let e = CloudEntitlement(try await Self.get(page, bearer: me.bearer, session))
@@ -195,7 +208,8 @@ final class CloudAccount {
             if entitlement != e { entitlement = e }
         } catch {
             guard asked == me.bearer else { return }
-            failed = true
+            // No longer let in: nothing here is known to be true any more.
+            if (error as? URLError)?.code == .userAuthenticationRequired { entitlement = nil } else { failed = true }
         }
     }
 
@@ -209,15 +223,17 @@ final class CloudAccount {
         var r = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         r.setValue(ControlPlaneClient.userAgent, forHTTPHeaderField: "User-Agent")
         if let bearer { r.setValue("Bearer " + bearer, forHTTPHeaderField: "Authorization") }
-        let (data, resp) = try await session.data(for: r)
+        let (data, resp) = try await session.data(for: r, delegate: BromureCloud.NoRedirects.shared)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if code == 404 { return nil }
+        if code == 401 || code == 403 { throw URLError(.userAuthenticationRequired) }
         guard code == 200, data.count < 1 << 20 else { throw URLError(.badServerResponse) }
         return try JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     #if DEBUG
-    func show(offer: CloudOffer?, entitlement: CloudEntitlement?) {
+    func show(offer: CloudOffer?, entitlement: CloudEntitlement?, to bearer: String? = nil) {
+        asked = bearer
         self.offer = offer
         self.entitlement = entitlement
     }
