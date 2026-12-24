@@ -3,9 +3,13 @@
 // show plus every unfolded folder, finds the repositories in play and their
 // git status (base64-wrapped: names are raw bytes). Transfers ride the
 // guest file service (`POST /vms/<id>/file`: read / write / mkdir / untar).
+// While the VM is off or suspended, the host answers that service's `list`
+// and `read` from its disk when asked so ("offline": true, OfflineFiles.swift):
+// the pane reads it so, without git.
 
 import type { RemoteHost } from '../../core/remote/host';
 import { openSaveSink, type SaveSink, type DragOutBridge } from '../../platform';
+import { runState, vmFor, workspaceFor } from './util';
 import { RepoGitPrograms, shellQuote as q, b64ToBytes, bytesToB64, decodeUTF8, joinPath, safeRelativePath, dirname, lastPathComponent, fileBytes } from './util';
 import { tarGzStream, type TarEntry } from './tar';
 import { writeGuestFile, replaceGuestFile } from '../../core/remote/chunkedWrite';
@@ -113,6 +117,22 @@ function parseSections(out: string) {
   });
 }
 
+/** The VM is off or suspended, and what shows was read from its disk: no
+ *  git, so no changes are marked, and nothing can be put in it. `unsettled`:
+ *  it wasn't shut down cleanly, its last writes may be missing; `suspended`:
+ *  what it wrote just before may still be in its memory. */
+export type Offline = 'disk' | 'unsettled' | 'suspended';
+
+export function offlineLine(o: Offline): string {
+  return o === 'suspended' ? 'VM suspended: files read from its disk' : 'VM off: files read from its disk';
+}
+export function offlineText(o: Offline): string {
+  return o === 'disk' ? 'Changed files aren\'t marked, and nothing can be added, until the VM is on.'
+    : o === 'suspended' ? 'What the VM wrote just before may be missing. Changed files aren\'t marked, and nothing can be added, until it\'s on.'
+    : 'The VM wasn\'t shut down cleanly: what it wrote last may be missing.';
+}
+export const offlineIcon = (o: Offline) => (o === 'disk' ? 'power' : o === 'suspended' ? 'pause.circle' : 'exclamationmark.triangle');
+
 export class FileExplorerModel {
   profileID: string | null = null;
   root: string | null = null;
@@ -129,6 +149,7 @@ export class FileExplorerModel {
   selectedPath: string | null = null;
   detail: Detail = { kind: 'none' };
   detailMode: 'diff' | 'preview' = 'preview';
+  offline: Offline | null = null;
   version = 0;
 
   private manualRoot: string | null = null;
@@ -149,6 +170,20 @@ export class FileExplorerModel {
 
   get canGoUp() { return (this.root ?? '/') !== '/'; }
   get canTransfer() { return !!this.root && !!this.profileID; }
+  /** Files can be dropped in: not while it's read from a disk. */
+  get canReceive() { return this.canTransfer && this.offline == null; }
+  /** The folders read from its disk, which doesn't change while it's off. */
+  private offlineDirs: string[] = [];
+
+  /** RemoteHostController.checkGuestReachable: off or suspended, by the
+   *  host's /state (one the state doesn't list is asked of the guest). */
+  private down(): 'off' | 'suspended' | null {
+    if (!this.profileID) return null;
+    const ws = workspaceFor(this.host.state, this.profileID), vm = vmFor(this.host.state, this.profileID);
+    if (ws == null && vm == null) return null;
+    const s = runState(ws, vm);
+    return s === 'off' || s === 'suspended' ? s : null;
+  }
   get selectionHasDiff() { const s = this.selectedPath ? this.statuses.get(this.selectedPath) : undefined; return !!s && s !== 'untracked' && s !== 'added'; }
 
   private exec(cmd: string, timeout = 30, priority = 1) {
@@ -182,7 +217,12 @@ export class FileExplorerModel {
    *  upload's `remove` would otherwise hit the same path in the workspace
    *  selected since, and closing the pane would strand the partial file. */
   private transferOps(profileID: string): FileOp {
-    return (op, timeout = 30) => this.host.guestFileOp(profileID, op, timeout);
+    // From the disk of a VM that isn't on, as the listing was: fixed when the
+    // copy starts (the pane may move or close while it goes on), or once the
+    // pane finds that VM down while it does.
+    const fromDisk = this.offline != null && this.profileID === profileID;
+    return (op, timeout = 30) => this.host.guestFileOp(profileID,
+      fromDisk || (this.offline != null && this.profileID === profileID) ? { ...op, offline: true } : op, timeout);
   }
 
   setLocation(profileID: string | null, cwd: string | null, repoHint: string | null) {
@@ -220,18 +260,19 @@ export class FileExplorerModel {
     this.selectedPath = null; this.setDetail({ kind: 'none' });
     this.loadError = null; this.loading = root != null; this.refreshInFlight = false;
     this.lastListings = new Map(); this.statusFailed = false; this.statusMisses = 0;
+    this.offline = null; this.offlineDirs = [];
     this.emit();
     if (root) void this.refresh();
   }
 
-  async pollRefresh() { if (!this.refreshInFlight) await this.refresh(); }
+  async pollRefresh() { if (!this.refreshInFlight) await this.refresh(true); }
 
   private statusMisses = 0;
   private lastListings = new Map<string, { name: string; isDir: boolean }[]>();
 
   /** Two round trips: the files show as soon as they're listed, whatever git
    *  takes (or never answers) in a big repository. */
-  async refresh() {
+  async refresh(polled = false) {
     const root = this.root;
     if (!root) return;
     const gen = ++this.refreshGen;
@@ -239,6 +280,13 @@ export class FileExplorerModel {
     const stale = () => gen !== this.refreshGen || root !== this.root;
     try {
       const dirs = [root, ...[...this.expanded].sort().map(d => joinPath(root, d))];
+      const down = this.down();
+      if (down) {
+        // Its disk doesn't change while it's down: a poll asks nothing.
+        if (polled && this.offline != null && (this.offline === 'suspended') === (down === 'suspended') && sameList(this.offlineDirs, dirs)) return;
+        await this.readFromDisk(root, dirs, down === 'suspended', stale);
+        return;
+      }
       let repos: string[];
       try {
         const listed = parseListing(await this.execRead(listCommand(root, dirs), 15));
@@ -248,15 +296,22 @@ export class FileExplorerModel {
         repos = listed.repos;
       } catch (e: any) {
         if (stale()) return;
+        // It went down while the guest was asked: its disk, in this refresh.
+        const now = this.down();
+        if (now) { await this.readFromDisk(root, dirs, now === 'suspended', stale); return; }
         this.loadError = e?.message ?? String(e);
         this.loading = false;
         this.emit();
         return;
       }
       // The marks of the last status stay until the new one is in.
+      const wasOff = this.offline != null;
+      this.offline = null; this.offlineDirs = [];
       this.rebuild();
       this.loadError = null; this.loading = false;
       this.emit();
+      // On again: the selected file as the guest has it.
+      if (wasOff && this.selectedPath) void this.loadDetail();
 
       let sections: { top: string; porcelain: string }[] = [];
       try {
@@ -280,6 +335,41 @@ export class FileExplorerModel {
       if (this.selectedPath) await this.loadDetail();
     } finally {
       if (gen === this.refreshGen) this.refreshInFlight = false;
+    }
+  }
+
+  /** The same folders while the VM is off, from its disk: the file
+   *  service's `list`. An older host refuses it: that shows as today. */
+  private async readFromDisk(root: string, dirs: string[], suspended: boolean, stale: () => boolean) {
+    const byDir = new Map<string, { name: string; isDir: boolean }[]>();
+    let unsettled = false, failure: string | null = null;
+    for (const dir of dirs) {
+      try {
+        const r = await this.fileOp({ op: 'list', path: dir, offline: true });
+        if (stale()) return;
+        unsettled ||= r?.unsettled === true;
+        const entries: unknown[] = Array.isArray(r?.entries) ? r.entries : [];
+        byDir.set(dir, entries.flatMap(e => {
+          const o = e as { name?: unknown; dir?: unknown };
+          return typeof o?.name === 'string' && o.name !== '.git' ? [{ name: o.name, isDir: o.dir === true }] : [];
+        }));
+      } catch (e: any) {
+        if (stale()) return;
+        // An unfolded folder that's gone only shows empty.
+        if (dir === root) { failure = e?.message ?? String(e); break; }
+      }
+    }
+    const was = this.offline;
+    this.offline = failure == null ? (suspended ? 'suspended' : unsettled ? 'unsettled' : 'disk') : null;
+    this.offlineDirs = failure == null ? dirs : [];
+    this.lastListings = byDir;
+    this.statuses = new Map(); this.origins = new Map(); this.statusFailed = false; this.statusMisses = 0;
+    this.rebuild();
+    this.loadError = failure; this.loading = false;
+    this.emit();
+    if (was == null && this.offline != null && this.selectedPath) {
+      this.detailMode = 'preview';
+      await this.loadDetail();
     }
   }
 
@@ -348,9 +438,14 @@ export class FileExplorerModel {
           this.setDetail({ kind: 'image', url }); this.imageURL = url;
         }
       } else {
-        const out = await this.exec(`head -c ${MAX_PREVIEW + 1} ${q(root)}/${q(path)} | base64 -w0`);
+        let data: Uint8Array;
+        if (this.offline != null) {
+          const r = await this.fileOp({ op: 'read', path: joinPath(root, path), offline: true, offset: 0, length: MAX_PREVIEW + 1 });
+          data = typeof r?.data === 'string' ? b64ToBytes(r.data) : new Uint8Array();
+        } else {
+          data = b64ToBytes(await this.exec(`head -c ${MAX_PREVIEW + 1} ${q(root)}/${q(path)} | base64 -w0`));
+        }
         if (gen !== this.detailGen) return;
-        const data = b64ToBytes(out);
         if (data.length > MAX_PREVIEW) this.setDetail({ kind: 'tooLarge' });
         else if (data.subarray(0, 8192).includes(0)) this.setDetail({ kind: 'binary' });
         else {
@@ -483,7 +578,7 @@ export class FileExplorerModel {
 
   /** Copy dropped files (and whole folders, as one archive) into the folder on show. */
   async receive(items: { name: string; isDir: boolean; file?: File; entries?: TarEntry[] }[], intoDir?: string) {
-    if (!this.root || !this.canTransfer || !this.profileID) return;
+    if (!this.root || !this.canReceive || !this.profileID) return;
     const base = intoDir ? joinPath(this.root, intoDir) : this.root;
     const ops = this.transferOps(this.profileID);
     let note: string | null = null;
@@ -541,6 +636,8 @@ export class FileExplorerModel {
 
   dispose() { this.refreshGen++; this.detailGen++; this.setDetail({ kind: 'none' }); this.listeners.clear(); }
 }
+
+const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function splitBytes(b: Uint8Array, sep: number, max = Infinity): Uint8Array[] {
   const out: Uint8Array[] = [];

@@ -173,6 +173,8 @@
 .fp-row.sel { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .fp-badge { font-size: 9px; font-weight: 700; }
 .fp-note { font-size: 11px; color: var(--label-tertiary); padding: 8px; }
+/* The VM is off: what shows was read from its disk (FileExplorerViews' offline label). */
+.fp-offline { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--label-secondary); padding: 4px 8px; }
 .fp-placeholder { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; text-align: center; }
 .fp-drop { position: absolute; inset: 6px; border: 2px solid var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 6%, transparent); pointer-events: none; }
 .fp-split { height: 6px; cursor: row-resize; flex-shrink: 0; border-top: 1px solid var(--separator); }

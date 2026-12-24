@@ -17,7 +17,7 @@ import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 import { SaveStreams } from './saveStreams';
-import { DragFiles } from './dragFiles';
+import { DragFiles, localFileName } from './dragFiles';
 import { check as checkUpdate, downloadVerified as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
 import { sweepDownloads, SWEEP_AFTER_MS } from './updater';
 
@@ -344,7 +344,9 @@ const saves = new SaveStreams();
 ipcMain.handle('save:open', async (e, name: string) => {
   const w = BrowserWindow.fromWebContents(e.sender)!;
   const owner = docs.of(e.sender.id);
-  const r = await dialog.showSaveDialog(w, { defaultPath: path.basename(String(name)) });
+  // The guest's name, as this system can store it: Windows' dialog would
+  // refuse "a:b" or CON (dragFiles.localFileName).
+  const r = await dialog.showSaveDialog(w, { defaultPath: localFileName(path.posix.basename(String(name).replace(/\\/g, '/')) || 'file') });
   if (r.canceled || !r.filePath || !docs.isCurrent(e.sender.id, owner)) return null;
   ownSockets(e.sender);
   return saves.open(owner, r.filePath);
@@ -476,7 +478,7 @@ ipcMain.on('win', (e, action: string) => {
 ipcMain.on('set-title', (e, t: string) => BrowserWindow.fromWebContents(e.sender)?.setTitle(t));
 ipcMain.handle('save-file', async (e, name: string, data: Uint8Array) => {
   const w = BrowserWindow.fromWebContents(e.sender)!;
-  const r = await dialog.showSaveDialog(w, { defaultPath: name });
+  const r = await dialog.showSaveDialog(w, { defaultPath: localFileName(path.posix.basename(String(name).replace(/\\/g, '/')) || 'file') });
   if (r.canceled || !r.filePath) return false;
   fs.writeFileSync(r.filePath, Buffer.from(data));
   return true;

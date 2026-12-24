@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chunkedDownload, chunkFromReply, ChangedDuringDownload, type ReadChunk } from '../src/core/remote/chunkedDownload';
 import { FileExplorerModel as FileModel } from '../src/features/machines/fileModel';
-import { DragFiles, dragFileName } from '../electron/dragFiles';
+import { DragFiles, dragFileName, localFileName } from '../electron/dragFiles';
 import type { SaveSink, DragOutBridge } from '../src/platform';
 
 // Regression: a download read one chunk per round trip (client → server →
@@ -237,5 +237,19 @@ describe('drag out of the Files pane', () => {
     expect(dragFileName('a\\..\\b.txt')).toBe('b.txt');
     expect(dragFileName('..')).toBeNull();
     expect(dragFileName('')).toBeNull();
+    // Names the guest stores and Windows can't (a VM that's off is read from its disk as it is).
+    expect(dragFileName('notes:v2.txt', 'win32')).toBe('notes_v2.txt');      // not the stream "v2.txt" of "notes"
+    expect(dragFileName('notes:v2.txt', 'darwin')).toBe('notes:v2.txt');
+    expect(dragFileName('draft.', 'win32')).toBe('draft');
+    expect(dragFileName('...', 'win32')).toBe('_');
+    expect(dragFileName('CON', 'win32')).toBe('_CON');
+    expect(dragFileName('con.txt', 'win32')).toBe('_con.txt');
+    expect(dragFileName('Lpt1 .log', 'win32')).toBe('_Lpt1 .log');
+    expect(dragFileName('console.txt', 'win32')).toBe('console.txt');
+    expect(dragFileName('a<b>|?*".md', 'win32')).toBe('a_b_____.md');
+    expect(dragFileName('dir\\there', 'linux')).toBe('there');
+    expect(localFileName('x\u0001y', 'win32')).toBe('x_y');
+    expect(localFileName('a'.repeat(300) + '.txt', 'win32')).toBe('a'.repeat(251) + '.txt');
+    expect(localFileName('CON', 'linux')).toBe('CON');
   });
 });

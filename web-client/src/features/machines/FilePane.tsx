@@ -8,7 +8,7 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { useHostCtx, usePersisted } from '../../app/hostContext';
 import { useRemote } from '../../app/store';
 import { useMenu, Spinner, Button, cx } from '../../ui/kit';
-import { FileExplorerModel, STATUS_BADGE, STATUS_TINT, type FileNode, type DiffLine } from './fileModel';
+import { FileExplorerModel, STATUS_BADGE, STATUS_TINT, offlineIcon, offlineLine, offlineText, type FileNode, type DiffLine } from './fileModel';
 import { collectDropped } from './tar';
 import { Markdown } from './markdown';
 import { SegPicker, SF } from './parts';
@@ -97,11 +97,11 @@ export function FilePane() {
 
   return (
     <aside className="fp" style={{ width: w, flexShrink: 0 }}
-           onDragOver={e => { if (model.canTransfer && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrop(true); } }}
+           onDragOver={e => { if (model.canReceive && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrop(true); } }}
            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrop(false); }}
            onDrop={async e => {
              e.preventDefault(); setDrop(false);
-             if (!model.canTransfer) return;
+             if (!model.canReceive) return;
              const items = await collectDropped(e.dataTransfer);
              void model.receive(items);
            }}>
@@ -109,7 +109,7 @@ export function FilePane() {
       <Header model={model} />
       <div className="mc-divider" style={{ opacity: 0.5 }} />
       <Content model={model} />
-      {drop && model.canTransfer && <div className="fp-drop" />}
+      {drop && model.canReceive && <div className="fp-drop" />}
     </aside>
   );
 }
@@ -219,13 +219,21 @@ function Tree({ model }: { model: FileExplorerModel }) {
     </div>
   );
   const failedText = 'Git status failed here — changed files aren\'t marked';
+  const off = model.offline;
   return (
     <div className="fp-tree">
+      {off && (
+        <div className="fp-offline" title={offlineText(off)}>
+          <SF name={offlineIcon(off)} size={9} />
+          <span className="mc-ellipsis">{offlineLine(off)}</span>
+        </div>
+      )}
       {model.changedOnly ? <>
-        {model.statuses.size === 0 && <div className="fp-note" style={{ color: model.statusFailed ? 'var(--label-secondary)' : undefined }}>{model.statusFailed ? failedText : 'No changes'}</div>}
+        {off ? <div className="fp-note" style={{ color: 'var(--label-secondary)' }}>{offlineText(off)}</div>
+          : model.statuses.size === 0 && <div className="fp-note" style={{ color: model.statusFailed ? 'var(--label-secondary)' : undefined }}>{model.statusFailed ? failedText : 'No changes'}</div>}
         {[...model.statuses.keys()].sort().map(p => row(p, p, 0, false, p, model.statuses.get(p)))}
       </> : <>
-        {!model.rootNodes.length && !model.loading && <div className="fp-note">Empty folder — drop files here to add some.</div>}
+        {!model.rootNodes.length && !model.loading && <div className="fp-note">{off ? 'Empty folder' : 'Empty folder — drop files here to add some.'}</div>}
         {flatten(model.rootNodes, model.expanded).map(({ node, depth }) => row(node.path, node.name, depth, node.isDir, node.path, node.status, node.containsChanges))}
       </>}
       {model.statusFailed && !(model.changedOnly && model.statuses.size === 0) && <div className="fp-note" style={{ fontSize: 10, color: 'var(--label-secondary)' }}>{failedText}</div>}

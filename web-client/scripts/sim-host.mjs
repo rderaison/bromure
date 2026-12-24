@@ -6,7 +6,13 @@
 // /vms/<id>/exec — with made-up data only: about 30 live sessions, 8 of them
 // working, 2,300 archived. Never a real host.
 //
-//   node scripts/sim-host.mjs [--port 2420] [--live 30] [--working 8] [--archived 2300]
+//   node scripts/sim-host.mjs [--port 2420] [--live 30] [--working 8] [--archived 2300] [--off]
+//
+// --off: the last workspace ("Research") is off (Memory saver), and its
+// files are read from its disk (POST /vms/<id>/file `list` / `read` with
+// "offline": true, OfflineFiles.swift); /exec on it fails as on a real host.
+// Its home holds names Windows can't store (a colon, a trailing dot, CON,
+// two names differing only by case) to try saving and dragging them out.
 //
 // Driven over http://127.0.0.1:<port+1>:
 //   POST /mode {"churn":bool,"grow":bool}  one state change a second; the
@@ -80,8 +86,17 @@ for (let i = 0; i < ARCHIVED; i++) {
     ...(rnd() < 0.2 ? { worktree: { branch: `wt/${pick(WORDS).replace(' ', '-')}-${i}`, base: 'main' } } : {}),
   });
 }
+const OFF = process.argv.includes('--off');
+const offWS = OFF ? workspaces[workspaces.length - 1] : null;
+if (offWS) { offWS.state = 'off'; tabsOf.set(offWS.id, [{ index: 1, active: true, cwd: '/home/user', title: 'bash', process: 'bash' }]); }
+const OFF_FILES = {
+  '/home/user': [['src', true], ['.git', true], ['README.md', false], ['notes:v2.txt', false], ['draft.', false],
+                 ['CON', false], ['con.txt', false], ['Readme.MD', false], ['a<b>|?*.md', false]],
+  '/home/user/src': [['main.py', false]],
+};
+const offText = name => `# ${name}\n\nRead from the disk of a VM that's off (sim-host --off).\n`;
 const vms = workspaces.map((w, i) => ({
-  id: w.id, name: w.name, shortId: w.id.slice(0, 8).toLowerCase(), state: 'running', ip: `192.168.64.${10 + i}`,
+  id: w.id, name: w.name, shortId: w.id.slice(0, 8).toLowerCase(), state: w.state, ip: `192.168.64.${10 + i}`,
   uptimeSeconds: 3600 * (5 + i), tabs: tabsOf.get(w.id), cpu: 12, load: 0.4,
   memUsedKB: 4e6, memTotalKB: 16e6, diskUsedKB: 30e6, diskTotalKB: 100e6, listeningPorts: [],
 }));
@@ -172,6 +187,23 @@ function route(method, url, body, reply, stream) {
   const p = url.split('?')[0];
   if (method === 'GET' && p === '/state') return reply(200, state());
   if (method === 'GET' && p === '/state/subscribe') return stream();
+  const off = offWS && p.toUpperCase().startsWith(`/VMS/${offWS.id.toUpperCase()}/`);
+  if (off && p.endsWith('/exec')) return reply(409, { error: `VM not running: ${offWS.name}` });
+  if (off && method === 'POST' && p.endsWith('/file')) {
+    let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
+    const op = b.op ?? {};
+    if (op.op === 'list') {
+      const e = OFF_FILES[op.path];
+      if (!e) return reply(404, { error: `No such folder: ${op.path}` });
+      return reply(200, { offline: true, entries: e.map(([name, dir]) => ({ name, dir, link: false, size: dir ? 0 : offText(name).length, mtime: NOW / 1000 })) });
+    }
+    if (op.op === 'read') {
+      const name = String(op.path).split('/').pop();
+      const data = Buffer.from(offText(name)), at = op.offset ?? 0;
+      return reply(200, { offline: true, data: data.subarray(at, at + (op.length ?? data.length)).toString('base64'), size: data.length, eof: at + (op.length ?? data.length) >= data.length });
+    }
+    return reply(409, { error: `VM not running: ${offWS.name}` });
+  }
   if (method === 'POST' && /^\/vms\/[^/]+\/exec$/.test(p)) {
     let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
     if (b.interactive) return reply(404, { error: 'no terminals here' });
