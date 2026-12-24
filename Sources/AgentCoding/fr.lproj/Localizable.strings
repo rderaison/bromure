@@ -5246,3 +5246,7 @@
 "Your sign-in to %@ has ended." = "Votre session sur %@ est terminée.";
 "Your subscription needs payment" = "Votre abonnement attend un paiement";
 "%@ no longer has this environment for you." = "%@ n’a plus cet environnement pour vous.";
+"%@ isn't open to this account." = "%@ n'est pas ouvert à ce compte.";
+"%@ couldn't sign you in. Try again in a moment." = "%@ n'a pas pu vous connecter. Réessayez dans un instant.";
+"Sign in with bromure.io to see your servers and cloud environments, or add one by address." = "Connectez-vous avec bromure.io pour voir vos serveurs et environnements cloud, ou ajoutez un serveur par son adresse.";
+"Not signed in to %@. It may not be open to your account yet." = "Non connecté à %@. Il n'est peut-être pas encore ouvert à votre compte.";

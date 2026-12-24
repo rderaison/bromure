@@ -13,6 +13,9 @@ final class CloudServers {
 
     enum Status: Equatable {
         case signedOut(error: String?)
+        /// Signed out, and why, where nothing went wrong: it isn't open to
+        /// this account, or its page was closed.
+        case refused(String)
         case signingIn
         case checking
         case signedIn
@@ -101,8 +104,20 @@ final class CloudServers {
             took(base, me)
         } catch {
             guard signIns[base] === s else { return }
-            let why = error is CancellationError ? nil : error.localizedDescription
-            change(base) { $0 = Server(base: base, status: .signedOut(error: why)) }
+            let status: Status
+            if error is CancellationError {
+                // Closed there, not cancelled here: maybe on a page that said
+                // the account isn't let in, which bromure.io may keep to itself.
+                status = base == CloudEnvironment.bromure && !s.cancelledHere
+                    ? .refused(String(format: NSLocalizedString("Not signed in to %@. It may not be open to your account yet.", comment: "cloud: server"),
+                                      CloudEnvironment.serverLabel(base)))
+                    : .signedOut(error: nil)
+            } else if (error as? CloudError)?.code == "refused" {
+                status = .refused(error.localizedDescription)
+            } else {
+                status = .signedOut(error: error.localizedDescription)
+            }
+            change(base) { $0 = Server(base: base, status: status) }
         }
         signIns[base] = nil
     }
@@ -167,6 +182,10 @@ struct CloudServerSection: View {
             case .signedOut(let error):
                 row(error == nil ? "icloud" : "exclamationmark.icloud",
                     NSLocalizedString("Sign in to see your environments", comment: "cloud"), error, isError: true) {
+                    Button("Sign In…") { Task { await servers.signIn(server.base) } }
+                }
+            case .refused(let why):
+                row("icloud.slash", why, nil) {
                     Button("Sign In…") { Task { await servers.signIn(server.base) } }
                 }
             case .signingIn:

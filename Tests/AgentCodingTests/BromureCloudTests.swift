@@ -421,6 +421,73 @@ struct BromureCloudTests {
         #expect(CloudServers(file: file).servers.count == 1)
     }
 
+    @Test("A refusal is this sign-in's only with its state and server")
+    func refusal() throws {
+        let p = BromureCloud.Pending(base: "https://cloud.example.com")
+        func back(_ q: String) throws -> URL { try #require(URL(string: "bromure-client://signin?" + q)) }
+        let mine = "state=\(p.state)&iss=https://cloud.example.com"
+        #expect(try p.page().query?.contains("refusal=return") == true)
+        #expect(try p.refusal(from: back("error=access_denied&" + mine))?.code == "refused")
+        #expect(try p.refusal(from: back("error=temporarily_unavailable&" + mine))?.code == "")
+        #expect(try p.refusal(from: back("code=c&" + mine)) == nil)
+        #expect(try p.refusal(from: back("error=access_denied&state=other&iss=https://cloud.example.com")) == nil)
+        #expect(try p.refusal(from: back("error=access_denied&state=\(p.state)&iss=https://other.example")) == nil)
+        #expect(try p.code(from: back("error=access_denied&" + mine)) == nil)
+    }
+
+    /// Both sign-ins from one button, against a stand-in for the browser.
+    @Test("One sign-in: the enrollment, then the cloud; each keeps what it got")
+    @MainActor func oneSignIn() async throws {
+        let base = CloudEnvironment.bromure
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("clouds-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file); CloudSignIn.browse = nil }
+        let list = CloudServers(file: file), pages = Log()
+        list.show([CloudServers.Server(base: base, status: .signedOut(error: nil))])
+        func status() -> CloudServers.Status? { list.servers.first?.status }
+        var enrolled = false, works = false, asked = 0
+        let one = AccountSignIn(clouds: list, enrolled: { enrolled }, enroll: { _ in asked += 1; enrolled = works; return works })
+        CloudSignIn.browse = { page in
+            pages.add("cloud")
+            let q = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems
+            let state = q?.first { $0.name == "state" }?.value ?? ""
+            return URL(string: "bromure-client://signin?error=access_denied&state=\(state)&iss=\(base)")!
+        }
+        // Cancelled at the first step: the cloud isn't asked.
+        await one.run()
+        #expect(asked == 1 && pages.all.isEmpty && status() == .signedOut(error: nil) && !one.running)
+        // Refused by the cloud: enrolled all the same, and it says why.
+        works = true
+        await one.run()
+        guard case .refused(let why)? = status() else { Issue.record("\(String(describing: status()))"); return }
+        #expect(enrolled && asked == 2 && pages.all.count == 1 && why.contains(CloudEnvironment.serverLabel(base)))
+        // Cancelled at the second: enrolled, and the cloud waits to be asked.
+        CloudSignIn.browse = { _ in pages.add("cloud"); throw CancellationError() }
+        await one.run()
+        guard case .refused(let closed)? = status() else { Issue.record("\(String(describing: status()))"); return }
+        #expect(asked == 2 && pages.all.count == 2 && closed != why)
+        // Cancelled while the Mac is being enrolled: no page opens after that.
+        enrolled = false
+        var cancel = {}
+        let late = AccountSignIn(clouds: list, enrolled: { enrolled }, enroll: { _ in cancel(); enrolled = true; return true })
+        cancel = { late.cancel() }
+        await late.run()
+        #expect(enrolled && pages.all.count == 2 && !late.running)
+        // Signed in to the cloud already: nothing to ask.
+        list.show([CloudServers.Server(base: base, status: .signedIn)])
+        await one.run()
+        #expect(pages.all.count == 2)
+    }
+
+    @Test("An enrollment's return is taken only with its own state")
+    @MainActor func enrollmentState() async {
+        let c = P2PEnrollmentCoordinator()
+        var asked: URL?
+        #expect(await c.signIn { asked = $0; return URL(string: "bromure://enroll?v=1&code=c&state=someone-elses")! } == false)
+        #expect(asked?.host == "bromure.io" && c.error != nil && !c.busy)
+        #expect(await c.signIn { _ in throw CancellationError() } == false)
+        #expect(c.error == nil)
+    }
+
     @Test("Every server busy: asked once, then nothing goes out until the user says so")
     @MainActor func hold() async throws {
         let m = MockCloud(); let log = Log()

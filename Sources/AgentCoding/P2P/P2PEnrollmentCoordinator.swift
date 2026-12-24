@@ -99,6 +99,28 @@ final class P2PEnrollmentCoordinator {
     /// there's no existing identity (a personal account). Enrollment just
     /// registers the device; server reachability is the Remote Access switch.
     func signIn() {
+        let (state, page) = beginSignIn()
+        if let url = page {
+#if os(macOS)
+            NSWorkspace.shared.open(url)
+#elseif os(visionOS)
+            // Embedded WKWebView sheet (SignInWebSheet), not
+            // ASWebAuthenticationSession: its visionOS presentation is a fixed
+            // compact browser card that clips the login form, with no sizing
+            // API. Not Safari-in-the-room either — App Review rejects sign-in
+            // that bounces out of the app, and the deep-link round-trip lost
+            // users who never found their way back. The sheet intercepts the
+            // same `bromure://enroll` redirect the iOS session captures.
+            webSignIn = WebSignIn(state: state, url: url)
+#else
+            _ = state
+            startWebAuth(url: url)
+#endif
+        }
+    }
+
+    /// A new sign-in's nonce, and its page.
+    private func beginSignIn() -> (String, URL?) {
         let state = UUID().uuidString
         pendingState = state
         error = nil
@@ -116,23 +138,33 @@ final class P2PEnrollmentCoordinator {
             URLQueryItem(name: "embedded", value: "1"),
         ])
 #endif
-        if let url = comps.url {
+        return (state, comps.url)
+    }
+
 #if os(macOS)
-            NSWorkspace.shared.open(url)
-#elseif os(visionOS)
-            // Embedded WKWebView sheet (SignInWebSheet), not
-            // ASWebAuthenticationSession: its visionOS presentation is a fixed
-            // compact browser card that clips the login form, with no sizing
-            // API. Not Safari-in-the-room either — App Review rejects sign-in
-            // that bounces out of the app, and the deep-link round-trip lost
-            // users who never found their way back. The sheet intercepts the
-            // same `bromure://enroll` redirect the iOS session captures.
-            webSignIn = WebSignIn(state: state, url: url)
-#else
-            startWebAuth(url: url)
-#endif
+    /// The same sign-in in a page that comes back to its caller (`browse`):
+    /// whether this Mac was enrolled. Cancelled, it leaves things as they were.
+    func signIn(browse: (URL) async throws -> URL) async -> Bool {
+        let (state, page) = beginSignIn()
+        guard let page else { return false }
+        do {
+            let back = try await browse(page)
+            guard pendingState == state, let link = EnrollLink(parsing: back.absoluteString),
+                  URLComponents(url: back, resolvingAgainstBaseURL: false)?
+                      .queryItems?.first(where: { $0.name == "state" })?.value == state else {
+                if pendingState == state { pendingState = nil; error = "Sign-in didn’t complete. Please try again." }
+                return false
+            }
+            pendingState = nil
+            return await redeem(link)
+        } catch {
+            guard pendingState == state else { return false }
+            pendingState = nil
+            if !(error is CancellationError) { self.error = "Sign-in didn’t complete. Please try again." }
+            return false
         }
     }
+#endif
 
 #if os(iOS)
     /// iOS sign-in in an in-app web sheet (ASWebAuthenticationSession) rather
@@ -192,21 +224,26 @@ final class P2PEnrollmentCoordinator {
     func complete(_ link: EnrollLink, state: String?) {
         guard let pending = pendingState, let state, state == pending else { return }
         pendingState = nil
+        Task { await redeem(link) }
+    }
+
+    @discardableResult
+    private func redeem(_ link: EnrollLink) async -> Bool {
         busy = true; error = nil
-        Task {
-            let result = await P2PEnroll.enroll(link: link, deviceName: platformDeviceName())
-            busy = false
-            switch result {
-            case .success:
-                identity = P2PIdentity.current()
-                // If Remote Access is already on, advertise as a server now.
-                if P2PBroker.remoteAccessEnabled {
-                    P2PBroker.shared.startServing(sshPort: P2PBroker.configuredSSHPort())
-                }
-                NotificationCenter.default.post(name: .p2pIdentityChanged, object: nil)
-            case .failure(let e):
-                error = Self.describe(e)
+        let result = await P2PEnroll.enroll(link: link, deviceName: platformDeviceName())
+        busy = false
+        switch result {
+        case .success:
+            identity = P2PIdentity.current()
+            // If Remote Access is already on, advertise as a server now.
+            if P2PBroker.remoteAccessEnabled {
+                P2PBroker.shared.startServing(sshPort: P2PBroker.configuredSSHPort())
             }
+            NotificationCenter.default.post(name: .p2pIdentityChanged, object: nil)
+            return true
+        case .failure(let e):
+            error = Self.describe(e)
+            return false
         }
     }
 

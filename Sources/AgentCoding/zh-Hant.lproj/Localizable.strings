@@ -5249,3 +5249,7 @@
 "Your sign-in to %@ has ended." = "你在 %@ 的登入已失效。";
 "Your subscription needs payment" = "你的訂閱需要付款";
 "%@ no longer has this environment for you." = "%@ 上已沒有你的這個環境。";
+"%@ isn't open to this account." = "%@尚未對此帳號開放。";
+"%@ couldn't sign you in. Try again in a moment." = "%@無法讓你登入。請稍後再試。";
+"Sign in with bromure.io to see your servers and cloud environments, or add one by address." = "使用 bromure.io 登入以查看你的伺服器和雲端環境，或以位址加入伺服器。";
+"Not signed in to %@. It may not be open to your account yet." = "未登入%@。它可能尚未對你的帳號開放。";

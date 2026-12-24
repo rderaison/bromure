@@ -86,6 +86,9 @@ enum BromureCloud {
                 .init(name: "state", value: state),
                 .init(name: "code_challenge", value: challenge),
                 .init(name: "code_challenge_method", value: "S256"),
+                // Someone it doesn't let in comes back too, instead of
+                // staying on a page of its own.
+                .init(name: "refusal", value: "return"),
             ]
             return c.url!
         }
@@ -93,7 +96,19 @@ enum BromureCloud {
         /// The code in a return, or nil when it isn't this sign-in's: another
         /// address, another state (a link someone made can't sign this app in
         /// to their account), or another server's (`iss`, RFC 9207).
-        func code(from url: URL) -> String? {
+        func code(from url: URL) -> String? { answer(url, "code") }
+
+        /// Why the server lets nobody in, when that is this sign-in's return.
+        func refusal(from url: URL) -> CloudError? {
+            guard let e = answer(url, "error") else { return nil }
+            let name = CloudEnvironment.serverLabel(base)
+            if e == "access_denied" {
+                return CloudError(message: String(format: NSLocalizedString("%@ isn't open to this account.", comment: "cloud: server"), name), code: "refused")
+            }
+            return CloudError(message: String(format: NSLocalizedString("%@ couldn't sign you in. Try again in a moment.", comment: "cloud: server"), name))
+        }
+
+        private func answer(_ url: URL, _ name: String) -> String? {
             guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   c.scheme?.lowercased() == BromureCloud.callbackScheme, c.host == "signin",
                   c.path.isEmpty || c.path == "/" else { return nil }
@@ -101,8 +116,8 @@ enum BromureCloud {
                 let v = (c.queryItems ?? []).filter { $0.name == n }
                 return v.count == 1 ? v[0].value : nil
             }
-            guard one("state") == state, one("iss") == base, let code = one("code"), !code.isEmpty else { return nil }
-            return code
+            guard one("state") == state, one("iss") == base, let v = one(name), !v.isEmpty else { return nil }
+            return v
         }
     }
 

@@ -5246,3 +5246,7 @@
 "Your sign-in to %@ has ended." = "%@ へのサインインの有効期限が切れました。";
 "Your subscription needs payment" = "サブスクリプションのお支払いが必要です";
 "%@ no longer has this environment for you." = "%@ にはこの環境がもうありません。";
+"%@ isn't open to this account." = "このアカウントでは%@を利用できません。";
+"%@ couldn't sign you in. Try again in a moment." = "%@にサインインできませんでした。しばらくしてからもう一度お試しください。";
+"Sign in with bromure.io to see your servers and cloud environments, or add one by address." = "bromure.ioでサインインするとサーバとクラウド環境が表示されます。アドレスで追加することもできます。";
+"Not signed in to %@. It may not be open to your account yet." = "%@にサインインしていません。このアカウントではまだ利用できない可能性があります。";

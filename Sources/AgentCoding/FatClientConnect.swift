@@ -409,8 +409,10 @@ final class RemoteConnectModel {
         directoryTimer = nil
     }
 
-    /// Open the browser to sign in and enroll this Mac as a client device.
+    #if os(iOS)
+    /// Open the browser to sign in and enroll this device as a client.
     func signIn() { account.signIn() }
+    #endif
 
     /// Test hook: replaces the broker resolution (which needs a live control
     /// plane and a real peer). Returns the resolved loopback endpoint, or nil.
@@ -569,6 +571,7 @@ struct RemoteConnectView: View {
     /// The form for a cloud server of one's own.
     @State private var showingCloudForm = false
     private var clouds: CloudServers { .shared }
+    private var signIn = AccountSignIn.shared
     /// Client only (ClientOnlyMode): back to the setup wizard to run agents
     /// on this Mac. nil hides the link.
     var onSetUpLocal: (() -> Void)?
@@ -605,7 +608,10 @@ struct RemoteConnectView: View {
         .padding(20)
         .frame(width: 480)
         .onAppear { model.refreshAccount() }
-        .onDisappear { model.stopDirectoryRefresh() }
+        .onDisappear {
+            model.stopDirectoryRefresh()
+            signIn.cancel()
+        }
     }
 
     /// Picker (like Screen Sharing) unless the add/edit form is up. The picker
@@ -691,9 +697,18 @@ struct RemoteConnectView: View {
             .first { CloudServerSection.tag($0) == selection }
     }
 
+    /// Bromure Cloud with nothing in it to open.
+    private func quietCloud(_ s: CloudServers.Server) -> Bool {
+        guard s.isBuiltIn else { return false }
+        switch s.status {
+        case .signedOut(error: nil), .refused: return true
+        default: return false
+        }
+    }
+
     private var serverList: some View {
         List(selection: $selection) {
-            ForEach(clouds.servers) { s in
+            ForEach(clouds.servers.filter { !quietCloud($0) }) { s in
                 CloudServerSection(server: s, selection: $selection) { model.connect(toCloud: $0) }
             }
             if !hasAnyServer {
@@ -712,6 +727,11 @@ struct RemoteConnectView: View {
                         serverRow(h).tag("host:\(h.id.uuidString)")
                     }
                 }
+            }
+            // One's own servers come first; signed out of bromure.io, the
+            // button below is for both.
+            if model.signedIn, let s = clouds.servers.first(where: quietCloud) {
+                CloudServerSection(server: s, selection: $selection) { model.connect(toCloud: $0) }
             }
         }
         .listStyle(.inset(alternatesRowBackgrounds: true))
@@ -742,7 +762,7 @@ struct RemoteConnectView: View {
                 Image(systemName: "macmini").font(.system(size: 16)).frame(width: 20)
                 Text(model.signedIn
                      ? "No servers in your workspace yet.\nEnable Remote Access on the Mac you want to reach, or add one by address."
-                     : "Sign in with bromure.io to see your servers, or add one by address.")
+                     : "Sign in with bromure.io to see your servers and cloud environments, or add one by address.")
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -754,10 +774,14 @@ struct RemoteConnectView: View {
     /// refresh / sign-out.
     private var accountBar: some View {
         HStack(spacing: 8) {
-            if model.p2pBusy {
+            if model.p2pBusy || signIn.running && !model.signedIn {
                 ProgressView().controlSize(.small)
             }
-            if model.signedIn {
+            if signIn.running && !model.signedIn {
+                Text("Finish signing in in your browser…").foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel") { signIn.cancel() }.buttonStyle(.link)
+            } else if model.signedIn {
                 Image(systemName: "person.crop.circle.badge.checkmark").foregroundStyle(.secondary)
                 Text(model.accountLabel ?? "bromure.io").font(.callout)
                 Button { Task { await model.loadDirectory() } } label: { Image(systemName: "arrow.clockwise") }
@@ -778,7 +802,7 @@ struct RemoteConnectView: View {
                 }
             } else {
                 Image(systemName: "person.crop.circle.badge.plus").foregroundStyle(.secondary)
-                Button("Sign in with bromure.io") { model.signIn() }
+                Button("Sign in with bromure.io") { Task { await signIn.run() } }
                 Spacer()
             }
             Button("Other Server…") { showingCloudForm = true }
