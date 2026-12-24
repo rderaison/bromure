@@ -576,6 +576,28 @@ struct BromureCloudTests {
         #expect(link.now.notice == nil && link.now.answer != nil)
     }
 
+    @Test("The cloud's front being replaced: what it didn't pass on is sent again, what it may have isn't")
+    func restarting() throws {
+        let m = MockCloud(); let log = Log(), shakes = Log()
+        // The handshake too: refused once, then let in.
+        m.refuse = { _ in shakes.add("x"); return shakes.all.count == 1 ? (503, [:], [:]) : nil }
+        m.stream = { s in
+            guard let r = s.request() else { return }
+            let p = r.head.components(separatedBy: " ")[1]
+            log.add(p)
+            if p.contains("/lost") { s.answer(502, ["code": "interrupted", "error": "may have been done"]) }
+            else if log.all.filter({ $0 == p }).count == 1 { s.answer(503, ["code": "restarting", "error": "try again"]) }
+            else { s.answer(200, ["ok": true]) }
+        }
+        let h = signedIn(m), t = Date()
+        #expect(try RemoteTransport.client(for: h).request("POST", "/vms/a/start").status == 200)
+        #expect(log.all == ["/vms/a/start", "/vms/a/start"] && Date().timeIntervalSince(t) >= 2 * CloudLink.restartPause)
+        #expect(try RemoteTransport.client(for: h).request("POST", "/vms/a/lost").status == 502)
+        #expect(log.all.filter { $0 == "/vms/a/lost" }.count == 1)
+        #expect(CloudLink.shared(for: h.id).now.trouble == nil && CloudLink.shared(for: h.id).now.notice == nil)
+        #expect(CloudLink.restarting(503, [:]) && !CloudLink.restarting(503, ["code": "starting"]) && !CloudLink.restarting(502, ["code": "restarting"]))
+    }
+
     @Test("Limits say what runs; plans and money only with billing")
     func limits() {
         let q: [String: Any] = ["maxVMs": 2, "canStart": false, "running": [["id": "1", "name": "api"], ["id": "2", "name": ""]], "manageURL": "https://pay.example"]

@@ -198,22 +198,29 @@ enum BromureCloud {
 
     static func call(_ base: String, _ method: String, _ path: String, token: String?,
                      body: [String: Any]? = nil, session: URLSession = http) async throws -> [String: Any] {
-        var r = URLRequest(url: try url(base, path), timeoutInterval: 30)
+        // Longer than the cloud holds a request while its front is replaced.
+        var r = URLRequest(url: try url(base, path), timeoutInterval: 60)
         r.httpMethod = method
         if let token { r.setValue("Bearer " + token, forHTTPHeaderField: "Authorization") }
         if let body {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let data: Data, resp: URLResponse
-        do { (data, resp) = try await session.data(for: r, delegate: NoRedirects.shared) }
-        catch is CancellationError { throw CancellationError() }
-        catch {
-            throw CloudError(message: String(format: NSLocalizedString("Couldn't reach %1$@: %2$@", comment: "cloud: host, reason"),
-                                             CloudEnvironment.serverLabel(base), error.localizedDescription))
+        var status = 0, j: [String: Any] = [:]
+        let since = Date()
+        while true {
+            let data: Data, resp: URLResponse
+            do { (data, resp) = try await session.data(for: r, delegate: NoRedirects.shared) }
+            catch is CancellationError { throw CancellationError() }
+            catch {
+                throw CloudError(message: String(format: NSLocalizedString("Couldn't reach %1$@: %2$@", comment: "cloud: host, reason"),
+                                                 CloudEnvironment.serverLabel(base), error.localizedDescription))
+            }
+            status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            guard CloudLink.restarting(status, j), Date().timeIntervalSince(since) < CloudLink.longestRestart else { break }
+            try await Task.sleep(nanoseconds: UInt64(CloudLink.restartPause * 1e9))
         }
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (200..<300).contains(status) else {
             if status == 401 { throw signedOut }
             throw CloudError(message: j["error"] as? String

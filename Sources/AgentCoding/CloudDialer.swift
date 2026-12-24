@@ -60,6 +60,14 @@ final class CloudLink: @unchecked Sendable {
     /// found sooner, by the stream's own pings.
     static let patience: TimeInterval = 120
     static let longestStart: TimeInterval = 600
+    /// The cloud's own front is being replaced: 503 `restarting`, or a 503
+    /// from the proxy before it, with no JSON. The request went nowhere, so
+    /// sending it again can't do it twice. A 502 may have been done.
+    static func restarting(_ status: Int, _ json: [String: Any]) -> Bool {
+        status == 503 && (json.isEmpty || json["code"] as? String == "restarting")
+    }
+    static let restartPause: TimeInterval = 1
+    static let longestRestart: TimeInterval = 30
 
     /// The requests that are about the environment as a whole. Their callers
     /// ask again themselves.
@@ -77,8 +85,17 @@ final class CloudLink: @unchecked Sendable {
             else if case .starting? = state.notice { state.notice = nil }
             return generation
         }
-        guard case .starting? = a, !Self.isState(path), Date().timeIntervalSince(since) < Self.longestStart else { return false }
-        Thread.sleep(forTimeInterval: Self.askAgain)
+        let waited = Date().timeIntervalSince(since)
+        guard !Self.isState(path) else { return false }
+        if case .starting? = a {
+            guard waited < Self.longestStart else { return false }
+            Thread.sleep(forTimeInterval: Self.askAgain)
+        } else {
+            // The front itself holds a request for up to 40 s before it says so.
+            guard json["code"] as? String == "restarting", Self.restarting(status, json),
+                  waited < 40 + Self.longestRestart else { return false }
+            Thread.sleep(forTimeInterval: Self.restartPause)
+        }
         return lock.withLock { generation == mine } && !CloudSleep.isAsleep(host)
     }
 }
@@ -92,7 +109,7 @@ final class CloudDialer: NSObject, @unchecked Sendable {
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieAcceptPolicy = .never
         c.httpShouldSetCookies = false
-        c.timeoutIntervalForRequest = 30
+        c.timeoutIntervalForRequest = 60
         // Each request, terminal and forward is a connection.
         c.httpMaximumConnectionsPerHost = 1000
         return URLSession(configuration: c, delegate: self, delegateQueue: nil)
@@ -100,7 +117,9 @@ final class CloudDialer: NSObject, @unchecked Sendable {
 
     /// A stream to the environment, or nil (CloudLink says why). Nothing is
     /// sent while the environment is left asleep. Blocks for the handshake.
-    func dial(host: RemoteHost) -> Int32? {
+    func dial(host: RemoteHost) -> Int32? { dial(host: host, since: Date()) }
+
+    private func dial(host: RemoteHost, since: Date) -> Int32? {
         guard let cloud = host.cloud, !CloudSleep.isAsleep(host.id) else { return nil }
         let link = CloudLink.shared(for: host.id)
         guard let kept = CloudTokenStore.load(cloud.base), !kept.isOver() else {
@@ -125,11 +144,18 @@ final class CloudDialer: NSObject, @unchecked Sendable {
         let s = CloudStream(task: task, fd: sp[1], host: host.id, expires: kept.expires)
         lock.withLock { streams[task.taskIdentifier] = s }
         task.resume()
-        switch s.waitOpen(20) {
+        // Held for up to 40 s while the cloud's front is replaced.
+        switch s.waitOpen(45) {
         case .open:
             link.set { $0.trouble = nil; $0.waiting = true }
             s.run()
             return sp[0]
+        case .refused(503) where Date().timeIntervalSince(since) < CloudLink.longestRestart:
+            // Nothing was opened (CloudLink.restarting).
+            task.cancel()
+            Darwin.close(sp[0]); Darwin.close(sp[1])
+            Thread.sleep(forTimeInterval: CloudLink.restartPause)
+            return dial(host: host, since: since)
         case .refused(let status):
             FatClientLog.log("cloud: \(host.connectLabel) refused the stream (\(status))")
             if status == 401 { CloudTokenStore.forget(cloud.base, token: kept.token) }
