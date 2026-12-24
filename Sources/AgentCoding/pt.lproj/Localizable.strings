@@ -5250,3 +5250,6 @@
 "%@ couldn't sign you in. Try again in a moment." = "%@ não conseguiu iniciar sua sessão. Tente novamente em instantes.";
 "Sign in with bromure.io to see your servers and cloud environments, or add one by address." = "Entre com bromure.io para ver seus servidores e ambientes na nuvem, ou adicione um pelo endereço.";
 "Not signed in to %@. It may not be open to your account yet." = "Você não entrou em %@. Talvez ainda não esteja aberto à sua conta.";
+"Starting a server" = "Iniciando um servidor";
+"Loading your environment" = "Carregando seu ambiente";
+"Taking longer than usual." = "Demorando mais que o normal.";

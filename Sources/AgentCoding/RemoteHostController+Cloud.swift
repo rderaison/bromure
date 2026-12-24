@@ -13,6 +13,8 @@ import SwiftUI
 final class CloudMirror {
     let environment: CloudEnvironment
     fileprivate(set) var link = CloudLink.State()
+    /// Of the environment as a whole; nil once it answered.
+    fileprivate(set) var start: CloudStart?
     fileprivate(set) var asleep = false
     /// "Sign in again" is under way, or why it failed.
     fileprivate(set) var signingIn = false
@@ -163,6 +165,7 @@ extension RemoteHostController {
         cloud.failures = 0
         cloud.nextAsk = .distantPast
         CloudLink.shared(for: host.id).set { $0 = .init() }
+        cloud.start = nil
         refreshCloud()
         pollOnce(force: true)
     }
@@ -179,6 +182,7 @@ extension RemoteHostController {
         guard let cloud else { return false }
         refreshCloud()
         guard !cloud.asleep else { return true }
+        if ok { cloud.start = nil }
         let said = cloud.link.answer != nil
         cloud.failures = ok || said ? 0 : cloud.failures + 1
         let pause = CloudMirror.pause(cloud.link, failures: cloud.failures)
@@ -191,6 +195,10 @@ extension RemoteHostController {
         guard let cloud else { return }
         let now = CloudLink.shared(for: host.id).now
         if cloud.link != now { cloud.link = now }
+        if var s = cloud.start {
+            s.update(now)
+            if s != cloud.start { cloud.start = s }
+        } else if !hasSnapshot, let s = CloudStart(now) { cloud.start = s }
     }
 
     func clearCloudNotice() {
@@ -253,12 +261,8 @@ struct CloudStatusView: View {
             page("moon.zzz", NSLocalizedString("Asleep", comment: "cloud"), Self.asleepText) {
                 Button("Wake") { controller.wakeCloud() }.keyboardShortcut(.defaultAction)
             }
-        case .answer(.starting(let ready)):
-            VStack(spacing: 16) {
-                ProgressView().controlSize(.large)
-                StartingText(ready: ready)
-                Button("Cancel", action: onLeave).keyboardShortcut(.cancelAction)
-            }
+        case .answer(.starting):
+            if let c = controller.cloud, let start = c.start ?? CloudStart(c.link) { CloudStartingView(start: start, onCancel: onLeave) }
         case .answer(let a):
             page(a.isBusy ? "server.rack" : "icloud.slash", a.text.title, a.text.detail) {
                 leave

@@ -5250,3 +5250,6 @@
 "%@ couldn't sign you in. Try again in a moment." = "%@にサインインできませんでした。しばらくしてからもう一度お試しください。";
 "Sign in with bromure.io to see your servers and cloud environments, or add one by address." = "bromure.ioでサインインするとサーバとクラウド環境が表示されます。アドレスで追加することもできます。";
 "Not signed in to %@. It may not be open to your account yet." = "%@にサインインしていません。このアカウントではまだ利用できない可能性があります。";
+"Starting a server" = "サーバーを起動中";
+"Loading your environment" = "環境を読み込み中";
+"Taking longer than usual." = "通常より時間がかかっています。";

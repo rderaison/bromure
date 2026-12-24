@@ -53,6 +53,41 @@ struct BromureCloudTests {
         #expect(RemoteHost.stablePeerID("dev-1") == RemoteHost.stablePeerID("dev-1"))
     }
 
+    @Test("The bar of a start follows the server's estimate, never goes back and never arrives by itself")
+    func startBar() throws {
+        let t0 = Date()
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        var link = CloudLink.State()
+        #expect(CloudStart(link, now: t0) == nil)
+        link.answer = .starting(ready: at(100))
+        var s = try #require(CloudStart(link, now: t0))
+        #expect(s.stage == .server && s.fraction(t0) == 0)
+        #expect(abs(s.fraction(at(50)) - 0.38) < 0.001)
+        // Late, then given longer: it waits, and goes on from where it was.
+        let late = s.fraction(at(130))
+        #expect(late < CloudStart.serverShare && s.fraction(at(100)) == late)
+        link.answer = .starting(ready: at(200))
+        s.update(link, now: at(130))
+        #expect(s.fraction(at(130)) == late && s.fraction(at(160)) >= late)
+        // The answer stops coming: the environment is being loaded. A poll
+        // that is merely under way isn't that.
+        link.waiting = true
+        let since = try #require(link.waitingSince)
+        s.update(link, now: since.addingTimeInterval(1))
+        #expect(s.stage == .server)
+        s.update(link, now: since.addingTimeInterval(140))
+        #expect(s.stage == .environment && s.fraction(since.addingTimeInterval(140)) >= CloudStart.serverShare)
+        #expect(s.fraction(since.addingTimeInterval(5000)) <= CloudStart.most)
+        #expect(s.left(since.addingTimeInterval(5000)) == "Taking longer than usual.")
+        link.waiting = false
+        #expect(link.waitingSince == nil)
+        // Its server was up already.
+        var up = CloudLink.State()
+        up.waiting = true
+        let loading = try #require(CloudStart(up, now: t0))
+        #expect(loading.stage == .environment && loading.fraction(t0) == 0)
+    }
+
     @Test("An environment is called by its server, never by a name the server made up")
     func names() throws {
         let made = "ua98770ec3cc87b61", other = "u0123456789abcdef"

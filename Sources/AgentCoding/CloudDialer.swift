@@ -21,7 +21,10 @@ final class CloudLink: @unchecked Sendable {
         var notice: CloudAnswer?
         /// A stream is open and nothing was answered since: the environment
         /// is being loaded, or a VM resumed.
-        var waiting = false
+        var waiting = false {
+            didSet { if waiting != oldValue { waitingSince = waiting ? Date() : nil } }
+        }
+        private(set) var waitingSince: Date?
     }
 
     private static let registry = Registry()

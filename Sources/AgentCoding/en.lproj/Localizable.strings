@@ -4864,3 +4864,6 @@
 "%@ couldn't sign you in. Try again in a moment." = "%@ couldn't sign you in. Try again in a moment.";
 "Sign in with bromure.io to see your servers and cloud environments, or add one by address." = "Sign in with bromure.io to see your servers and cloud environments, or add one by address.";
 "Not signed in to %@. It may not be open to your account yet." = "Not signed in to %@. It may not be open to your account yet.";
+"Starting a server" = "Starting a server";
+"Loading your environment" = "Loading your environment";
+"Taking longer than usual." = "Taking longer than usual.";
