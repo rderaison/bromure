@@ -47,6 +47,10 @@ final class P2PEnrollmentCoordinator {
     /// when it echoes this exact value, so an unsolicited `bromure://enroll`
     /// link can't enroll this Mac into an attacker's workspace.
     private var pendingState: String?
+    /// The last enrollment that began with a return of ours.
+    private var redeeming: Task<Bool, Never>?
+    /// Tests stand in for bromure.io.
+    var redeemer: ((EnrollLink) async -> Bool)?
 
     /// The bearer (fingerprint) whose refused sign-out was already explained:
     /// the next sign-out with it forgets the identity locally
@@ -123,6 +127,7 @@ final class P2PEnrollmentCoordinator {
     private func beginSignIn() -> (String, URL?) {
         let state = UUID().uuidString
         pendingState = state
+        redeeming = nil
         error = nil
         var comps = URLComponents(string: "https://bromure.io/app/enroll")!
         comps.queryItems = [
@@ -144,6 +149,8 @@ final class P2PEnrollmentCoordinator {
 #if os(macOS)
     /// The same sign-in in a page that comes back to its caller (`browse`):
     /// whether this Mac was enrolled. Cancelled, it leaves things as they were.
+    /// The return may also come to the app as a link (`complete`), which then
+    /// enrolls it: that counts, however the page ended.
     func signIn(browse: (URL) async throws -> URL) async -> Bool {
         let (state, page) = beginSignIn()
         guard let page else { return false }
@@ -152,13 +159,15 @@ final class P2PEnrollmentCoordinator {
             guard pendingState == state, let link = EnrollLink(parsing: back.absoluteString),
                   URLComponents(url: back, resolvingAgainstBaseURL: false)?
                       .queryItems?.first(where: { $0.name == "state" })?.value == state else {
-                if pendingState == state { pendingState = nil; error = "Sign-in didn’t complete. Please try again." }
+                guard pendingState == state else { return await redeeming?.value ?? false }
+                pendingState = nil
+                error = "Sign-in didn’t complete. Please try again."
                 return false
             }
             pendingState = nil
             return await redeem(link)
         } catch {
-            guard pendingState == state else { return false }
+            guard pendingState == state else { return await redeeming?.value ?? false }
             pendingState = nil
             if !(error is CancellationError) { self.error = "Sign-in didn’t complete. Please try again." }
             return false
@@ -224,11 +233,12 @@ final class P2PEnrollmentCoordinator {
     func complete(_ link: EnrollLink, state: String?) {
         guard let pending = pendingState, let state, state == pending else { return }
         pendingState = nil
-        Task { await redeem(link) }
+        redeeming = Task { await redeem(link) }
     }
 
     @discardableResult
     private func redeem(_ link: EnrollLink) async -> Bool {
+        if let redeemer { return await redeemer(link) }
         busy = true; error = nil
         let result = await P2PEnroll.enroll(link: link, deviceName: platformDeviceName())
         busy = false

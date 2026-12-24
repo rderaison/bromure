@@ -486,6 +486,36 @@ struct BromureCloudTests {
         #expect(asked?.host == "bromure.io" && c.error != nil && !c.busy)
         #expect(await c.signIn { _ in throw CancellationError() } == false)
         #expect(c.error == nil)
+
+        // The return came to the app as a link: enrolled once, whether the
+        // page then comes back too or is closed.
+        func state(_ u: URL) -> String? {
+            URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value
+        }
+        for (closed, works) in [(true, true), (false, true), (true, false)] {
+            var redeemed = 0
+            c.redeemer = { _ in
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                redeemed += 1
+                return works
+            }
+            let ok = await c.signIn { page in
+                let s = state(page)
+                let back = URL(string: "bromure://enroll?v=1&code=c&state=\(s ?? "")")!
+                c.complete(EnrollLink(parsing: back.absoluteString)!, state: s)
+                if closed { throw CancellationError() }
+                return back
+            }
+            #expect(ok == works && redeemed == 1)
+        }
+        // Another sign-in began meanwhile (Settings): this one is over.
+        var other = 0
+        c.redeemer = { _ in other += 1; return true }
+        #expect(await c.signIn { page in
+            _ = await c.signIn { _ in throw CancellationError() }
+            return URL(string: "bromure://enroll?v=1&code=c&state=\(state(page) ?? "")")!
+        } == false)
+        #expect(other == 0)
     }
 
     @Test("Every server busy: asked once, then nothing goes out until the user says so")

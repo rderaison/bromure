@@ -132,6 +132,12 @@ final class AccountSignIn {
         attempt += 1
         let mine = attempt
         if !enrolled() {
+            // Enrolled by a link that came to the app instead: the page has
+            // nothing left to do.
+            let seen = NotificationCenter.default.addObserver(forName: .p2pIdentityChanged, object: nil, queue: .main) { [browser] _ in
+                MainActor.assumeIsolated { browser.cancel() }
+            }
+            defer { NotificationCenter.default.removeObserver(seen) }
             guard await enroll(browser), mine == attempt else { return }
         }
         let base = CloudEnvironment.bromure
