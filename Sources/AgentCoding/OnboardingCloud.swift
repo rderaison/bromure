@@ -97,7 +97,7 @@ struct WizardCloudStep: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 7) {
                         Text(offer.price.text()).font(.system(size: 40, weight: .semibold))
-                        Text(offer.price.taxIncluded ? say("a month") : say("a month, plus tax")).font(.system(size: 14))
+                        Text(offer.price.taxIncluded == false ? say("a month, plus tax") : say("a month")).font(.system(size: 14))
                     }
                     Text(String(format: say("%1$d VMs at once, %2$d hours a month"), offer.vms, offer.hours)).font(.system(size: 13, weight: .semibold))
                     Text(say("Only the time a VM is awake counts. Cancel any time.")).font(.system(size: 13)).foregroundStyle(.secondary)

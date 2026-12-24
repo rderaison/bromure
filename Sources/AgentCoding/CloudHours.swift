@@ -45,6 +45,9 @@ struct CloudHours: Equatable {
     var trial: Trial?
     /// The server suspends the VMs when no hours are left.
     var suspends: Bool
+    /// When it is time to warn: part of the month's hours, and hours left.
+    var warnAt = 0.8
+    var warnLeft = 5.0
 
     init?(_ v: Any?) {
         func hours(_ v: Any?) -> Double? { (v as? NSNumber).map(\.doubleValue).flatMap { abs($0) < 1e6 ? $0 : nil } }
@@ -68,10 +71,16 @@ struct CloudHours: Equatable {
     }
 
     /// With the trial, which is told beside it.
-    static func read(_ o: [String: Any]) -> CloudHours? {
+    static func read(_ o: [String: Any], now: Date = Date()) -> CloudHours? {
         var h = CloudHours(o["hours"])
         if let t = o["trial"] as? [String: Any] {
-            h?.trial = t["ended"] != nil ? .over : BromureCloud.date(t["ends"]).map { .on(ends: $0) } ?? .ready
+            // The cloud's own servers say `ends`, bromure.io `endsAt`.
+            let ends = BromureCloud.date(t["ends"]) ?? BromureCloud.date(t["endsAt"])
+            h?.trial = t["ended"] != nil || ends.map { $0 <= now } == true ? .over : ends.map { .on(ends: $0) } ?? .ready
+        }
+        if let p = o["policy"] as? [String: Any] {
+            if let v = (p["warnPercent"] as? NSNumber)?.doubleValue, (1...100).contains(v) { h?.warnAt = v / 100 }
+            if let v = (p["warnHoursLeft"] as? NSNumber)?.doubleValue, (0...1000).contains(v) { h?.warnLeft = v }
         }
         return h
     }
@@ -82,8 +91,8 @@ struct CloudHours: Equatable {
     var level: Level {
         if left <= 0 || trial == .over { return .out }
         // A trial is short: five hours are most of it.
-        if trial == nil, left <= 5 { return .low }
-        return extra == nil && used >= included * 0.8 ? .low : .fine
+        if trial == nil, left <= warnLeft { return .low }
+        return extra == nil && used >= included * warnAt ? .low : .fine
     }
     /// The month's are gone, extra ones aren't.
     var onExtra: Bool { extra != nil && used >= included }
@@ -142,7 +151,7 @@ struct CloudHoursWarning: Codable, Equatable {
         switch h.level {
         case .fine: .none
         case .out: .out
-        case .low: h.trial == nil && h.left <= 5 ? .few : .most
+        case .low: h.trial == nil && h.left <= h.warnLeft ? .few : .most
         }
     }
 

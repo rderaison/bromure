@@ -5336,3 +5336,5 @@
 "a month" = "par mois";
 "a month, plus tax" = "par mois, hors taxes";
 "Billing" = "Facturation";
+"Your plan has ended." = "Votre abonnement est terminé.";
+"This account is blocked. Contact support." = "Ce compte est bloqué. Contactez l’assistance.";

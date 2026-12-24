@@ -11,14 +11,15 @@ struct CloudPrice: Equatable {
     /// In the currency's smallest unit, as Stripe has it.
     var amount: Int
     var currency: String
-    var taxIncluded: Bool
+    /// Nil: bromure.io doesn't say, and neither does the app.
+    var taxIncluded: Bool?
 
     init?(_ v: Any?) {
         guard let o = v as? [String: Any], let a = o["amount"] as? Int, a >= 0, a < 100_000_000,
               let c = o["currency"] as? String, c.count == 3 else { return nil }
         amount = a
         currency = c.uppercased()
-        taxIncluded = o["taxIncluded"] as? Bool == true
+        taxIncluded = o["taxBehavior"] as? String == "unspecified" ? nil : o["taxIncluded"] as? Bool
     }
 
     /// "$9", "$9.50", "¥900".
@@ -104,7 +105,7 @@ struct CloudOffer: Equatable {
 
 /// `GET /v1/cloud/entitlement`: what this account has.
 struct CloudEntitlement: Equatable {
-    enum State: String { case none, trial, active, grace, suspended }
+    enum State: String { case none, trial, active, grace, suspended, expired, blocked }
     var state: State
     var plan: String
     var price: CloudPrice?
@@ -135,6 +136,7 @@ struct CloudEntitlement: Equatable {
         buyURL = url("buyURL")
         invoicesURL = url("invoicesURL")
         hours = CloudHours.read(o)
+        if state != .trial { hours?.trial = nil }
     }
 
     /// VMs may run now.
@@ -154,6 +156,8 @@ struct CloudEntitlement: Equatable {
             let failed = NSLocalizedString("The last payment didn’t go through.", comment: "cloud billing")
             return owner ? failed + " " + NSLocalizedString("Update your payment method to keep your VMs running.", comment: "cloud billing") : failed
         case .suspended: return NSLocalizedString("Suspended: your plan isn’t paid for.", comment: "cloud billing")
+        case .expired: return NSLocalizedString("Your plan has ended.", comment: "cloud billing")
+        case .blocked: return NSLocalizedString("This account is blocked. Contact support.", comment: "cloud billing")
         case .active:
             guard let day else { return NSLocalizedString("Active", comment: "cloud billing") }
             return String(format: ends ? NSLocalizedString("Cancelled. Ends %@.", comment: "cloud billing: a day")
@@ -263,18 +267,18 @@ struct CloudBillingView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(e.plan).font(.system(size: 15, weight: .semibold))
                 Text(e.status).font(.system(size: 12))
-                    .foregroundStyle(e.state == .grace || e.state == .suspended ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .foregroundStyle([.grace, .suspended, .blocked].contains(e.state) ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
-            if e.state != .none, e.state != .trial, let p = e.price {
+            if e.state == .active || e.state == .grace || e.state == .suspended, let p = e.price {
                 Text(String(format: NSLocalizedString("%@ a month", comment: "cloud billing: a price"), p.text())).font(.system(size: 13, weight: .medium))
             }
         }
         if let h = e.hours { CloudHoursCard(hours: h) }
         if e.owner {
             HStack(spacing: 10) {
-                if !e.isOn, let u = e.subscribeURL {
+                if !e.isOn, e.state != .blocked, let u = e.subscribeURL {
                     page(NSLocalizedString("Subscribe…", comment: "cloud"), u).buttonStyle(.borderedProminent)
                 } else if e.state == .trial, let u = e.subscribeURL {
                     page(NSLocalizedString("Subscribe…", comment: "cloud"), u)

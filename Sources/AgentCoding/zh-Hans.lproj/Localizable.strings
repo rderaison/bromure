@@ -5336,3 +5336,5 @@
 "a month" = "每月";
 "a month, plus tax" = "每月，税费另计";
 "Billing" = "账单";
+"Your plan has ended." = "您的方案已结束。";
+"This account is blocked. Contact support." = "此账户已被封锁，请联系支持。";

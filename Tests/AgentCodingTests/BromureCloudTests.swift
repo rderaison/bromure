@@ -147,7 +147,7 @@ struct BromureCloudTests {
         #expect(try quota(["used": 149, "extra": ["left": 3, "bought": 150]]).hours?.level == .low)
         #expect(try quota(["used": 150, "extra": ["left": 0, "bought": 150]]).hours?.level == .out)
         // Trials.
-        let ends = "2027-01-02T10:00:00Z"
+        let ends = "2099-01-02T10:00:00Z"
         #expect(try quota(["used": 0, "included": 8], ["trial": ["lasts": 86400]]).hours?.trial == .ready)
         let on = try #require(try quota(["used": 4, "included": 8], ["trial": ["ends": ends]]).hours)
         #expect(on.level == .fine && on.trial == .on(ends: BromureCloud.date(ends)!))
@@ -213,6 +213,20 @@ struct BromureCloudTests {
         #expect(with("billing", false) == nil && with("state", "new-one") == nil && CloudEntitlement(nil) == nil)
         #expect(with("cancelAtPeriodEnd", true)?.status.hasPrefix("Cancelled") == true && with("hours", nil)?.hours == nil)
         #expect(with("state", "suspended")?.isOn == false && with("state", "grace")?.isOn == true)
+        #expect(with("state", "blocked")?.isOn == false && with("state", "expired")?.isOn == false)
+        // Tax: only what bromure.io says of it.
+        func tax(_ m: [String: Any]) -> Bool? { CloudPrice(m.merging(["amount": 900, "currency": "usd"]) { a, _ in a })?.taxIncluded }
+        #expect(tax(["taxIncluded": false, "taxBehavior": "exclusive"]) == false && tax(["taxIncluded": true]) == true)
+        #expect(tax(["taxIncluded": false, "taxBehavior": "unspecified"]) == nil && tax([:]) == nil)
+        // Its own words for the trial, and its levels for the warnings.
+        var t = d
+        t["trial"] = ["startedAt": "2099-01-01T00:00:00Z", "endsAt": "2099-01-02T00:00:00Z"]
+        #expect(CloudEntitlement(t)?.hours?.trial == nil)
+        t["state"] = "trial"
+        #expect(CloudEntitlement(t)?.hours?.trial == .on(ends: BromureCloud.date("2099-01-02T00:00:00Z")!))
+        t["trial"] = ["endsAt": "2020-01-02T00:00:00Z"]
+        #expect(CloudEntitlement(t)?.hours?.trial == .over)
+        #expect(with("policy", ["warnPercent": 40, "warnHoursLeft": 10])?.hours?.level == .low && with("policy", ["warnPercent": 0])?.hours?.level == .fine)
         // This Mac's sign-in to bromure.io goes nowhere else.
         #expect(CloudAccount.page("https://bromure.io")?.absoluteString == "https://bromure.io/api/v1/cloud/entitlement")
         #expect(CloudAccount.page("https://bromure.acme.example") == nil && CloudAccount.page("http://bromure.io") == nil)

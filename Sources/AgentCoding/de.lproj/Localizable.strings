@@ -5336,3 +5336,5 @@
 "a month" = "im Monat";
 "a month, plus tax" = "im Monat, zzgl. Steuern";
 "Billing" = "Abrechnung";
+"Your plan has ended." = "Dein Tarif ist beendet.";
+"This account is blocked. Contact support." = "Dieses Konto ist gesperrt. Wende dich an den Support.";
