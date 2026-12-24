@@ -118,11 +118,12 @@ struct BromureCloudTests {
         for bad: Any in [[:], ["used": 3], ["used": 3, "included": 0], ["included": 150], "150"] as [Any] { #expect(CloudHours(bad) == nil) }
         let q = try #require(CloudQuota(["maxVMs": 2, "running": [["id": "a", "name": "api"]], "hours": [
             "used": 62.58, "included": 150, "from": "2026-12-14T00:00:00Z", "resets": "2027-01-14T00:00:00Z",
-            "byVM": [["id": "a", "name": "api", "hours": 40], ["id": "b", "hours": 20.5, "deleted": true], ["hours": 1]], "others": 2.08,
+            "byVM": [["id": "a", "name": "api", "hours": 40], ["id": "b", "hours": 20.5, "deleted": true], ["hours": 1], ["id": "a", "name": "again", "hours": 2]], "others": 2.08,
         ] as [String: Any]]))
         var h = try #require(q.hours)
         #expect(h.vms == [.init(id: "a", name: "api", hours: 40), .init(id: "b", name: "", hours: 20.5)] && h.others == 2.08)
-        #expect(CloudHours.text(h.used) == 62.5.formatted() && CloudHours.text(150) == "150" && CloudHours.text(149.99) == 149.9.formatted())
+        #expect(CloudHours.text(h.used) == 62.5.formatted() && CloudHours.text(150) == "150" && CloudHours.text(149.99999) == 149.9.formatted())
+        #expect(CloudHours(["used": 1e300, "included": 150]) == nil)
         #expect(CloudHours.text(0.3) == 0.3.formatted() && CloudHours.text(0) == "0")
         #expect(h.resetDay?.contains("14") == true)
         #expect(h.level == .fine && !h.note.contains("left"))
@@ -133,6 +134,28 @@ struct BromureCloudTests {
         #expect(h.note == "30 hours left. Resets when your payment goes through.")
         h.used = 163
         #expect(h.level == .out && h.fraction == 1 && h.leftText == "0 hours left.")
+    }
+
+    @Test("A count goes with the sign-in that asked for it")
+    @MainActor func hoursOfAnother() {
+        let m = CloudMirror(CloudEnvironment(base: CloudEnvironment.bromure, env: "main"))
+        let q = CloudQuota(["hours": ["used": 1, "included": 150]])
+        m.take(q, askedBy: "a", kept: "b")
+        #expect(m.quota == nil)
+        m.take(q, askedBy: "a", kept: nil)
+        #expect(m.quota == nil)
+        m.take(q, askedBy: "a", kept: "a")
+        #expect(m.quota == q)
+        m.dropQuota(unless: "a")
+        #expect(m.quota == q)
+        m.dropQuota(unless: "b")
+        #expect(m.quota == nil)
+        m.take(q, askedBy: "b", kept: "b")
+        m.dropQuota(unless: nil)
+        #expect(m.quota == nil)
+        m.link.trouble = .signedOut
+        m.take(q, askedBy: "b", kept: "b")
+        #expect(m.quota == nil)
     }
 
     @Test("The hours are asked for once a minute, and soon after a VM goes on or off")

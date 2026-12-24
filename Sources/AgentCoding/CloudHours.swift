@@ -28,15 +28,16 @@ struct CloudHours: Equatable {
     var others: Double
 
     init?(_ v: Any?) {
-        func hours(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+        func hours(_ v: Any?) -> Double? { (v as? NSNumber).map(\.doubleValue).flatMap { abs($0) < 1e6 ? $0 : nil } }
         guard let o = v as? [String: Any], let included = hours(o["included"]), included > 0,
               let used = hours(o["used"]) else { return nil }
         self.included = included
         self.used = max(0, used)
         resets = BromureCloud.date(o["resets"])
         unpaid = o["unpaid"] as? Bool == true
+        var seen: Set<String> = []
         vms = (o["byVM"] as? [[String: Any]] ?? []).compactMap { r in
-            guard let id = r["id"] as? String, !id.isEmpty, let h = hours(r["hours"]) else { return nil }
+            guard let id = r["id"] as? String, !id.isEmpty, let h = hours(r["hours"]), seen.insert(id).inserted else { return nil }
             return VM(id: id, name: r["deleted"] as? Bool == true ? "" : (r["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id,
                       hours: max(0, h))
         }
@@ -48,7 +49,7 @@ struct CloudHours: Equatable {
 
     /// Tenths, rounded down: it never says that all are used before they are.
     static func text(_ h: Double) -> String { tenths(h).formatted(.number.precision(.fractionLength(0...1))) }
-    private static func tenths(_ h: Double) -> Double { (h * 10 + 0.0001).rounded(.down) / 10 }
+    private static func tenths(_ h: Double) -> Double { (h * 10 + 0.000001).rounded(.down) / 10 }
 
     /// What is left of the hours as `text` shows them: the two add up.
     var leftText: String {
@@ -61,6 +62,7 @@ struct CloudHours: Equatable {
         guard let resets else { return nil }
         var f = Date.FormatStyle.dateTime.month(.wide).day()
         f.timeZone = TimeZone(secondsFromGMT: 0)!
+        f.calendar = Calendar(identifier: .gregorian)
         return resets.formatted(f)
     }
 

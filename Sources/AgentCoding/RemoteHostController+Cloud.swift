@@ -16,8 +16,10 @@ final class CloudMirror {
     /// Of the environment as a whole; nil once it answered.
     var start: CloudStart?
     fileprivate(set) var asleep = false
-    /// As last told (CloudHours.swift).
-    var quota: CloudQuota?
+    /// As last told (CloudHours.swift), to the sign-in it is kept for: it
+    /// stays while the environment sleeps, and goes with that sign-in.
+    private(set) var quota: CloudQuota?
+    @ObservationIgnored private var quotaToken: String?
     @ObservationIgnored fileprivate var hoursPace = CloudHoursPace()
     @ObservationIgnored fileprivate var askingQuota = false
     /// "Sign in again" is under way, or why it failed.
@@ -37,6 +39,21 @@ final class CloudMirror {
     @ObservationIgnored var windows: () -> [NSWindow] = { [] }
 
     init(_ e: CloudEnvironment) { environment = e }
+
+    /// An answer to `token`'s question; `kept` is the sign-in there is now.
+    func take(_ q: CloudQuota?, askedBy token: String, kept: String?) {
+        guard token == kept, link.trouble != .signedOut, link.trouble != .noEnvironment else { return }
+        quotaToken = token
+        if quota != q { quota = q }
+    }
+
+    /// Drops what was told to another sign-in than `kept`.
+    func dropQuota(unless kept: String?) {
+        guard quota != nil, kept == nil || kept != quotaToken else { return }
+        quota = nil
+        quotaToken = nil
+        hoursPace = CloudHoursPace()
+    }
 
     enum Screen: Equatable { case signedOut, noEnvironment, asleep, answer(CloudAnswer) }
 
@@ -129,12 +146,13 @@ extension RemoteHostController {
         guard let cloud, connected, !cloud.asleep, !cloud.held, !cloud.askingQuota, CloudAttention.canSee(cloud.windows()) else { return }
         let running = Set(listModel.profileRows.map(\.id).filter { runState(for: $0) == .running })
         guard cloud.hoursPace.isDue(now: Date(), hasHours: cloud.quota?.hours != nil, running: running) else { return }
+        guard let token = CloudTokenStore.load(cloud.environment.base)?.token else { return }
         cloud.askingQuota = true
         Task { @MainActor in
             defer { cloud.askingQuota = false }
             // One that failed changes nothing: the last count stays.
             guard let q = try? await BromureCloud.quota(cloud.environment) else { return }
-            if cloud.quota != q { cloud.quota = q }
+            cloud.take(q, askedBy: token, kept: CloudTokenStore.load(cloud.environment.base)?.token)
         }
     }
 
@@ -194,6 +212,7 @@ extension RemoteHostController {
         cloud.nextAsk = .distantPast
         CloudLink.shared(for: host.id).set { $0 = .init() }
         cloud.start = nil
+        cloud.dropQuota(unless: CloudTokenStore.load(cloud.environment.base)?.token)
         refreshCloud()
         pollOnce(force: true)
     }
@@ -225,6 +244,7 @@ extension RemoteHostController {
         guard let cloud else { return }
         let now = CloudLink.shared(for: host.id).now
         if cloud.link != now { cloud.link = now }
+        if now.trouble == .signedOut || now.trouble == .noEnvironment { cloud.dropQuota(unless: nil) }
         let start = cloud.nextStart(connected: connected)
         if start != cloud.start { cloud.start = start }
     }
