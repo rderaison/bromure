@@ -74,7 +74,7 @@ extension Daemon {
     /// One native file op (`{"file": {...}}`, the file browser's data plane)
     /// in the workspace's guest: agentd's reply as it came. The op failing
     /// in the guest throws with its error, as on macOS.
-    // @port ACAppDelegate.guestFileOp(profileID: Profile.ID, op: [String:Any], timeout: Int) h=2c29f69d9fa1948f @609778949
+    // @port ACAppDelegate.guestFileOp(profileID: Profile.ID, op: [String:Any], timeout: Int) h=1bde6da9bc05e611 @434955294
     func guestFileOp(profileID: UUID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
         if let reply = try await LinuxMachines.fileOp(profileID: profileID, op: op, timeout: timeout) { return reply }
         guard let l = live.first(where: { $0.key.caseInsensitiveCompare(profileID.uuidString) == .orderedSame })?.value else {
@@ -95,7 +95,8 @@ extension Daemon {
     /// and checked by what was opened. nil: another op, a workspace that
     /// isn't either (or is suspended, and the disk wasn't asked for), or no
     /// home image.
-    // @port ACAppDelegate.offlineFileOp(profileID: Profile.ID, op: [String:Any])
+    // partial: the VM dir's home.img (no homeModel check); shares judged (ShareRules) and opened without links, as at a start
+    // @port ACAppDelegate.offlineFileOp(profileID: Profile.ID, op: [String:Any]) h=0184a9e262dfa6ae @434955294
     private func offlineFileOp(profileID: UUID, op: [String: Any]) async throws -> [String: Any]? {
         guard let rec = registry.find(profileID.uuidString.lowercased()),
               rec.state == .stopped || rec.state == .suspended,
