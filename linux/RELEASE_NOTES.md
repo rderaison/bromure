@@ -112,6 +112,12 @@ question is answered, as on macOS.
 lines) and the whole transcript's `size`; a client shows it while the full one
 downloads.
 
+### Token counts in a fat client
+
+`/state` now carries each session's token use (`tokens`), read from the
+server's copy of its transcript every 30 seconds, so a fat client's session
+header shows it as it does for a Mac host.
+
 ### Workspaces a power cut took down are offered back
 
 Workspaces that were running when the server went down without stopping them

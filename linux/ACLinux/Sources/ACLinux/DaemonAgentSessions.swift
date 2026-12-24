@@ -106,10 +106,13 @@ extension Daemon {
             kube.startAutoStartClusters()
             // Their timers are on RunLoop.main, which an async daemon never
             // runs: the same ticks, from here (30 s and 5 min, as macOS's).
+            // The sessions' token counts with them (macOS: every 30 s too).
             Task { @MainActor in
                 var n = 0
+                TranscriptSearchIndex.shared.refresh()
                 while true {
                     try? await Task.sleep(for: .seconds(30))
+                    TranscriptSearchIndex.shared.refresh()
                     SessionStores.shared?.automationEngine?.tick()
                     // The watches follow their fix tasks (macOS: every 15 s).
                     SessionStores.shared?.watchEngine?.tick()

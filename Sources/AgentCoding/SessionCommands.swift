@@ -176,3 +176,113 @@ enum TranscriptModelSniff {
     /// Values agents put in a model field that name no model.
     static let placeholderModels: Set<String> = ["agent-loop", "synthetic", "unknown", "default"]
 }
+
+/// A conversation's token use, read from the raw bytes of its transcript,
+/// and whose conversation those are. TranscriptSearchIndex forwards here; a
+/// Linux server, which keeps no such index, counts with it directly.
+enum TranscriptTokenSniff {
+    /// How full the conversation's context is, as the agent last logged it:
+    /// the LATEST model call's prompt (fresh input + cache writes + cache
+    /// reads) plus its reply — not a running sum. Summing per-message usage
+    /// counted the cached prefix again on every call, so a one-line turn
+    /// could add 180k "tokens".
+    ///   - Claude: the last `usage` with `input_tokens`
+    ///   - Codex: `last_token_usage` (its `input_tokens` include the cached)
+    ///   - Kimi: the last `usage` with `inputOther` / `inputCacheRead`
+    ///   - omp (pi): the last `usage` with `cacheRead`
+    ///   - Grok: the last `turn_completed` usage (`inputTokens`, which
+    ///     include `cachedReadTokens`). It sums the turn's model calls, so
+    ///     it's divided by `modelCalls`: an estimate of one call's prompt.
+    static func tokens(in data: Data) -> SessionTokens {
+        let raw = String(decoding: data.suffix(4_000_000), as: UTF8.self)
+        func int(_ key: String, in s: Substring) -> Int {
+            guard let r = s.range(of: "\"\(key)\"") else { return 0 }
+            var rest = s[r.upperBound...].drop(while: { $0 == " " || $0 == ":" })
+            rest = rest.prefix(while: \.isNumber)
+            return Int(rest) ?? 0
+        }
+        /// The text after the last `anchor` in `line` up to the end of the
+        /// object holding it (braces balanced, so a nested object inside —
+        /// Claude's `cache_creation` — doesn't cut it short).
+        func object(after anchor: String, in line: Substring) -> Substring? {
+            guard let r = line.range(of: anchor, options: .backwards) else { return nil }
+            let tail = line[r.upperBound...]
+            // The anchor is either a key whose value is the object
+            // (`"usage":{…}`) or a key inside it (`"inputOther":1,…}`): stop
+            // where that object closes.
+            var depth = 0
+            for i in tail.indices {
+                switch tail[i] {
+                case "{": depth += 1
+                case "}":
+                    if depth == 0 { return tail[..<i] }
+                    depth -= 1
+                    if depth == 0 { return tail[...i] }
+                default: break
+                }
+            }
+            return tail
+        }
+        for line in raw.split(whereSeparator: \.isNewline).reversed() {
+            if line.contains("\"turn_completed\""), line.contains("\"cachedReadTokens\""),
+               let u = object(after: "\"usage\"", in: line), u.contains("\"inputTokens\"") {
+                // Only the usage's own fields, not its per-model breakdown.
+                let own = u.range(of: "\"modelUsage\"").map { u[..<$0.lowerBound] } ?? u
+                let calls = max(1, int("modelCalls", in: own))
+                let input = int("inputTokens", in: own), cached = int("cachedReadTokens", in: own)
+                return SessionTokens(input: max(0, input - cached) / calls, cached: cached / calls,
+                                     output: int("outputTokens", in: own) / calls)
+            }
+            if line.contains("\"last_token_usage\""),
+               let u = object(after: "\"last_token_usage\"", in: line) {
+                let input = int("input_tokens", in: u), cached = int("cached_input_tokens", in: u)
+                return SessionTokens(input: max(0, input - cached), cached: cached, output: int("output_tokens", in: u))
+            }
+            if line.contains("\"inputOther\""), let u = object(after: "\"inputOther\"", in: line) {
+                let full = "\"inputOther\"" + u
+                return SessionTokens(input: int("inputOther", in: Substring(full)) + int("inputCacheCreation", in: Substring(full)),
+                                     cached: int("inputCacheRead", in: Substring(full)),
+                                     output: int("output", in: Substring(full)))
+            }
+            // An assistant message's own usage — a Task tool's result (a
+            // user line) carries its subagent's.
+            if line.contains("\"input_tokens\""), line.contains("\"usage\""),
+               !line.contains("\"type\":\"user\""),
+               let u = object(after: "\"usage\"", in: line), u.contains("\"input_tokens\"") {
+                return SessionTokens(input: int("input_tokens", in: u) + int("cache_creation_input_tokens", in: u),
+                                     cached: int("cache_read_input_tokens", in: u),
+                                     output: int("output_tokens", in: u))
+            }
+            if line.contains("\"cacheRead\""), line.contains("\"usage\""),
+               let u = object(after: "\"usage\"", in: line), u.contains("\"cacheRead\"") {
+                return SessionTokens(input: int("input", in: u) + int("cacheWrite", in: u),
+                                     cached: int("cacheRead", in: u), output: int("output", in: u))
+            }
+        }
+        return SessionTokens()
+    }
+
+    /// Codex's conversation id, from the copy's `session_meta` record (the
+    /// rollout's first line; a copy keeps it when it holds the whole file).
+    static func conversationID(in data: Data) -> String? {
+        let head = data.prefix(262_144)
+        for line in head.split(separator: 0x0A, maxSplits: 64) {
+            guard line.count < 200_000,
+                  let obj = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  obj["type"] as? String == "session_meta",
+                  let p = obj["payload"] as? [String: Any],
+                  let id = (p["id"] as? String) ?? (p["session_id"] as? String),
+                  UUID(uuidString: id) != nil else { continue }
+            return id.lowercased()
+        }
+        return nil
+    }
+
+    /// Whether a copy naming the conversation `held` is of the session's own
+    /// one, or can't tell (no id on either side).
+    static func holds(_ held: String?, conversationOf s: AgentSession) -> Bool {
+        guard let own = s.agentTranscriptID?.lowercased(), UUID(uuidString: own) != nil,
+              let held else { return true }
+        return held == own
+    }
+}

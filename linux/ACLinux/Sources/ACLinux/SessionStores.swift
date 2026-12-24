@@ -60,17 +60,17 @@ final class SessionStores {
     }
 
     /// The /state keys macOS adds on a server with the sessions-first home.
-    // partial: no token use (a Linux server keeps no transcript index), so a fat client shows none for this host's sessions
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentSessions h=01c28b18f598eec6 @d35c000be
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListDelegations h=d8599e6fa0ebd2fd @a6207770d
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onListAgentRooms h=5be9e5a9c56a8a1a @d3ebbda2
     func stateEntries() -> [String: JSONValue] {
         [
-            // What Squelch saved in each conversation rides along: a client
-            // has no ledger of the host's (macOS: the same).
+            // What Squelch saved in each conversation, and its token use,
+            // ride along: a client has no ledger or index of the host's.
             "agentSessions": .array(encodedRows(sessions.sessions.map { s -> AgentSession in
                 var s = s
                 if let tid = s.agentTranscriptID { s.squelch = SquelchLedger.shared.conversation(s.profileID, tid) }
+                s.tokens = TranscriptSearchIndex.shared.tokens(for: s)
                 return s
             }, "agentSessions")),
             "delegations": .array(encodedRows(delegations.delegations.map(\.mirrored), "delegations")),
