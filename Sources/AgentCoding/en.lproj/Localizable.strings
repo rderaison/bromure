@@ -4867,3 +4867,15 @@
 "Starting a server" = "Starting a server";
 "Loading your environment" = "Loading your environment";
 "Taking longer than usual." = "Taking longer than usual.";
+"Cloud hours" = "Cloud hours";
+"Resets %@." = "Resets %@.";
+"%@ hours left." = "%@ hours left.";
+"All hours are used." = "All hours are used.";
+"Show what each VM used" = "Show what each VM used";
+"of %@ hours used" = "of %@ hours used";
+"Hours count while a VM is on: two VMs on for an hour use 2 hours. Sleeping VMs use none." = "Hours count while a VM is on: two VMs on for an hour use 2 hours. Sleeping VMs use none.";
+"Deleted VM" = "Deleted VM";
+"Others on your account" = "Others on your account";
+"%1$@ of %2$@" = "%1$@ of %2$@";
+"Resets when your payment goes through." = "Resets when your payment goes through.";
+"A VM stays on while its agent works or waits for you." = "A VM stays on while its agent works or waits for you.";

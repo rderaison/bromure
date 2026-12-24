@@ -5253,3 +5253,15 @@
 "Starting a server" = "正在启动服务器";
 "Loading your environment" = "正在加载你的环境";
 "Taking longer than usual." = "比平时花的时间长。";
+"Cloud hours" = "云端小时数";
+"Resets %@." = "重置日期：%@。";
+"%@ hours left." = "还剩 %@ 小时。";
+"All hours are used." = "小时数已用完。";
+"Show what each VM used" = "显示每台虚拟机的用量";
+"of %@ hours used" = "/ %@ 小时已用";
+"Hours count while a VM is on: two VMs on for an hour use 2 hours. Sleeping VMs use none." = "虚拟机运行时才计时：两台虚拟机运行一小时算 2 小时。休眠的虚拟机不计时。";
+"Deleted VM" = "已删除的虚拟机";
+"Others on your account" = "你账户中的其他人";
+"%1$@ of %2$@" = "%1$@ / %2$@";
+"Resets when your payment goes through." = "付款成功后重置。";
+"A VM stays on while its agent works or waits for you." = "智能体工作或等待你时，虚拟机会保持运行。";

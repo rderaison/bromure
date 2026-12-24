@@ -5256,3 +5256,15 @@
 "Starting a server" = "正在啟動伺服器";
 "Loading your environment" = "正在載入你的環境";
 "Taking longer than usual." = "比平常花的時間長。";
+"Cloud hours" = "雲端時數";
+"Resets %@." = "重置日期：%@。";
+"%@ hours left." = "還剩 %@ 小時。";
+"All hours are used." = "時數已用完。";
+"Show what each VM used" = "顯示每台虛擬機的用量";
+"of %@ hours used" = "/ %@ 小時已用";
+"Hours count while a VM is on: two VMs on for an hour use 2 hours. Sleeping VMs use none." = "虛擬機執行時才計時：兩台虛擬機執行一小時算 2 小時。休眠的虛擬機不計時。";
+"Deleted VM" = "已刪除的虛擬機";
+"Others on your account" = "你帳號中的其他人";
+"%1$@ of %2$@" = "%1$@ / %2$@";
+"Resets when your payment goes through." = "付款成功後重置。";
+"A VM stays on while its agent works or waits for you." = "代理程式工作或等待你時，虛擬機會保持執行。";

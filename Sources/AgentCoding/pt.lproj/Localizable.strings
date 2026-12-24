@@ -5253,3 +5253,15 @@
 "Starting a server" = "Iniciando um servidor";
 "Loading your environment" = "Carregando seu ambiente";
 "Taking longer than usual." = "Demorando mais que o normal.";
+"Cloud hours" = "Horas na nuvem";
+"Resets %@." = "Reinicia em: %@.";
+"%@ hours left." = "Restam %@ horas.";
+"All hours are used." = "Todas as horas foram usadas.";
+"Show what each VM used" = "Mostrar o uso de cada VM";
+"of %@ hours used" = "de %@ horas usadas";
+"Hours count while a VM is on: two VMs on for an hour use 2 hours. Sleeping VMs use none." = "As horas contam enquanto uma VM está ligada: duas VMs ligadas por uma hora usam 2 horas. VMs em repouso não usam nenhuma.";
+"Deleted VM" = "VM excluída";
+"Others on your account" = "Outras pessoas da sua conta";
+"%1$@ of %2$@" = "%1$@ de %2$@";
+"Resets when your payment goes through." = "Reinicia quando seu pagamento for concluído.";
+"A VM stays on while its agent works or waits for you." = "Uma VM continua ligada enquanto seu agente trabalha ou espera por você.";

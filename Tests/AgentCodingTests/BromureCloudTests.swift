@@ -112,6 +112,39 @@ struct BromureCloudTests {
         #expect(m.nextStart(connected: true) == nil)
     }
 
+    @Test("The hours of a plan: read leniently, rounded down, dated as the server means it")
+    func hours() throws {
+        #expect(CloudQuota(["maxVMs": 2])?.hours == nil)
+        for bad: Any in [[:], ["used": 3], ["used": 3, "included": 0], ["included": 150], "150"] as [Any] { #expect(CloudHours(bad) == nil) }
+        let q = try #require(CloudQuota(["maxVMs": 2, "running": [["id": "a", "name": "api"]], "hours": [
+            "used": 62.58, "included": 150, "from": "2026-12-14T00:00:00Z", "resets": "2027-01-14T00:00:00Z",
+            "byVM": [["id": "a", "name": "api", "hours": 40], ["id": "b", "hours": 20.5, "deleted": true], ["hours": 1]], "others": 2.08,
+        ] as [String: Any]]))
+        var h = try #require(q.hours)
+        #expect(h.vms == [.init(id: "a", name: "api", hours: 40), .init(id: "b", name: "", hours: 20.5)] && h.others == 2.08)
+        #expect(CloudHours.text(h.used) == 62.5.formatted() && CloudHours.text(150) == "150" && CloudHours.text(149.99) == 149.9.formatted())
+        #expect(CloudHours.text(0.3) == 0.3.formatted() && CloudHours.text(0) == "0")
+        #expect(h.resetDay?.contains("14") == true)
+        #expect(h.level == .fine && !h.note.contains("left"))
+        #expect(h.leftText == "\(87.5.formatted()) hours left.")
+        h.used = 120
+        #expect(h.level == .low && h.note.hasPrefix("30 hours left."))
+        h.unpaid = true
+        #expect(h.note == "30 hours left. Resets when your payment goes through.")
+        h.used = 163
+        #expect(h.level == .out && h.fraction == 1 && h.leftText == "0 hours left.")
+    }
+
+    @Test("The hours are asked for once a minute, and soon after a VM goes on or off")
+    func hoursPace() {
+        let t0 = Date(), vm = UUID()
+        var p = CloudHoursPace()
+        func due(_ s: Double, _ has: Bool = true, _ on: Set<UUID> = []) -> Bool { p.isDue(now: t0.addingTimeInterval(s), hasHours: has, running: on) }
+        #expect(due(0) && !due(5) && !due(55) && due(60))
+        #expect(!due(62, true, [vm]) && due(65, true, [vm]) && !due(70, true, [vm]))
+        #expect(!due(130, false, [vm]) && due(665, false, [vm]))
+    }
+
     @Test("An environment is called by its server, never by a name the server made up")
     func names() throws {
         let made = "ua98770ec3cc87b61", other = "u0123456789abcdef"

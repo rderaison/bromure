@@ -16,6 +16,10 @@ final class CloudMirror {
     /// Of the environment as a whole; nil once it answered.
     var start: CloudStart?
     fileprivate(set) var asleep = false
+    /// As last told (CloudHours.swift).
+    var quota: CloudQuota?
+    @ObservationIgnored fileprivate var hoursPace = CloudHoursPace()
+    @ObservationIgnored fileprivate var askingQuota = false
     /// "Sign in again" is under way, or why it failed.
     fileprivate(set) var signingIn = false
     fileprivate(set) var signInError: String?
@@ -116,6 +120,21 @@ extension RemoteHostController {
         if cloud.policy.update(now: Date(), seen: CloudAttention.canSee(cloud.windows()), idle: CloudAttention.idle,
                                busy: cloudBusy, down: cloud.failures > 0) {
             setCloudAsleep(cloud.policy.asleep)
+        }
+        askCloudQuota()
+    }
+
+    /// Only for someone who can see it: asking is a request like another.
+    private func askCloudQuota() {
+        guard let cloud, connected, !cloud.asleep, !cloud.held, !cloud.askingQuota, CloudAttention.canSee(cloud.windows()) else { return }
+        let running = Set(listModel.profileRows.map(\.id).filter { runState(for: $0) == .running })
+        guard cloud.hoursPace.isDue(now: Date(), hasHours: cloud.quota?.hours != nil, running: running) else { return }
+        cloud.askingQuota = true
+        Task { @MainActor in
+            defer { cloud.askingQuota = false }
+            // One that failed changes nothing: the last count stays.
+            guard let q = try? await BromureCloud.quota(cloud.environment) else { return }
+            if cloud.quota != q { cloud.quota = q }
         }
     }
 

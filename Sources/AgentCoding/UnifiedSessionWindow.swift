@@ -4365,6 +4365,8 @@ struct SessionSidebar: View {
     var onFleet: (UUID, FleetAction) -> Void = { _, _ in }
     /// A native machine's own actions (nil: This Mac before it attached).
     var onMachine: (UUID?, NativeMachineAction) -> Void = { _, _ in }
+    /// Under everything, always in sight (a cloud environment's hours).
+    var footer: AnyView? = nil
     /// The search text lives on the model (the debug hooks set it too).
     private var sessionFilter: String {
         get { model.sidebarFilter }
@@ -4394,6 +4396,7 @@ struct SessionSidebar: View {
             } else {
                 legacyContent
             }
+            footer
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // Solid (opaque) so the window's transparency for translucent profiles

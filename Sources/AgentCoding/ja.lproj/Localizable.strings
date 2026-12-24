@@ -5253,3 +5253,15 @@
 "Starting a server" = "サーバーを起動中";
 "Loading your environment" = "環境を読み込み中";
 "Taking longer than usual." = "通常より時間がかかっています。";
+"Cloud hours" = "クラウド時間";
+"Resets %@." = "リセット：%@。";
+"%@ hours left." = "残り%@時間。";
+"All hours are used." = "すべての時間を使い切りました。";
+"Show what each VM used" = "各VMの使用時間を表示";
+"of %@ hours used" = "/ %@時間 使用済み";
+"Hours count while a VM is on: two VMs on for an hour use 2 hours. Sleeping VMs use none." = "時間はVMの稼働中に加算されます。2台のVMが1時間稼働すると2時間です。スリープ中のVMは加算されません。";
+"Deleted VM" = "削除されたVM";
+"Others on your account" = "アカウントの他のメンバー";
+"%1$@ of %2$@" = "%1$@ / %2$@";
+"Resets when your payment goes through." = "お支払いが完了するとリセットされます。";
+"A VM stays on while its agent works or waits for you." = "エージェントが作業中または返答待ちの間、VMは稼働し続けます。";

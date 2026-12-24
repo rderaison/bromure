@@ -9145,7 +9145,8 @@ final class RemoteHostWindow: NSWindow {
             onNewRegistry: { [weak self] in self?.showNewRegistry() },
             onRegistryAction: { [weak self] id, action in self?.performRegistryAction(id, action) },
             onRewindHome: { [weak self] id in self?.showRewindHome(id) },
-            onFleet: { [weak self] id, action in self?.fleetAction(id, action) })
+            onFleet: { [weak self] id, action in self?.fleetAction(id, action) },
+            footer: c.cloud.map { AnyView(CloudHoursFooter(cloud: $0)) })
     }
 
     /// Remove (block) asks first when the machine is in the fleet.

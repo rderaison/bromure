@@ -171,6 +171,11 @@ enum BromureCloud {
         Me(try await signedCall(base, "GET", "/v1/me", session: session))
     }
 
+    /// What the account of an environment may use, and did.
+    static func quota(_ c: CloudEnvironment, session: URLSession = http) async throws -> CloudQuota? {
+        CloudQuota(try await signedCall(c.base, "GET", "/v1/envs/\(ControlClient.encodeSegment(c.env))/quota", session: session))
+    }
+
     /// Ends the session on the server, then forgets it here whatever it said.
     static func signOut(_ base: String, session: URLSession = http) async {
         let kept = CloudTokenStore.load(base)
@@ -330,6 +335,8 @@ struct CloudQuota: Equatable {
     var running: [VM]
     var stage: String
     var manageURL: URL?
+    /// Nil: hours aren't limited.
+    var hours: CloudHours?
 
     init?(_ v: Any?) {
         guard let o = v as? [String: Any], !o.isEmpty else { return nil }
@@ -341,6 +348,7 @@ struct CloudQuota: Equatable {
             return VM(id: id, name: n.isEmpty ? id : n)
         }
         stage = o["stage"] as? String ?? "active"
+        hours = CloudHours(o["hours"])
         manageURL = billing ? (o["manageURL"] as? String).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil } : nil
     }
 }
