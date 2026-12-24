@@ -53,6 +53,7 @@ final class OfflineFiles {
     private let shares: [Share]
     /// Folders of the image already read, by inode.
     private var folders: [UInt32: [String: Ext4DirEntry]] = [:]
+    private var entriesLeft = 1_000_000
 
     init(image: String, shares: [Share]) throws {
         do { disk = try Ext4Volume(path: image) } catch { throw Failure.unreadable }
@@ -180,7 +181,9 @@ final class OfflineFiles {
     private func entries(_ folder: Ext4Inode) throws -> [String: Ext4DirEntry] {
         if let known = folders[folder.ino] { return known }
         do {
-            let all = try disk.listDir(folder.ino)
+            // What a guest's folders may make the host hold, all together.
+            let all = try disk.listDir(folder.ino, maxBytes: 256 << 20, maxEntries: entriesLeft)
+            entriesLeft -= all.count
             let named = Dictionary(all.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
             folders[folder.ino] = named
             return named

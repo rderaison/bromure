@@ -5204,3 +5204,5 @@
 "VM off: files read from its disk" = "VM apagada: archivos leídos de su disco";
 "Changed files aren't marked, and nothing can be added, until the VM is on." = "Los archivos modificados no se marcan y no se puede añadir nada hasta que la VM esté encendida.";
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "La VM no se apagó correctamente: puede faltar lo último que escribió.";
+"VM suspended: files read from its disk" = "VM suspendida: archivos leídos de su disco";
+"What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "Puede faltar lo que la VM escribió justo antes. Los archivos modificados no se marcan y no se puede añadir nada hasta que esté encendida.";

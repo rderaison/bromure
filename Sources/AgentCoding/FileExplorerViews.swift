@@ -403,8 +403,11 @@ struct FileExplorerPane: View {
     }
 
     static func offlineText(_ o: FileExplorerModel.Offline) -> (short: String, full: String) {
-        let short = NSLocalizedString("VM off: files read from its disk", comment: "files pane")
+        let short = o == .suspended ? NSLocalizedString("VM suspended: files read from its disk", comment: "files pane")
+            : NSLocalizedString("VM off: files read from its disk", comment: "files pane")
         switch o {
+        case .suspended:
+            return (short, NSLocalizedString("What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on.", comment: "files pane: the VM is suspended"))
         case .disk:
             return (short, NSLocalizedString("Changed files aren't marked, and nothing can be added, until the VM is on.", comment: "files pane: the VM is off"))
         case .unsettled:
@@ -417,7 +420,7 @@ struct FileExplorerPane: View {
             LazyVStack(alignment: .leading, spacing: 1) {
                 if let o = model.offline {
                     let t = Self.offlineText(o)
-                    Label(t.short, systemImage: o == .disk ? "power" : "exclamationmark.triangle")
+                    Label(t.short, systemImage: o == .disk ? "power" : o == .suspended ? "pause.circle" : "exclamationmark.triangle")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .help(t.full)

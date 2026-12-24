@@ -5205,3 +5205,5 @@
 "VM off: files read from its disk" = "虛擬機已關閉：檔案讀取自其磁碟";
 "Changed files aren't marked, and nothing can be added, until the VM is on." = "虛擬機開啟之前，不會標記已更改的檔案，也無法加入檔案。";
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "虛擬機未正常關閉：最後寫入的內容可能遺失。";
+"VM suspended: files read from its disk" = "虛擬機已暫停：檔案讀取自其磁碟";
+"What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "虛擬機暫停前剛寫入的內容可能遺失。在其開啟之前，不會標記已更改的檔案，也無法加入檔案。";

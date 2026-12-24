@@ -296,17 +296,18 @@ extension ACAppDelegate {
         if let m = attachedMachines[profileID] { return try await m.hostFileOp(op, timeout: timeout) }
         do {
             return try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
-        } catch GuestExecError.vmOff {
-            guard let r = try await offlineFileOp(profileID: profileID, op: op) else { throw GuestExecError.vmOff }
+        } catch let e as GuestExecError where e.isDown {
+            guard GuestExecError.answeredOff(op, suspended: e.isSuspended),
+                  let r = try await offlineFileOp(profileID: profileID, op: op) else { throw e }
             return r
         }
     }
 
-    /// `list` and `read` for a workspace that is off, from its home image
-    /// and its shared folders (OfflineFiles). nil: another op, or no home
-    /// image to read.
+    /// `list` and `read` for a workspace that is off or suspended, from its home image
+    /// and its shared folders (OfflineFiles). nil: no home image
+    /// to read.
     private func offlineFileOp(profileID: Profile.ID, op: [String: Any]) async throws -> [String: Any]? {
-        guard GuestExecError.answeredOff(op), let profile = profiles.first(where: { $0.id == profileID }),
+        guard let profile = profiles.first(where: { $0.id == profileID }),
               profile.homeModel == .ext4 else { return nil }
         let image = store.homeImageURL(for: profile).path
         guard FileManager.default.fileExists(atPath: image) else { return nil }

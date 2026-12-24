@@ -89,15 +89,17 @@ extension Daemon {
         return o
     }
 
-    /// `list` and `read` for a workspace that is off, from its home image
+    /// `list` and `read` for a workspace that is off or suspended, from its home image
     /// and its shared folders (OfflineFiles). A shared folder is judged as
     /// at a start (ShareRules), and opened as one is: never through a link,
     /// and checked by what was opened. nil: another op, a workspace that
-    /// isn't off, or no home image.
+    /// isn't either (or is suspended, and the disk wasn't asked for), or no
+    /// home image.
     // @port ACAppDelegate.offlineFileOp(profileID: Profile.ID, op: [String:Any])
     private func offlineFileOp(profileID: UUID, op: [String: Any]) async throws -> [String: Any]? {
-        guard GuestExecError.answeredOff(op), let rec = registry.find(profileID.uuidString.lowercased()),
-              rec.state == .stopped, !rec.managed, let profile = existingProfile(for: rec) else { return nil }
+        guard let rec = registry.find(profileID.uuidString.lowercased()),
+              rec.state == .stopped || rec.state == .suspended,
+              GuestExecError.answeredOff(op, suspended: rec.state == .suspended), !rec.managed, let profile = existingProfile(for: rec) else { return nil }
         let image = vmDir(rec.id) + "/home.img"
         guard FileManager.default.fileExists(atPath: image) else { return nil }
         let pin = sharePin(rec), names = SessionDisk.sharedFolders(profile.folderPaths).map(\.mountName)

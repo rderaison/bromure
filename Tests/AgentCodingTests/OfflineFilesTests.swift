@@ -190,15 +190,17 @@ struct OfflineFilesTests {
     @Test("the files pane reads a VM that's off from its disk, then goes back to the guest")
     func pane() async throws {
         let p = try Place(Self.image(Self.items))
-        final class VM { var off = true; var lists = 0 }
+        final class VM { var off = true; var lists = 0; var suspended = false }
         let vm = VM(), m = FileExplorerModel()
         m.execProvider = { _, cmd, _ in
+            if vm.suspended { throw GuestExecError.vmSuspended }
             if vm.off { throw GuestExecError.vmOff }
             guard cmd.contains("find -L") else { return "" }
             return Data("\u{3}\u{2}/home/ubuntu\u{1}flive.txt\0\u{3}".utf8).base64EncodedString()
         }
         m.fileOpProvider = { _, op in
             vm.lists += op["op"] as? String == "list" ? 1 : 0
+            guard GuestExecError.answeredOff(op, suspended: vm.suspended) else { throw GuestExecError.vmSuspended }
             return try OfflineFiles.reply(op, image: p.img, shares: [])
         }
         m.setLocation(profileID: UUID(), cwd: "/home/ubuntu", repoRoot: nil)
@@ -213,6 +215,15 @@ struct OfflineFilesTests {
         let before = vm.lists
         await m.pollRefresh(); await m.pollRefresh()
         #expect(vm.lists == before)
+        // Suspended, the disk is asked for by name, and the pane says which.
+        vm.suspended = true
+        await m.pollRefresh()
+        #expect(m.offline == .suspended && vm.lists == before + 1 && m.rootNodes.count > 1)
+        #expect(!GuestExecError.answeredOff(["op": "read", "path": "/x"], suspended: true)
+                && !GuestExecError.answeredOff(["op": "write", "path": "/x", "offline": true], suspended: true))
+        let saved = try await m.download("notes.txt")
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "hello\n")
+        vm.suspended = false
         vm.off = false
         await m.pollRefresh()
         #expect(m.offline == nil && m.rootNodes.map(\.name) == ["live.txt"])

@@ -230,12 +230,14 @@ final class FileExplorerModel {
     /// A repository's `git status` failed (see `RepoGitPrograms.failedStatus`):
     /// its changes aren't marked — not "nothing changed".
     private(set) var statusFailed = false
-    /// The VM is off, and what shows was read from its disk: no git, so no
+    /// The VM is off or suspended, and what shows was read from its disk: no git, so no
     /// changes are marked, and nothing can be put in it.
     enum Offline: Equatable {
         case disk
         /// It wasn't shut down cleanly: its last writes may be missing.
         case unsettled
+        /// The same, its memory saved meanwhile.
+        case suspended
     }
     private(set) var offline: Offline?
     /// The folders read from its disk, which doesn't change while it's off.
@@ -557,10 +559,10 @@ final class FileExplorerModel {
             repoRoot = listed.toplevel
             repos = listed.repos
             listings = listed.byDir
-        } catch GuestExecError.vmOff where fileOpProvider != nil {
+        } catch let e as GuestExecError where e.isDown && fileOpProvider != nil {
             guard generation == refreshGeneration else { return }
-            if polled, offline != nil, offlineDirs == dirs { return }
-            await readFromDisk(root: root, dirs: dirs, generation: generation)
+            if polled, let offline, (offline == .suspended) == e.isSuspended, offlineDirs == dirs { return }
+            await readFromDisk(root: root, dirs: dirs, suspended: e.isSuspended, generation: generation)
             return
         } catch {
             guard generation == refreshGeneration else { return }
@@ -601,12 +603,12 @@ final class FileExplorerModel {
 
     /// The same folders while the VM is off, from its disk: the file
     /// service's `list`, which the host answers then (OfflineFiles).
-    private func readFromDisk(root: String, dirs: [String], generation: Int) async {
+    private func readFromDisk(root: String, dirs: [String], suspended: Bool, generation: Int) async {
         var byDir: [String: [(name: String, isDir: Bool)]] = [:]
         var unsettled = false, cut = false, failure: String?
         for dir in dirs {
             do {
-                let r = try await fileOp(["op": "list", "path": dir])
+                let r = try await fileOp(["op": "list", "path": dir, "offline": true])
                 unsettled = unsettled || r["unsettled"] as? Bool == true
                 cut = cut || r["truncated"] as? Bool == true
                 byDir[dir] = (r["entries"] as? [[String: Any]] ?? []).compactMap { e in
@@ -622,7 +624,7 @@ final class FileExplorerModel {
         }
         loading = false
         let was = offline
-        offline = failure == nil ? (unsettled ? .unsettled : .disk) : nil
+        offline = failure == nil ? (suspended ? .suspended : unsettled ? .unsettled : .disk) : nil
         offlineDirs = failure == nil ? dirs : []
         listings = byDir
         statuses = [:]
@@ -793,7 +795,12 @@ final class FileExplorerModel {
     /// selected since, and closing the pane would strand the partial file.
     private func transferOp(for profileID: Profile.ID) -> FolderUpload.FileOp? {
         guard let fileOpProvider else { return nil }
-        return { op in try await fileOpProvider(profileID, op) }
+        // From the disk of a VM that isn't on, as the listing was.
+        return { [weak self] op in
+            var op = op
+            if self?.offline != nil, self?.profileID == profileID { op["offline"] = true }
+            return try await fileOpProvider(profileID, op)
+        }
     }
 
     /// Pull a file (root-relative) into the local cache; returns the local URL.
@@ -1066,7 +1073,7 @@ final class FileExplorerModel {
                 let data: Data
                 if offline != nil {
                     let r = try await fileOp(["op": "read", "path": (root as NSString).appendingPathComponent(path),
-                                              "offset": 0, "length": Self.maxPreviewBytes + 1])
+                                              "offline": true, "offset": 0, "length": Self.maxPreviewBytes + 1])
                     data = Data(base64Encoded: r["data"] as? String ?? "") ?? Data()
                 } else {
                     let out = try await exec(

@@ -5202,3 +5202,5 @@
 "VM off: files read from its disk" = "VMはオフ: ディスクから読み取ったファイル";
 "Changed files aren't marked, and nothing can be added, until the VM is on." = "VMがオンになるまで、変更されたファイルは表示されず、ファイルの追加もできません。";
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "VMが正常にシャットダウンされなかったため、最後に書き込まれた内容が欠けている可能性があります。";
+"VM suspended: files read from its disk" = "VMは一時停止中: ディスクから読み取ったファイル";
+"What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "VMが直前に書き込んだ内容が欠けている可能性があります。オンになるまで、変更されたファイルは表示されず、ファイルの追加もできません。";
