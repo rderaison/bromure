@@ -178,7 +178,7 @@ final class Ext4Device {
     let writable: Bool
 
     init(path: String, writable: Bool) throws {
-        let flags = writable ? O_RDWR : O_RDONLY
+        let flags = (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC
         let f = open(path, flags)
         guard f >= 0 else { throw Ext4Error.open("\(path): \(String(cString: strerror(errno)))") }
         self.fd = f

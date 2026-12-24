@@ -795,10 +795,13 @@ final class FileExplorerModel {
     /// selected since, and closing the pane would strand the partial file.
     private func transferOp(for profileID: Profile.ID) -> FolderUpload.FileOp? {
         guard let fileOpProvider else { return nil }
-        // From the disk of a VM that isn't on, as the listing was.
+        // From the disk of a VM that isn't on, as the listing was: also once
+        // the pane shows something else, or the VM went off since. A guest
+        // that's on takes no notice of it.
+        let fromDisk = offline != nil && self.profileID == profileID
         return { [weak self] op in
             var op = op
-            if self?.offline != nil, self?.profileID == profileID { op["offline"] = true }
+            if fromDisk || (self?.offline != nil && self?.profileID == profileID) { op["offline"] = true }
             return try await fileOpProvider(profileID, op)
         }
     }

@@ -191,7 +191,7 @@ struct OfflineFilesTests {
     func pane() async throws {
         let p = try Place(Self.image(Self.items))
         final class VM { var off = true; var lists = 0; var suspended = false }
-        let vm = VM(), m = FileExplorerModel()
+        let vm = VM(), m = FileExplorerModel(), profile = UUID()
         m.execProvider = { _, cmd, _ in
             if vm.suspended { throw GuestExecError.vmSuspended }
             if vm.off { throw GuestExecError.vmOff }
@@ -203,7 +203,7 @@ struct OfflineFilesTests {
             guard GuestExecError.answeredOff(op, suspended: vm.suspended) else { throw GuestExecError.vmSuspended }
             return try OfflineFiles.reply(op, image: p.img, shares: [])
         }
-        m.setLocation(profileID: UUID(), cwd: "/home/ubuntu", repoRoot: nil)
+        m.setLocation(profileID: profile, cwd: "/home/ubuntu", repoRoot: nil)
         // The pane lists the folder by itself.
         for _ in 0..<200 where m.offline == nil || m.refreshInFlight { try await Task.sleep(nanoseconds: 10_000_000) }
         #expect(m.offline == .disk && m.loadError == nil && !m.canReceive && m.canTransfer)
@@ -223,6 +223,15 @@ struct OfflineFilesTests {
                 && !GuestExecError.answeredOff(["op": "write", "path": "/x", "offline": true], suspended: true))
         let saved = try await m.download("notes.txt")
         #expect(try String(contentsOf: saved, encoding: .utf8) == "hello\n")
+        // Begun here, a download ends well after the pane has moved on.
+        let later = try #require(m.downloader(for: "notes.txt"))
+        m.setLocation(profileID: nil, cwd: nil, repoRoot: nil)
+        #expect(m.offline == nil)
+        let moved = try await later()
+        #expect(try String(contentsOf: moved, encoding: .utf8) == "hello\n")
+        m.setLocation(profileID: profile, cwd: "/home/ubuntu", repoRoot: nil)
+        for _ in 0..<200 where m.offline == nil || m.refreshInFlight { try await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(m.offline == .suspended)
         vm.suspended = false
         vm.off = false
         await m.pollRefresh()
