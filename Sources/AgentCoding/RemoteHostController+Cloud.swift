@@ -12,9 +12,9 @@ import SwiftUI
 @Observable
 final class CloudMirror {
     let environment: CloudEnvironment
-    fileprivate(set) var link = CloudLink.State()
+    var link = CloudLink.State()
     /// Of the environment as a whole; nil once it answered.
-    fileprivate(set) var start: CloudStart?
+    var start: CloudStart?
     fileprivate(set) var asleep = false
     /// "Sign in again" is under way, or why it failed.
     fileprivate(set) var signingIn = false
@@ -46,6 +46,15 @@ final class CloudMirror {
         }
         if let a = link.answer { return .answer(a) }
         return !connected && link.waiting ? .answer(.starting(ready: nil)) : nil
+    }
+
+    /// `start` as the link now is: one for as long as the screen says that
+    /// it starts, whatever was shown before, and a new one the next time.
+    func nextStart(connected: Bool, now: Date = Date()) -> CloudStart? {
+        guard case .answer(.starting)? = screen(connected: connected) else { return nil }
+        guard var s = start else { return CloudStart(link, now: now) }
+        s.update(link, now: now)
+        return s
     }
 
     /// When to ask again by itself after a poll: at the usual pace, at the
@@ -180,9 +189,11 @@ extension RemoteHostController {
     /// nothing against the link.
     func cloudPolled(ok: Bool) -> Bool {
         guard let cloud else { return false }
+        // This poll ended without an answer: that is no silence of a server
+        // that loads the environment.
+        if !ok { CloudLink.shared(for: host.id).set { if $0.answer?.isStarting == true { $0.waiting = false } } }
         refreshCloud()
         guard !cloud.asleep else { return true }
-        if ok { cloud.start = nil }
         let said = cloud.link.answer != nil
         cloud.failures = ok || said ? 0 : cloud.failures + 1
         let pause = CloudMirror.pause(cloud.link, failures: cloud.failures)
@@ -195,10 +206,8 @@ extension RemoteHostController {
         guard let cloud else { return }
         let now = CloudLink.shared(for: host.id).now
         if cloud.link != now { cloud.link = now }
-        if var s = cloud.start {
-            s.update(now)
-            if s != cloud.start { cloud.start = s }
-        } else if !hasSnapshot, let s = CloudStart(now) { cloud.start = s }
+        let start = cloud.nextStart(connected: connected)
+        if start != cloud.start { cloud.start = start }
     }
 
     func clearCloudNotice() {

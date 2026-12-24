@@ -88,6 +88,30 @@ struct BromureCloudTests {
         #expect(loading.stage == .environment && loading.fraction(t0) == 0)
     }
 
+    @Test("One start lasts as long as the screen says it starts; the next is a new one")
+    @MainActor func startKept() throws {
+        let t0 = Date()
+        func at(_ s: Double) -> Date { t0.addingTimeInterval(s) }
+        let m = CloudMirror(CloudEnvironment(base: CloudEnvironment.bromure, env: "main"))
+        #expect(m.nextStart(connected: true) == nil)
+        // It was connected before; each answer has a new estimate.
+        var before = 0.0
+        for i in 0..<10 {
+            m.link.answer = .starting(ready: at(100 + Double(i)))
+            m.start = m.nextStart(connected: true, now: at(Double(i) * 5))
+            let f = try #require(m.start).fraction(at(Double(i) * 5))
+            #expect(m.start?.began == t0 && (i == 0 ? f == 0 : f > before))
+            before = f
+        }
+        m.link.answer = nil
+        m.start = m.nextStart(connected: true, now: at(60))
+        #expect(m.start == nil)
+        m.link.answer = .starting(ready: at(200))
+        #expect(m.nextStart(connected: true, now: at(100))?.fraction(at(100)) == 0)
+        m.link.trouble = .signedOut
+        #expect(m.nextStart(connected: true) == nil)
+    }
+
     @Test("An environment is called by its server, never by a name the server made up")
     func names() throws {
         let made = "ua98770ec3cc87b61", other = "u0123456789abcdef"
