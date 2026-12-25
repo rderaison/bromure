@@ -23,11 +23,32 @@ struct DroppedFile: Equatable {
     /// `data` is a folder already packed (`FolderUpload.packed`) — how a
     /// folder reaches a server with a remote new session.
     var packedFolder = false
+    /// A big file, by where it is: no bytes here, it's read a piece at a
+    /// time when it's copied — any size, past this computer's memory too.
+    var file: URL? = nil
 
-    /// Largest file a drop attaches. Anything bigger is refused with a beep
-    /// rather than vanishing silently. Files are memory-mapped, so a pending
-    /// attachment doesn't hold a copy in RAM; staging writes it in chunks.
+    /// Past this a dropped file stays where it is (`file`).
+    static let inlineBytes = 8 * 1024 * 1024
+    /// Largest file whose bytes travel in a request or a task.
     static let maxBytes = 512 * 1024 * 1024
+
+    var byteCount: Int64 {
+        guard let file else { return Int64(data.count) }
+        return ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// The same with its bytes in it (memory-mapped), for what stores or
+    /// sends them whole; nil past `limit`, or unreadable.
+    func inlined(upTo limit: Int = maxBytes) -> DroppedFile? {
+        guard let file else { return data.count <= limit ? self : nil }
+        guard byteCount <= Int64(limit), let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+        return DroppedFile(name: name, data: data, isImage: isImage)
+    }
+
+    /// Under another name.
+    func named(_ name: String) -> DroppedFile {
+        DroppedFile(name: name, data: data, isImage: isImage, folder: folder, packedFolder: packedFolder, file: file)
+    }
 
     /// Wire form for the remote session API: {name, data (base64), isImage},
     /// plus folder: true when `data` is a packed folder.
@@ -65,6 +86,12 @@ struct DroppedFile: Equatable {
                 item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
             }
             #endif
+            if f.file != nil {
+                // Its size first: a file bound to be refused is never read.
+                if let maxEncoded, total + encodedLength(Int(f.byteCount)) > maxEncoded { throw WireError.tooLarge }
+                guard let read = f.inlined() else { throw f.byteCount > Int64(maxBytes) ? WireError.tooLarge : CocoaError(.fileReadUnknown) }
+                item = read
+            }
             total += encodedLength(item.data.count)
             if let maxEncoded, total > maxEncoded { throw WireError.tooLarge }
             out.append(item.wireDictionary)
@@ -75,9 +102,9 @@ struct DroppedFile: Equatable {
     /// base64's length for `n` bytes.
     static func encodedLength(_ n: Int) -> Int { (n + 2) / 3 * 4 }
 
-    init(name: String, data: Data, isImage: Bool, folder: URL? = nil, packedFolder: Bool = false) {
+    init(name: String, data: Data, isImage: Bool, folder: URL? = nil, packedFolder: Bool = false, file: URL? = nil) {
         self.name = name; self.data = data; self.isImage = isImage
-        self.folder = folder; self.packedFolder = packedFolder
+        self.folder = folder; self.packedFolder = packedFolder; self.file = file
     }
 
     init?(wire: [String: Any]) {

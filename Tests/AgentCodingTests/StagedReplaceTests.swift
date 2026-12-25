@@ -291,7 +291,7 @@ struct StagedReplaceTests {
             p = os.path.join(d, 'plain')
             for data, app in ((b'ne', False), (b'w', True)):
                 r = m._file_op({'op': 'write', 'path': p, 'data': base64.b64encode(data).decode(), 'append': app})
-                assert r == {'exit_code': 0}, r
+                assert r['exit_code'] == 0 and 'error' not in r, r
             """, Self.agentd.path, d.path]
         try py.run(); py.waitUntilExit()
         #expect(py.terminationStatus == 0)

@@ -5206,3 +5206,11 @@
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "La VM no se apagó correctamente: puede faltar lo último que escribió.";
 "VM suspended: files read from its disk" = "VM suspendida: archivos leídos de su disco";
 "What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "Puede faltar lo que la VM escribió justo antes. Los archivos modificados no se marcan y no se puede añadir nada hasta que esté encendida.";
+"Not enough room for “%@”: it needs %@, and the machine has %@ free." = "No hay espacio suficiente para «%@»: necesita %@ y la máquina tiene %@ libres.";
+"Waiting its turn" = "Esperando su turno";
+"Connection lost: it goes on when the link is back" = "Conexión perdida: continuará cuando vuelva";
+"%@ left" = "quedan %@";
+"Stop Copying" = "Detener la copia";
+"Stop All Copies" = "Detener todas las copias";
+"Copied" = "Copiado";
+"These files are too big to send while the workspace is off. Start the workspace, then try again." = "Estos archivos son demasiado grandes para enviarlos con el espacio de trabajo apagado. Inícialo y vuelve a intentarlo.";

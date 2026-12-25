@@ -78,6 +78,7 @@ final class FileBrowserModel {
     private(set) var transferText: String?
 
     private let guestOp: GuestFileOpProvider?
+    private let cacheKey: String
     /// Where guest files land when opened/dragged out. Per-profile so two
     /// browsers can't collide; cleaned by the OS (it's under /tmp).
     private let downloadRoot: URL
@@ -96,6 +97,7 @@ final class FileBrowserModel {
          guestOp: GuestFileOpProvider?) {
         self.locations = locations
         self.guestOp = guestOp
+        self.cacheKey = cacheKey
         self.downloadRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("bromure-files", isDirectory: true)
             .appendingPathComponent(cacheKey, isDirectory: true)
@@ -243,13 +245,51 @@ final class FileBrowserModel {
             Task { await reload() }
             return
         }
-        Task { @MainActor in
-            for src in urls {
-                do { try await upload(src) }
-                catch { errorText = error.localizedDescription }
+        guard let guestOp else { return }
+        var taken = Set(entries.map(\.name)).union(uploads.map(\.name))
+        for src in urls {
+            var leaf = src.lastPathComponent
+            if taken.contains(leaf) {
+                var n = 1
+                repeat {
+                    leaf = DisplayDownloads.numbered(src.lastPathComponent, tag: n == 1 ? " copy" : " copy \(n)")
+                    n += 1
+                } while taken.contains(leaf)
             }
-            transferText = nil
-            await reload()
+            taken.insert(leaf)
+            // A picked file is read where it is, inside its scope, which it
+            // keeps until its turn has come and gone: never a copy of it here.
+            let scoped = src.startAccessingSecurityScopedResource()
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: src.path, isDirectory: &isDir)
+            let folder = isDir.boolValue
+            let dest = (currentPath as NSString).appendingPathComponent(leaf)
+            UploadQueue.shared.add(name: leaf, isDirectory: folder, profileID: machine, path: dest) { item in
+                if folder {
+                    try await FileExplorerModel.copyFolder(src, to: dest, op: guestOp, item: item)
+                } else {
+                    try await FolderUpload.write(src, to: dest, label: leaf, op: guestOp) { item.report($0) }
+                }
+            } done: { [weak self] why in
+                if scoped { src.stopAccessingSecurityScopedResource() }
+                guard let self else { return }
+                Task { @MainActor in
+                    await self.reload()
+                    if let why, !why.isEmpty { self.uploadNote = why }
+                }
+            }
+        }
+    }
+
+    /// Why the last copy failed: stays until dismissed.
+    var uploadNote: String?
+    private var machine: UUID { UUID(uuidString: cacheKey) ?? Self.unnamed }
+    private static let unnamed = UUID()
+
+    /// The copies into the folder on show.
+    var uploads: [UploadItem] {
+        UploadQueue.shared.items.filter {
+            $0.profileID == machine && ($0.path as NSString).deletingLastPathComponent == currentPath
         }
     }
 
@@ -267,63 +307,6 @@ final class FileBrowserModel {
             n += 1
         } while fm.fileExists(atPath: candidate.path)
         return candidate
-    }
-
-    /// Upload one local file into the current guest directory, chunked.
-    private func upload(_ src: URL) async throws {
-        guard guestOp != nil else { return }
-        // Directories: create and recurse — a dropped folder should arrive
-        // whole, like the host-path copyItem did.
-        var isDir: ObjCBool = false
-        FileManager.default.fileExists(atPath: src.path, isDirectory: &isDir)
-        let existing = Set(entries.map(\.name))
-        var leaf = src.lastPathComponent
-        if existing.contains(leaf) {
-            leaf = Self.uniqued(URL(fileURLWithPath: currentPath)
-                .appendingPathComponent(leaf)).lastPathComponent
-        }
-        let dstBase = (currentPath as NSString).appendingPathComponent(leaf)
-        try await uploadItem(at: src, to: dstBase, isDirectory: isDir.boolValue)
-    }
-
-    private func uploadItem(at src: URL, to guestPath: String,
-                            isDirectory: Bool) async throws {
-        guard let guestOp else { return }
-        if isDirectory {
-            _ = try await guestOp(["op": "mkdir", "path": guestPath])
-            let children = (try? FileManager.default.contentsOfDirectory(
-                at: src, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-            for child in children {
-                let childIsDir = (try? child.resourceValues(
-                    forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-                try await uploadItem(
-                    at: child,
-                    to: (guestPath as NSString).appendingPathComponent(child.lastPathComponent),
-                    isDirectory: childIsDir)
-            }
-            return
-        }
-        guard let handle = try? FileHandle(forReadingFrom: src) else { return }
-        defer { try? handle.close() }
-        var first = true
-        var sent: Int64 = 0
-        while true {
-            let data = handle.readData(ofLength: Self.chunkBytes)
-            if data.isEmpty && !first { break }
-            _ = try await guestOp([
-                "op": "write",
-                "path": guestPath,
-                "data": data.base64EncodedString(),
-                "append": !first,
-            ])
-            sent += Int64(data.count)
-            transferText = String(
-                format: NSLocalizedString("Copying %@ in… %@", comment: ""),
-                src.lastPathComponent,
-                ByteCountFormatter.string(fromByteCount: sent, countStyle: .file))
-            first = false
-            if data.count < Self.chunkBytes { break }
-        }
     }
 
     /// A guest listing name is only ever a single path component. Reject
@@ -710,6 +693,17 @@ struct FileBrowserView: View {
 
     private var listing: some View {
         ScrollView {
+            if let note = model.uploadNote {
+                HStack(alignment: .top) {
+                    Label(note, systemImage: "exclamationmark.triangle").font(.caption)
+                    Spacer()
+                    Button { model.uploadNote = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .accessibilityLabel(NSLocalizedString("Dismiss", comment: "files pane"))
+                }
+                .padding(12)
+            }
+            ForEach(model.uploads) { UploadRow(item: $0) }
             if let error = model.errorText {
                 VStack(spacing: 6) {
                     Image(systemName: "bolt.horizontal.circle")
@@ -726,7 +720,7 @@ struct FileBrowserView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 60)
                 .padding(.horizontal, 24)
-            } else if model.entries.isEmpty {
+            } else if model.entries.isEmpty, model.uploads.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "tray")
                         .font(.system(size: 30))
@@ -781,21 +775,10 @@ struct FileBrowserView: View {
     }
 
 #if os(iOS) || os(visionOS)
-    /// Copy the picked Files-app documents into a temp dir (holding their
-    /// security scope) and upload them into the current guest directory.
+    /// Upload the picked Files-app documents into the current guest directory.
     private func handleImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result else { return }
-        var temps: [URL] = []
-        for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("bromure-upload-\(UUID().uuidString)", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let dst = dir.appendingPathComponent(url.lastPathComponent)
-            if (try? FileManager.default.copyItem(at: url, to: dst)) != nil { temps.append(dst) }
-        }
-        if !temps.isEmpty { model.receive(temps) }
+        guard case .success(let urls) = result, !urls.isEmpty else { return }
+        model.receive(urls)
     }
 #endif
 
@@ -808,6 +791,33 @@ struct FileBrowserView: View {
                 Task { @MainActor in model.receive([url]) }
             }
         }
+    }
+}
+
+/// A file on its way into the folder on show.
+private struct UploadRow: View {
+    let item: UploadItem
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.isDirectory ? "folder.fill" : "doc")
+                .font(.system(size: 17)).foregroundStyle(.secondary)
+                .frame(width: 26, height: 26)
+                .overlay(alignment: .bottom) {
+                    UploadBar(fraction: item.state == .queued ? 0 : item.fraction).frame(height: 4).offset(y: 3)
+                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).lineLimit(1).truncationMode(.middle)
+                Text(item.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit()
+            }
+            Spacer(minLength: 8)
+            Button { UploadQueue.shared.cancel(item) } label: {
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(NSLocalizedString("Stop Copying", comment: "file upload"))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
     }
 }
 

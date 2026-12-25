@@ -976,6 +976,13 @@ struct MobileRoomScreen: View {
             // Read while the security scope is open; the upload runs later.
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            // A big one is read a piece at a time when it's sent, from where
+            // it is: its scope stays open for that.
+            if ComposerAttachment.isBig(url) {
+                _ = url.startAccessingSecurityScopedResource()
+                stage(ComposerAttachment(name: url.lastPathComponent, data: Data(), file: url, thumbnail: nil))
+                continue
+            }
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { continue }
             let isImage = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
             stage(ComposerAttachment(name: url.lastPathComponent, data: data,
@@ -1012,11 +1019,13 @@ struct MobileRoomScreen: View {
                 took = true
                 drops.begin()
                 _ = p.loadFileRepresentation(for: .data, openInPlace: false) { url, _, _ in
-                    // Read here: the file is gone once this returns.
-                    let data = url.flatMap { try? Data(contentsOf: $0) }
+                    // The file is gone once this returns: a small one is read
+                    // here, a big one moved to a place of ours.
                     let name = url?.lastPathComponent ?? "file"
+                    let kept = url.flatMap { ComposerAttachment.isBig($0) ? ComposerAttachment.keep($0) : nil }
+                    let data = kept == nil ? url.flatMap { try? Data(contentsOf: $0) } : Data()
                     Task { @MainActor in
-                        if let data { stage(ComposerAttachment(name: name, data: data, thumbnail: nil)) }
+                        if let data { stage(ComposerAttachment(name: name, data: data, file: kept, thumbnail: nil)) }
                         drops.end()
                     }
                 }
@@ -1338,8 +1347,22 @@ struct ComposerAttachment: Identifiable {
     let id = UUID()
     let name: String
     let data: Data
+    /// A big file, by where it is (no bytes in `data`).
+    var file: URL? = nil
     /// Set for images: the chip shows it.
     let thumbnail: UIImage?
+
+    var byteCount: Int {
+        guard let file else { return data.count }
+        return (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    }
+    static func isBig(_ url: URL) -> Bool {
+        ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > DroppedFile.inlineBytes
+    }
+    static func keep(_ url: URL) -> URL? {
+        let to = FileManager.default.temporaryDirectory.appendingPathComponent("bromure-upload-\(UUID().uuidString)")
+        return (try? FileManager.default.moveItem(at: url, to: to)) != nil ? to : nil
+    }
 
     /// Into the guest's pastes dir (where desktop pastes land), chunked,
     /// under the original name so the agent sees what it is. The guest
@@ -1349,24 +1372,18 @@ struct ComposerAttachment: Identifiable {
                        progress: @escaping @MainActor (Double) -> Void) async throws -> [String] {
         let dir = TerminalImagePaste.pastesDir
         _ = try await controller.guestFileOp(profileID, op: ["op": "mkdir", "path": dir])
-        let total = max(1, items.reduce(0) { $0 + $1.data.count })
+        let total = max(1, items.reduce(0) { $0 + $1.byteCount })
         var sent = 0
         var paths: [String] = []
         for item in items {
             let unique = String(UUID().uuidString.prefix(6)).lowercased()
             let path = dir + "/" + unique + "-" + safeName(item.name)
-            var offset = 0
-            repeat {
-                let end = min(offset + TerminalImagePaste.chunkBytes, item.data.count)
-                _ = try await controller.guestFileOp(profileID, op: [
-                    "op": "write", "path": path,
-                    "data": item.data.subdata(in: offset..<end).base64EncodedString(),
-                    "append": offset > 0,
-                ])
-                sent += end - offset
-                offset = end
-                progress(min(1, Double(sent) / Double(total)))
-            } while offset < item.data.count
+            let before = sent
+            let file = DroppedFile(name: item.name, data: item.data, isImage: false, file: item.file)
+            try await FolderUpload.land(file, at: path, op: {
+                try await controller.guestFileOp(profileID, op: $0, timeout: FolderUpload.seconds(for: $0))
+            }) { progress(min(1, Double(before + Int($0.done)) / Double(total))) }
+            sent += item.byteCount
             paths.append(path)
         }
         return paths
@@ -1403,7 +1420,7 @@ struct ComposerAttachmentChip: View {
                         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(accent.opacity(0.12)))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(attachment.name).font(.caption.weight(.semibold)).lineLimit(1)
-                        Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.data.count), countStyle: .file))
+                        Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.byteCount), countStyle: .file))
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: 150, alignment: .leading)

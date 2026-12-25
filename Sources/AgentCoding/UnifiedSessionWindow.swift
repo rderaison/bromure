@@ -987,7 +987,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             guard let delegate = self?.acDelegate else {
                 throw GuestExecError.vmNotRunning
             }
-            return try await delegate.guestFileOp(profileID: id, op: op)
+            return try await delegate.guestFileOp(profileID: id, op: op, timeout: FolderUpload.seconds(for: op))
         }
 
         updateEmptyState()

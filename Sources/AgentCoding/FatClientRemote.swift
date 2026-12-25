@@ -373,12 +373,12 @@ enum RemoteTransport {
     /// ahead of the next `/state` poll (an SSH channel window is 16 MB), so on
     /// a slow link one transcript read starved the poll past its timeout and
     /// the mirror showed "Reconnecting…" with nothing wrong.
-    static func bulkClient(for rawHost: RemoteHost) -> ControlClient {
+    static func bulkClient(for rawHost: RemoteHost, lane: String = bulkLane) -> ControlClient {
         _ = bootstrap
         ensureClientKey()
         let host = resolved(rawHost)
         var c = ControlClient(socketPath: "ssh://\(host.connectLabel)") {
-            SSHDialer.shared.dial(host: host, verb: FatClient.controlVerb, lane: bulkLane)
+            SSHDialer.shared.dial(host: host, verb: FatClient.controlVerb, lane: lane)
         }
         c.linkStats = LinkStats.shared(for: rawHost.id)
         return c
@@ -386,6 +386,8 @@ enum RemoteTransport {
 
     /// The pooled SSH connection bulk control calls ride (see `bulkClient`).
     static let bulkLane = "bulk"
+    /// The one files are uploaded on.
+    static let uploadLane = "upload"
 
     /// Resolve a remote client by host id (used by the `__attach-window
     /// --remote <hostID>` subprocess).

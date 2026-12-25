@@ -117,6 +117,7 @@ SHARED = [
     "FileExplorer.swift",
     "ChunkedDownload.swift",  # the pipelined file reads FileExplorer and DisplayCards share
     "FolderUpload.swift",
+    "UploadQueue.swift",         # two uploads at a time, with their progress
     "ClaudeShip.swift",  # /ship & /steward model, used by shared Profile/AgentSessions (IOKit guarded)  # write(): atomic temp + rename upload (tar half is macOS-only)
     "FileExplorerViews.swift",
     "AutomationKanbanView.swift",

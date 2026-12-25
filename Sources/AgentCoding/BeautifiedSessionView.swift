@@ -48,6 +48,9 @@ protocol BeautifiedTranscriptProvider: AnyObject {
     /// cap — which a single filled base64 chunk would blow past. nil on failure.
     /// Used to stage dropped files (local: vsock; fat client: the tunnel).
     func guestFileOp(_ op: [String: Any]) async -> [String: Any]?
+    /// The same, saying what went wrong: a long copy goes on after a dropped
+    /// link, and stops at a refusal.
+    func fileOp(_ op: [String: Any]) async throws -> [String: Any]
     /// Identifies this chat's transcript across chat models (a fat client's
     /// host + machine + window), so a chat shown again starts from what was
     /// already downloaded and reads only what's new. nil: no reuse.
@@ -296,7 +299,9 @@ extension BeautifiedTranscriptProvider {
     /// path was referenced but the bytes were missing). File ops carry base64
     /// inside JSON, so they clear the cap and upload each file in a few large
     /// requests instead of many small exec round-trips over the tunnel.
-    func stage(_ files: [DroppedFile]) async -> [String] {
+    /// `progress`: 0…1 of the file at an index. One that can't be copied is
+    /// left out, and stops the rest: the message isn't sent without it.
+    func stage(_ files: [DroppedFile], progress: (@MainActor (Int, Double) -> Void)? = nil) async -> [String] {
         var paths: [String] = []
         // The write op opens the path directly (no mkdir), so ensure the
         // staging dir exists first; bail if we can't even create it.
@@ -304,24 +309,32 @@ extension BeautifiedTranscriptProvider {
         else { return paths }
         for (n, f) in files.enumerated() {
             let path = GuestDrop.path(index: n, name: f.name)
-            #if os(macOS)
-            if let folder = f.folder {
-                // The folder's contents at `path` (see `FolderUpload`).
-                let op: FolderUpload.FileOp = { [self] op in
-                    guard let r = await self.guestFileOp(op) else { throw CocoaError(.fileWriteUnknown) }
-                    return r
+            do {
+                try await FolderUpload.land(f, at: path, op: { try await self.fileOp($0) }) { p in
+                    if let done = p.fraction { progress?(n, done) }
                 }
-                if (try? await FolderUpload.upload(folder, into: path, op: op)) != nil { paths.append(path) }
-                continue
-            }
-            #endif
-            var ok = true
-            for op in GuestDrop.writeOps(guestPath: path, data: f.data) {
-                if await guestFileOp(op) == nil { ok = false; break }
-            }
-            if ok { paths.append(path) }
+            } catch { return paths }
+            paths.append(path)
         }
         return paths
+    }
+
+    func fileOp(_ op: [String: Any]) async throws -> [String: Any] {
+        guard let r = await guestFileOp(op) else { throw CocoaError(.fileWriteUnknown) }
+        return r
+    }
+}
+
+/// A message's big files while they're copied, above the composer.
+struct SendingFilesStrip: View {
+    let uploading: BeautifiedSessionModel.SendingFiles
+    var body: some View {
+        if !uploading.files.isEmpty {
+            PendingAttachmentChips(files: uploading.files, progress: uploading.fractions,
+                                   onRemove: { _ in uploading.cancel() })
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+        }
     }
 }
 
@@ -2560,7 +2573,7 @@ final class BeautifiedSessionModel: ObservableObject {
         // stamped so no later send reuses them.
         let stamp = GuestDrop.stamp()
         let prefixed = atts.map {
-            DroppedFile(name: "\(stamp)_\($0.name)", data: $0.data, isImage: $0.isImage, folder: $0.folder)
+            $0.named("\(stamp)_\($0.name)")
         }
         let attPaths = prefixed.enumerated().map { GuestDrop.path(index: $0.offset, name: $0.element.name) }
         for (i, f) in prefixed.enumerated() where f.isImage {
@@ -2746,7 +2759,7 @@ final class BeautifiedSessionModel: ObservableObject {
         let window = provider.activeTabIndex()
         let stamp = GuestDrop.stamp()
         let prefixed = atts.map {
-            DroppedFile(name: "\(stamp)_\($0.name)", data: $0.data, isImage: $0.isImage, folder: $0.folder)
+            $0.named("\(stamp)_\($0.name)")
         }
         let attPaths = prefixed.enumerated().map { GuestDrop.path(index: $0.offset, name: $0.element.name) }
         for (i, f) in prefixed.enumerated() where f.isImage {
@@ -2771,7 +2784,33 @@ final class BeautifiedSessionModel: ObservableObject {
     /// sends the agent looking for it.
     private func stageAll(_ files: [DroppedFile]) async -> Bool {
         guard !files.isEmpty else { return true }
-        return await provider.stage(files).count == files.count
+        let provider = provider, uploading = uploading
+        let work = Task { @MainActor in
+            await provider.stage(files) { uploading.fractions[$0] = $1 }
+        }
+        // Shown while they go when they're big; a snapshot is there at once.
+        if files.contains(where: { $0.file != nil || $0.folder != nil }) {
+            uploading.begin(files) { work.cancel() }
+        }
+        defer { uploading.end() }
+        return await work.value.count == files.count
+    }
+
+    /// The big files of the message being sent, on their way.
+    let uploading = SendingFiles()
+
+    @MainActor
+    @Observable
+    final class SendingFiles {
+        private(set) var files: [DroppedFile] = []
+        fileprivate(set) var fractions: [Int: Double] = [:]
+        @ObservationIgnored private var stop: (() -> Void)?
+        fileprivate func begin(_ files: [DroppedFile], stop: @escaping () -> Void) {
+            fractions = [:]; self.files = files; self.stop = stop
+        }
+        fileprivate func end() { files = []; fractions = [:]; stop = nil }
+        /// Don't send after all: the words and files go back to the composer.
+        func cancel() { stop?() }
     }
 
     /// Nothing was sent: the words and files are the composer's again, in
@@ -3090,9 +3129,8 @@ final class BeautifiedSessionModel: ObservableObject {
         let stamp = GuestDrop.stamp()
         for tok in DroppedFile.pathCandidates(in: text, offered: offered) {
             guard let url = DroppedFile.hostFileURL(tok, offered: offered),
-                  let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= DroppedFile.maxBytes else { continue }
-            let isImg = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
-            hits.append((tok, DroppedFile(name: "\(stamp)_\(url.lastPathComponent)", data: data, isImage: isImg)))
+                  let f = DroppedFile.from(url) else { continue }
+            hits.append((tok, f.named("\(stamp)_\(url.lastPathComponent)")))
         }
         guard !hits.isEmpty else { return text }
         let staged = await provider.stage(hits.map(\.file))
@@ -3145,9 +3183,10 @@ final class LocalTranscriptProvider: BeautifiedTranscriptProvider {
         catch { return .failure(error) }
     }
 
-    func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
-        guard let pane, let delegate = pane.acDelegate else { return nil }
-        return try? await delegate.guestFileOp(profileID: pane.profile.id, op: op, timeout: 30)
+    func guestFileOp(_ op: [String: Any]) async -> [String: Any]? { try? await fileOp(op) }
+    func fileOp(_ op: [String: Any]) async throws -> [String: Any] {
+        guard let pane, let delegate = pane.acDelegate else { throw GuestExecError.vmOff }
+        return try await delegate.guestFileOp(profileID: pane.profile.id, op: op, timeout: FolderUpload.seconds(for: op))
     }
 
     /// A Bromure Sidecar types the message itself (`typeOnMachine`); a VM
@@ -3863,6 +3902,7 @@ struct BeautifiedSessionView: View {
                     .padding(.horizontal, 14)
                     .padding(.top, 8)
             }
+            SendingFilesStrip(uploading: model.uploading)
             if !model.pendingAttachments.isEmpty {
                 PendingAttachmentChips(files: model.pendingAttachments,
                                        onRemove: { model.removeAttachment(at: $0) })

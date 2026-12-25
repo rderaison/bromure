@@ -114,6 +114,24 @@ enum HostExec {
                         return ["error": String(cString: strerror(errno)), "exit_code": 1]
                     }
                     try h.write(contentsOf: data)
+                } else if spec["append"] as? Bool == true, let at = (spec["offset"] as? NSNumber)?.int64Value {
+                    // A piece of an upload at its place in the file (as
+                    // bromure-agentd.py): sent again, it lands on itself.
+                    // Never creates the file.
+                    let fd = open(path, O_WRONLY | O_CLOEXEC)
+                    guard fd >= 0 else { return ["error": String(cString: strerror(errno)), "exit_code": 1] }
+                    let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                    defer { try? h.close() }
+                    let kept = StagedReplace.setIDMode(fd)
+                    guard at >= 0, try h.seekToEnd() >= UInt64(at) else {
+                        return ["error": "a piece of the file is missing before byte \(at)", "exit_code": 1]
+                    }
+                    try h.seek(toOffset: UInt64(at))
+                    try h.write(contentsOf: data)
+                    if let failure = StagedReplace.restoreSetID(fd, kept, path: path) {
+                        return ["error": failure, "exit_code": 1]
+                    }
+                    return ["exit_code": 0, "size": at + Int64(data.count)]
                 } else {
                     // Opened without truncating, then truncated through the
                     // same descriptor: an open(O_TRUNC) already strips the
@@ -131,7 +149,11 @@ enum HostExec {
                         return ["error": failure, "exit_code": 1]
                     }
                 }
-                return ["exit_code": 0]
+                return spec["append"] as? Bool == true ? ["exit_code": 0] : ["exit_code": 0, "size": data.count]
+            case "space":
+                var fs = statvfs()
+                guard statvfs(path, &fs) == 0 else { return ["error": String(cString: strerror(errno)), "exit_code": 1] }
+                return ["free": Int64(fs.f_bavail) * Int64(fs.f_frsize), "exit_code": 0]
             case "mkdir":
                 try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
                 return ["exit_code": 0]
@@ -142,7 +164,7 @@ enum HostExec {
                 try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
                 // bsdtar refuses absolute names and `..` by default (no -P).
                 let r = HostProcess.run(executable: "/usr/bin/tar", args: ["-xf", archive, "-C", path],
-                                        env: ["PATH": "/usr/bin:/bin"], timeout: 120)
+                                        env: ["PATH": "/usr/bin:/bin"], timeout: 3600)
                 return r.status == 0 ? ["exit_code": 0] : ["error": r.stderr, "exit_code": 1]
             case "rename":
                 // An upload's last step (bromure-agentd.py's `rename`): the

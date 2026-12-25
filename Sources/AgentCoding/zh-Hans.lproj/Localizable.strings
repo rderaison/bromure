@@ -5204,3 +5204,11 @@
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "虚拟机未正常关闭：最后写入的内容可能缺失。";
 "VM suspended: files read from its disk" = "虚拟机已挂起：文件读取自其磁盘";
 "What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "虚拟机挂起前刚写入的内容可能缺失。在其开启之前，不会标记已更改的文件，也无法添加文件。";
+"Not enough room for “%@”: it needs %@, and the machine has %@ free." = "“%@”的空间不足：需要 %@，而机器可用空间为 %@。";
+"Waiting its turn" = "正在排队";
+"Connection lost: it goes on when the link is back" = "连接已断开：恢复后将继续";
+"%@ left" = "剩余 %@";
+"Stop Copying" = "停止拷贝";
+"Stop All Copies" = "停止所有拷贝";
+"Copied" = "已拷贝";
+"These files are too big to send while the workspace is off. Start the workspace, then try again." = "工作区关闭时，这些文件太大，无法发送。请启动工作区后重试。";

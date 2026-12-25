@@ -4818,3 +4818,11 @@
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "The VM wasn't shut down cleanly: what it wrote last may be missing.";
 "VM suspended: files read from its disk" = "VM suspended: files read from its disk";
 "What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on.";
+"Not enough room for “%@”: it needs %@, and the machine has %@ free." = "Not enough room for “%@”: it needs %@, and the machine has %@ free.";
+"Waiting its turn" = "Waiting its turn";
+"Connection lost: it goes on when the link is back" = "Connection lost: it goes on when the link is back";
+"%@ left" = "%@ left";
+"Stop Copying" = "Stop Copying";
+"Stop All Copies" = "Stop All Copies";
+"Copied" = "Copied";
+"These files are too big to send while the workspace is off. Start the workspace, then try again." = "These files are too big to send while the workspace is off. Start the workspace, then try again.";

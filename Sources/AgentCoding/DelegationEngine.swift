@@ -1590,24 +1590,13 @@ final class DelegationEngine {
     private func landAttachments(_ files: [DroppedFile], in dest: String, profileID: UUID) async throws -> [String] {
         let op: FolderUpload.FileOp = { [weak self] dict in
             guard let self else { throw DelegationRefusal("Files can't travel without the machines.") }
-            return try await self.guestFileOp(profileID: profileID, op: dict, timeout: 600)
+            return try await self.guestFileOp(profileID: profileID, op: dict, timeout: FolderUpload.seconds(for: dict))
         }
         var out: [String] = []
         for (f, name) in zip(files, Self.attachmentNames(files.map(\.name))) {
             let target = dest + "/" + name
             do {
-                #if os(macOS)
-                if let folder = f.folder {
-                    try await FolderUpload.upload(folder, into: target, op: op)
-                    out.append(target)
-                    continue
-                }
-                #endif
-                if f.packedFolder {
-                    try await FolderUpload.unpack(f.data, into: target, op: op)
-                } else {
-                    for w in GuestDrop.writeOps(guestPath: target, data: f.data) { _ = try await op(w) }
-                }
+                try await FolderUpload.land(f, at: target, op: op)
             } catch let r as DelegationRefusal {
                 throw r
             } catch {

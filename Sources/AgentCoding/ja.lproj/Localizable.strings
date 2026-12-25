@@ -5204,3 +5204,11 @@
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "VMが正常にシャットダウンされなかったため、最後に書き込まれた内容が欠けている可能性があります。";
 "VM suspended: files read from its disk" = "VMは一時停止中: ディスクから読み取ったファイル";
 "What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "VMが直前に書き込んだ内容が欠けている可能性があります。オンになるまで、変更されたファイルは表示されず、ファイルの追加もできません。";
+"Not enough room for “%@”: it needs %@, and the machine has %@ free." = "「%@」のための空き容量が足りません。%@必要ですが、マシンの空きは%@です。";
+"Waiting its turn" = "順番待ち";
+"Connection lost: it goes on when the link is back" = "接続が切れました。復旧すると再開します";
+"%@ left" = "残り%@";
+"Stop Copying" = "コピーを停止";
+"Stop All Copies" = "すべてのコピーを停止";
+"Copied" = "コピー済み";
+"These files are too big to send while the workspace is off. Start the workspace, then try again." = "ワークスペースがオフの間は、これらのファイルは大きすぎて送信できません。ワークスペースを起動してからもう一度お試しください。";

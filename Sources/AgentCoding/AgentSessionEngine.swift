@@ -154,22 +154,13 @@ final class AgentSessionEngine {
         var failed: [String] = []
         for (i, f) in files.enumerated() {
             let path = GuestDrop.path(index: i, name: "\(stamp)_\(f.name)")
-            // A folder: its contents at `path` (see `FolderUpload`).
-            if f.folder != nil || f.packedFolder {
-                let folderOp: FolderUpload.FileOp = { try await fileOp($0, 600) }
-                do {
-                    if let folder = f.folder { try await FolderUpload.upload(folder, into: path, op: folderOp) }
-                    else { try await FolderUpload.unpack(f.data, into: path, op: folderOp) }
-                    paths.append(path)
-                } catch {
-                    BACDebug.log("sessions", "folder attachment \(f.name) failed: \(error)")
-                    failed.append(f.name)
-                }
+            do {
+                try await FolderUpload.land(f, at: path) { try await fileOp($0, FolderUpload.seconds(for: $0)) }
+            } catch {
+                BACDebug.log("sessions", "attachment \(f.name) failed: \(error)")
+                failed.append(f.name)
                 continue
             }
-            var ok = true
-            for w in GuestDrop.writeOps(guestPath: path, data: f.data) where !(await op(w)) { ok = false; break }
-            guard ok else { failed.append(f.name); continue }
             if f.isImage { DropImageStore.store(f.data, for: path) }
             paths.append(path)
         }

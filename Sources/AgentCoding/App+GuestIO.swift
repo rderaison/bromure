@@ -294,6 +294,10 @@ extension ACAppDelegate {
     func guestFileOp(profileID: Profile.ID, op: [String: Any],
                      timeout: Int = 30) async throws -> [String: Any] {
         if let m = attachedMachines[profileID] { return try await m.hostFileOp(op, timeout: timeout) }
+        // A copy under way: memory saver must not turn the VM off in it.
+        let copying = ["write", "untar", "rename"].contains(op["op"] as? String ?? "")
+        if copying { MemorySaverMonitor.shared.noteBusy(profileID, "a file is being copied") }
+        defer { if copying { MemorySaverMonitor.shared.noteBusy(profileID, "a file is being copied") } }
         do {
             return try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
         } catch let e as GuestExecError where e.isDown {
@@ -331,7 +335,7 @@ extension ACAppDelegate {
             let conn = try await shellConnection(profileID)
             let fd = conn.fileDescriptor
             let outcome = await Task.detached(priority: .userInitiated) {
-                ACAutomationServer.exchangeJSON(fd: fd, request: request)
+                autoreleasepool { ACAutomationServer.exchangeJSON(fd: fd, request: request) }
             }.value
             withExtendedLifetime(conn) {}   // fd must outlive the exchange
             switch outcome {
