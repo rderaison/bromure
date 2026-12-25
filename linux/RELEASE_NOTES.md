@@ -118,6 +118,13 @@ downloads.
 server's copy of its transcript every 30 seconds, so a fat client's session
 header shows it as it does for a Mac host.
 
+### Sessions named from their conversation
+
+A session still called "Claude in myapp" now takes the agent's own title for
+the conversation (Claude's), or the user's first request, read from the
+server's copy of its transcript every 30 seconds, as on macOS. A name you gave
+a session, or one its agent showed, is never replaced.
+
 ### Workspaces a power cut took down are offered back
 
 Workspaces that were running when the server went down without stopping them

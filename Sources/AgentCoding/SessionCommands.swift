@@ -286,3 +286,34 @@ enum TranscriptTokenSniff {
         return held == own
     }
 }
+
+/// What a conversation is called: the agent's own title for it, and which of
+/// its messages are the user's (the first one names a session the agent never
+/// titled). TranscriptSearchIndex forwards here, and so does a Linux server's
+/// reading of its transcript copies.
+enum TranscriptTitleSniff {
+    /// The title and whether it's a rename (`custom-title`) or generated.
+    static func agentTitleRecord(in data: Data) -> (title: String, custom: Bool)? {
+        // In the bytes: the title is one line, and a string of the whole file
+        // to find it cost more than parsing the transcript did.
+        func last(_ type: String, _ key: String) -> String? {
+            guard let r = data.range(of: Data("\"type\":\"\(type)\"".utf8), options: .backwards) else { return nil }
+            let start = data[..<r.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
+            let end = data[r.upperBound...].firstIndex(of: 0x0A) ?? data.endIndex
+            guard let obj = try? JSONSerialization.jsonObject(with: data[start..<end]) as? [String: Any],
+                  let t = (obj[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty
+            else { return nil }
+            return String(t.prefix(60))
+        }
+        if let t = last("custom-title", "customTitle") { return (t, true) }
+        return last("ai-title", "aiTitle").map { ($0, false) }
+    }
+
+    /// A user message that is the user's own words — not a notice typed in
+    /// by the host, a relayed delegation, or a tool/system tag.
+    static func isOwnWords(_ t: String) -> Bool {
+        let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !s.isEmpty && !s.hasPrefix("<") && !s.hasPrefix("[")
+            && !DelegationNotice.isHostAside(s) && DelegationNotice.strip(s) == nil
+    }
+}

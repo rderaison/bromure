@@ -481,28 +481,12 @@ final class TranscriptSearchIndex {
 
     /// The title and whether it's a rename (`custom-title`) or generated.
     nonisolated static func agentTitleRecord(in data: Data) -> (title: String, custom: Bool)? {
-        // In the bytes: the title is one line, and a string of the whole file
-        // to find it cost more than parsing the transcript did.
-        func last(_ type: String, _ key: String) -> String? {
-            guard let r = data.range(of: Data("\"type\":\"\(type)\"".utf8), options: .backwards) else { return nil }
-            let start = data[..<r.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? data.startIndex
-            let end = data[r.upperBound...].firstIndex(of: 0x0A) ?? data.endIndex
-            guard let obj = try? JSONSerialization.jsonObject(with: data[start..<end]) as? [String: Any],
-                  let t = (obj[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty
-            else { return nil }
-            return String(t.prefix(60))
-        }
-        if let t = last("custom-title", "customTitle") { return (t, true) }
-        return last("ai-title", "aiTitle").map { ($0, false) }
+        TranscriptTitleSniff.agentTitleRecord(in: data)
     }
 
     /// A user message that is the user's own words — not a notice typed in
     /// by the host, a relayed delegation, or a tool/system tag.
-    nonisolated static func isOwnWords(_ t: String) -> Bool {
-        let s = t.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !s.isEmpty && !s.hasPrefix("<") && !s.hasPrefix("[")
-            && !DelegationNotice.isHostAside(s) && DelegationNotice.strip(s) == nil
-    }
+    nonisolated static func isOwnWords(_ t: String) -> Bool { TranscriptTitleSniff.isOwnWords(t) }
 
     nonisolated static func entry(_ data: Data, modified: Date, agent: String? = nil) -> Entry {
         let (items, cleared) = AgentTranscript.parseNotingClear(data, agent: agent)
