@@ -1025,7 +1025,8 @@ struct MobileRoomScreen: View {
                     let kept = url.flatMap { ComposerAttachment.isBig($0) ? ComposerAttachment.keep($0) : nil }
                     let data = kept == nil ? url.flatMap { try? Data(contentsOf: $0) } : Data()
                     Task { @MainActor in
-                        if let data { stage(ComposerAttachment(name: name, data: data, file: kept, thumbnail: nil)) }
+                        if let data { stage(ComposerAttachment(name: name, data: data, file: kept,
+                                                                   scope: kept.map { .init($0, ours: true) }, thumbnail: nil)) }
                         drops.end()
                     }
                 }
@@ -1352,9 +1353,16 @@ struct ComposerAttachment: Identifiable {
     /// Keeps a picked file's permission while the attachment lives.
     var scope: Scope? = nil
     final class Scope {
-        private let url: URL, open: Bool
-        init(_ url: URL) { self.url = url; open = url.startAccessingSecurityScopedResource() }
-        deinit { if open { url.stopAccessingSecurityScopedResource() } }
+        private let url: URL, open: Bool, ours: Bool
+        /// `ours`: a copy made for this (`keep`), deleted with it.
+        init(_ url: URL, ours: Bool = false) {
+            self.url = url; self.ours = ours
+            open = !ours && url.startAccessingSecurityScopedResource()
+        }
+        deinit {
+            if open { url.stopAccessingSecurityScopedResource() }
+            if ours { try? FileManager.default.removeItem(at: url) }
+        }
     }
     /// Set for images: the chip shows it.
     let thumbnail: UIImage?

@@ -167,6 +167,16 @@ struct LargeUploadTests {
         #expect(!FolderUpload.goAhead([small], message: "x"))
         #expect(FolderUpload.goAhead([small, big], message: "x"))
         #expect(FolderUpload.goAhead(Array(repeating: DroppedFile(name: "b", data: Data(count: 7 << 20), isImage: false), count: 2), message: nil))
+        // A folder's size isn't known until it's packed: it goes ahead too.
+        let dir = testTemp.appendingPathComponent("folder-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: try source(9 << 20).0, to: dir.appendingPathComponent("noise"))
+        let folder = DroppedFile(name: "f", data: Data(), isImage: false, folder: dir)
+        #expect(FolderUpload.goAhead([folder], message: "x"))
+        let gf = Guest()
+        let at = try await FolderUpload.landAhead([small, folder], op: gf.op)
+        #expect(at.count == 2 && gf.ops.contains("untar") && gf.biggest <= 6 << 20)
+        #expect(gf.files.values.contains { $0.count > 8 << 20 })     // its archive, whole
         let g = Guest()
         let paths = try await FolderUpload.landAhead([small, big], op: g.op)
         #expect(paths.map { g.files[$0] } == [Data("a".utf8), d])

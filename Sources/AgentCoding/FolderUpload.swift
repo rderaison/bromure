@@ -127,9 +127,10 @@ enum FolderUpload {
         return paths
     }
 
-    /// Whether `files` need that: a big one, or too much together.
+    /// Whether `files` need that: a big one, a folder (its size isn't known
+    /// until it's packed), or too much together.
     static func goAhead(_ files: [DroppedFile], message: String?) -> Bool {
-        files.contains { $0.file != nil }
+        files.contains { $0.file != nil || $0.folder != nil }
             || files.reduce(0) { $0 + DroppedFile.encodedLength(Int($1.byteCount)) } > ResumeDelivery.encodedBudget(message: message)
     }
 

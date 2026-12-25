@@ -2291,7 +2291,12 @@ final class RemoteHostController {
     /// `BigFilesNeedMachine` says so when it isn't.
     private func copiedAhead(_ files: [DroppedFile], message: String?, into id: Profile.ID) async throws -> [String]? {
         guard FolderUpload.goAhead(files, message: message) else { return nil }
-        do { try checkGuestReachable(id) } catch { throw BigFilesNeedMachine() }
+        do { try checkGuestReachable(id) } catch {
+            // Off: a folder may still fit the request, packed (which says
+            // so when it doesn't).
+            guard FolderUpload.goAhead(files.filter { $0.folder == nil }, message: message) else { return nil }
+            throw BigFilesNeedMachine()
+        }
         let token = beginOutgoing()
         defer { endOutgoing(token) }
         return try await FolderUpload.landAhead(files) {

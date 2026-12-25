@@ -2586,8 +2586,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         if let m = req.openingMessage, !m.isEmpty { body["message"] = m }
         // Folders and big files don't travel in the request: copied into the
         // machine first (below), their paths in the message.
-        let ahead = req.attachments.contains { $0.folder != nil }
-            || FolderUpload.goAhead(req.attachments, message: req.openingMessage)
+        let ahead = FolderUpload.goAhead(req.attachments, message: req.openingMessage)
         if !ahead, !req.attachments.isEmpty { body["attachments"] = req.attachments.map(\.wireDictionary) }
         // Send clicked again while the machine starts it: one session.
         let key = SessionStartCoalescer.machineKey(req, machine: machine.id, room: room)
