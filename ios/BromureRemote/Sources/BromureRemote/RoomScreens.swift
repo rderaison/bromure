@@ -979,8 +979,8 @@ struct MobileRoomScreen: View {
             // A big one is read a piece at a time when it's sent, from where
             // it is: its scope stays open for that.
             if ComposerAttachment.isBig(url) {
-                _ = url.startAccessingSecurityScopedResource()
-                stage(ComposerAttachment(name: url.lastPathComponent, data: Data(), file: url, thumbnail: nil))
+                stage(ComposerAttachment(name: url.lastPathComponent, data: Data(), file: url,
+                                         scope: .init(url), thumbnail: nil))
                 continue
             }
             guard let data = try? Data(contentsOf: url), !data.isEmpty else { continue }
@@ -1349,6 +1349,13 @@ struct ComposerAttachment: Identifiable {
     let data: Data
     /// A big file, by where it is (no bytes in `data`).
     var file: URL? = nil
+    /// Keeps a picked file's permission while the attachment lives.
+    var scope: Scope? = nil
+    final class Scope {
+        private let url: URL, open: Bool
+        init(_ url: URL) { self.url = url; open = url.startAccessingSecurityScopedResource() }
+        deinit { if open { url.stopAccessingSecurityScopedResource() } }
+    }
     /// Set for images: the chip shows it.
     let thumbnail: UIImage?
 

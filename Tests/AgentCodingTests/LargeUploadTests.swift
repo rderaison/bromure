@@ -172,6 +172,33 @@ struct LargeUploadTests {
         #expect(paths.map { g.files[$0] } == [Data("a".utf8), d])
     }
 
+    @Test("memory saver: a VM is kept for a piece that takes long, and for the next one")
+    @MainActor func keepsTheVM() {
+        let m = MemorySaverMonitor(), id = UUID()
+        #expect(!m.isCopying(id))
+        m.beginCopy(id, "a")
+        #expect(m.isCopying(id, now: Date() + 3600))
+        m.endCopy(id, "a", more: true)
+        #expect(m.isCopying(id, now: Date() + 200))
+        #expect(!m.isCopying(id, now: Date() + 400))
+        m.beginCopy(id, "b"); m.endCopy(id, "b", more: false)   // b is in place, a isn't
+        #expect(m.isCopying(id))
+        m.beginCopy(id, "a"); m.endCopy(id, "a", more: false)
+        #expect(!m.isCopying(id))
+    }
+
+    nonisolated private static func offMain(_ seen: Peek) -> FolderUpload.FileOp {
+        { _ in seen.main = seen.main || pthread_main_np() != 0; return ["size": 1] }
+    }
+    final class Peek: @unchecked Sendable { var main = false }
+    @Test("started from the main thread, a copy reads and encodes off it")
+    @MainActor func offMain() async throws {
+        let (u, _) = try source(9 << 20)
+        let seen = Peek()
+        try await FolderUpload.write(u, to: "/d/f", label: "f", op: Self.offMain(seen), progress: nil)
+        #expect(!seen.main)
+    }
+
     @Test("pieces follow the link")
     func pace() {
         var p = FolderUpload.Pace()
