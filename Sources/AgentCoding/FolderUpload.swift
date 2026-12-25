@@ -112,6 +112,27 @@ enum FolderUpload {
         ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
+    /// Files that go ahead of a session's start or resume, whose own request
+    /// they don't fit: into the drop folder, their guest paths back.
+    static func landAhead(_ files: [DroppedFile], op: @escaping FileOp) async throws -> [String] {
+        _ = try await op(["op": "mkdir", "path": GuestDrop.baseDir])
+        let stamp = GuestDrop.stamp()
+        var paths: [String] = []
+        for (i, f) in files.enumerated() {
+            let path = GuestDrop.path(index: i, name: "\(stamp)_\(f.name)")
+            try await land(f, at: path, op: op)
+            if f.isImage { DropImageStore.store(f.data, for: path) }
+            paths.append(path)
+        }
+        return paths
+    }
+
+    /// Whether `files` need that: a big one, or too much together.
+    static func goAhead(_ files: [DroppedFile], message: String?) -> Bool {
+        files.contains { $0.file != nil }
+            || files.reduce(0) { $0 + DroppedFile.encodedLength(Int($1.byteCount)) } > ResumeDelivery.encodedBudget(message: message)
+    }
+
     /// A dropped file at `path`, a name of its own nothing else uses: read
     /// from where it is a piece at a time, whatever its size. What a failed
     /// copy left is removed.

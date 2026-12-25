@@ -159,6 +159,19 @@ struct LargeUploadTests {
         #expect(DroppedFile.from(s)?.data == sd)
     }
 
+    @Test("files a start's request can't hold go ahead of it, their paths in order")
+    func ahead() async throws {
+        let (u, d) = try source(9 << 20)
+        let small = DroppedFile(name: "a.txt", data: Data("a".utf8), isImage: false)
+        let big = try #require(DroppedFile.from(u))
+        #expect(!FolderUpload.goAhead([small], message: "x"))
+        #expect(FolderUpload.goAhead([small, big], message: "x"))
+        #expect(FolderUpload.goAhead(Array(repeating: DroppedFile(name: "b", data: Data(count: 7 << 20), isImage: false), count: 2), message: nil))
+        let g = Guest()
+        let paths = try await FolderUpload.landAhead([small, big], op: g.op)
+        #expect(paths.map { g.files[$0] } == [Data("a".utf8), d])
+    }
+
     @Test("pieces follow the link")
     func pace() {
         var p = FolderUpload.Pace()

@@ -2290,22 +2290,13 @@ final class RemoteHostController {
     /// paths, for the message. nil: they fit. The machine must be on —
     /// `BigFilesNeedMachine` says so when it isn't.
     private func copiedAhead(_ files: [DroppedFile], message: String?, into id: Profile.ID) async throws -> [String]? {
-        let encoded = files.reduce(0) { $0 + DroppedFile.encodedLength(Int($1.byteCount)) }
-        guard files.contains(where: { $0.file != nil }) || encoded > ResumeDelivery.encodedBudget(message: message) else { return nil }
+        guard FolderUpload.goAhead(files, message: message) else { return nil }
         do { try checkGuestReachable(id) } catch { throw BigFilesNeedMachine() }
         let token = beginOutgoing()
         defer { endOutgoing(token) }
-        let op: FolderUpload.FileOp = { try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0)) }
-        _ = try await op(["op": "mkdir", "path": GuestDrop.baseDir])
-        let stamp = GuestDrop.stamp()
-        var paths: [String] = []
-        for (i, f) in files.enumerated() {
-            let path = GuestDrop.path(index: i, name: "\(stamp)_\(f.name)")
-            try await FolderUpload.land(f, at: path, op: op)
-            if f.isImage { DropImageStore.store(f.data, for: path) }
-            paths.append(path)
+        return try await FolderUpload.landAhead(files) {
+            try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0))
         }
-        return paths
     }
     struct BigFilesNeedMachine: LocalizedError {
         var errorDescription: String? {

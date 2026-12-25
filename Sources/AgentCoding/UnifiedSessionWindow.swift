@@ -2584,8 +2584,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         var body: [String: Any] = ["profile": machine.id.uuidString, "tool": req.tool.rawValue, "cwd": req.cwd]
         if let c = req.cloneURL, !c.isEmpty { body["cloneURL"] = c }
         if let m = req.openingMessage, !m.isEmpty { body["message"] = m }
-        let wire = req.attachments.filter { $0.folder == nil }.map(\.wireDictionary)
-        if !wire.isEmpty { body["attachments"] = wire }
+        // Folders and big files don't travel in the request: copied into the
+        // machine first (below), their paths in the message.
+        let ahead = req.attachments.contains { $0.folder != nil }
+            || FolderUpload.goAhead(req.attachments, message: req.openingMessage)
+        if !ahead, !req.attachments.isEmpty { body["attachments"] = req.attachments.map(\.wireDictionary) }
         // Send clicked again while the machine starts it: one session.
         let key = SessionStartCoalescer.machineKey(req, machine: machine.id, room: room)
         Task { @MainActor [weak self, weak machine] in
@@ -2611,6 +2614,19 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 guard let machine else {
                     SessionStartCoalescer.shared.finish(key, token: token, reply: nil)
                     return
+                }
+                if ahead {
+                    do {
+                        let paths = try await FolderUpload.landAhead(req.attachments) { [weak machine] op in
+                            guard let machine else { throw GuestExecError.vmOff }
+                            return try await machine.hostFileOp(op, timeout: FolderUpload.seconds(for: op))
+                        }
+                        body["message"] = ([req.openingMessage ?? ""] + paths).filter { !$0.isEmpty }.joined(separator: " ")
+                    } catch {
+                        SessionStartCoalescer.shared.finish(key, token: token, reply: nil)
+                        self?.machineStartFailed(machine, tool: req.tool, error: error.localizedDescription)
+                        return
+                    }
                 }
                 let r = await machine.control("POST", "/agent-sessions/start", body, timeout: 60,
                                               total: SessionStartCoalescer.machineStartBudget)
