@@ -1,6 +1,7 @@
 // Shared helpers for the machines surface: formatters (the Swift's String
 // formats), shell quoting, guest paths, and the guest-side git hardening
 // (RepoGitPrograms.swift) every git command run in a guest carries.
+import { formatBytes } from '../../core/remote/upload';
 
 import type { RemoteState, VMInfo, Workspace } from '../../core/remote/types';
 
@@ -72,13 +73,8 @@ export function kubeBytes(b: number): string {
   return `${b} B`;
 }
 /** ByteCountFormatter .file (decimal units, like Finder). */
-export function fileBytes(b: number): string {
-  if (b < 1000) return b === 0 ? 'Zero KB' : `${b} bytes`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = b / 1000, i = 0;
-  while (v >= 1000 && i < units.length - 1) { v /= 1000; i++; }
-  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
-}
+/** decimal units, as the Mac's ByteCountFormatter.file */
+export const fileBytes = formatBytes;
 export function kubeUptime(since: Date): string {
   const s = Math.floor((Date.now() - since.getTime()) / 1000);
   if (s < 60) return `${s}s`;
@@ -162,6 +158,9 @@ export function b64ToBytes(b64: string): Uint8Array {
   return out;
 }
 export function bytesToB64(bytes: Uint8Array): string {
+  // The engine's own (Chromium 140+): one native pass, no string building.
+  const native = (bytes as any).toBase64;
+  if (typeof native === 'function') return native.call(bytes);
   let s = '';
   const CH = 0x8000;
   for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode(...bytes.subarray(i, i + CH));

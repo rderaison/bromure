@@ -212,7 +212,9 @@ function createWindow(hash = '') {
 }
 
 /** ONSCREEN runs: each line appended to BROMURE_SHOT_CTL is a command —
- *  hide, minimize, show, quit, or `js <code>` (its result goes to stdout). */
+ *  hide, minimize, show, quit, `files <selector> <path>`, `metrics`,
+ *  `capture <png>`, or
+ *  `js <code>` (its result goes to stdout). */
 function followShotControl(w: BrowserWindow) {
   const file = process.env.BROMURE_SHOT_CTL;
   if (!file) return;
@@ -243,6 +245,29 @@ function followShotControl(w: BrowserWindow) {
           fs.writeFileSync(out, JSON.stringify(profile));
           console.log('ctl', JSON.stringify('profiled'));
         } catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd.startsWith('files ')) {
+        // `files <selector> <path>`: a file of this computer's in the page's
+        // <input type=file> (as if picked), for upload tests: a File backed
+        // by the disk, read as the app reads a dropped one.
+        const [, selector, ...rest] = cmd.split(' ');
+        const dbg = w.webContents.debugger;
+        try {
+          if (!dbg.isAttached()) dbg.attach('1.3');
+          const { root } = await dbg.sendCommand('DOM.getDocument', { depth: 0 });
+          const { nodeId } = await dbg.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
+          await dbg.sendCommand('DOM.setFileInputFiles', { nodeId, files: [rest.join(' ')] });
+          console.log('ctl', JSON.stringify('files set'));
+        } catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd.startsWith('capture ')) {
+        // `capture <png>`: the window as it is now.
+        try { fs.writeFileSync(cmd.slice(8), (await w.webContents.capturePage()).toPNG()); console.log('ctl', JSON.stringify('captured')); }
+        catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd === 'metrics') {
+        // Each process's memory (KB), for upload tests.
+        console.log('ctl', JSON.stringify(app.getAppMetrics().map(m => ({ type: m.type, pid: m.pid, kb: m.memory.workingSetSize, peakKb: m.memory.peakWorkingSetSize, cpu: m.cpu.percentCPUUsage }))));
       }
       else if (cmd.startsWith('js ')) {
         const r = await w.webContents.executeJavaScript(cmd.slice(3)).catch(e => String(e));

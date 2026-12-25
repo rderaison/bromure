@@ -11,24 +11,29 @@ import { FileExplorerModel } from '../src/features/machines/fileModel';
 function fakeHost() {
   const ops: string[] = [];
   const host = {
+    target: { id: 'h' },
     guestExec: async () => '',
     guestFileOp: async (ws: string, op: Record<string, any>) => { ops.push(`${ws} ${op.op}`); return {}; },
   };
   return { ops, host: host as any };
 }
 
-/** A file whose bytes fail after the first chunk — after `meanwhile` ran. */
+/** A file whose bytes fail after the first piece — after `meanwhile` ran.
+ *  (Read a slice at a time, never as a whole.) */
 function failingFile(meanwhile: () => void): File {
   let n = 0;
-  const stream = () => new ReadableStream<Uint8Array>({
-    pull(c) {
-      // One full chunk (6 MB): written to the guest before the source fails.
-      if (n++ === 0) { c.enqueue(new Uint8Array(6 * 1024 * 1024)); return; }
+  const slice = (start: number, end: number) => ({
+    async arrayBuffer() {
+      // The first piece is written to the guest before the source fails.
+      if (n++ === 0) return new ArrayBuffer(end - start);
       meanwhile();
-      c.error(new Error('source read failed'));
+      throw new Error('source read failed');
     },
   });
-  return { name: 'big.bin', size: 12 * 1024 * 1024, stream } as unknown as File;
+  const f = new File([], 'big.bin');
+  Object.defineProperty(f, 'size', { value: 12 * 1024 * 1024 });
+  Object.defineProperty(f, 'slice', { value: slice });
+  return f;
 }
 
 describe('Files pane transfers stay on their workspace', () => {
@@ -39,7 +44,8 @@ describe('Files pane transfers stay on their workspace', () => {
       m.setLocation('A', '/home/ubuntu', null);
       await new Promise(r => setTimeout(r, 0));
       ops.length = 0;
-      await m.receive([{ name: 'big.bin', isDir: false, file: failingFile(() => m.setLocation(next, next ? '/home/ubuntu' : null, null)) }]);
+      const jobs = m.receive([{ name: 'big.bin', isDir: false, file: failingFile(() => m.setLocation(next, next ? '/home/ubuntu' : null, null)) }]);
+      await Promise.all(jobs.map(j => j.done));
       const transfer = ops.filter(o => / (write|remove|rename)$/.test(o));
       expect(transfer.some(o => o.endsWith(' remove'))).toBe(true);           // the partial copy is removed…
       expect(transfer.every(o => o.startsWith('A '))).toBe(true);             // …in A, never in B

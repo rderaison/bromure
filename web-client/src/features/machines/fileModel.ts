@@ -12,7 +12,10 @@ import { openSaveSink, type SaveSink, type DragOutBridge } from '../../platform'
 import { runState, vmFor, workspaceFor } from './util';
 import { RepoGitPrograms, shellQuote as q, b64ToBytes, bytesToB64, decodeUTF8, joinPath, safeRelativePath, dirname, lastPathComponent, fileBytes } from './util';
 import { tarGzStream, type TarEntry } from './tar';
-import { writeGuestFile, replaceGuestFile } from '../../core/remote/chunkedWrite';
+import { writeGuestFile, replaceGuestFile, type CopyIO } from '../../core/remote/chunkedWrite';
+import { PieceSizer, checkSpace, opTimeout } from '../../core/remote/upload';
+import { encodePiece } from '../../core/remote/b64';
+import { uploadQueue, type UploadContext, type UploadJob } from '../../core/remote/uploadQueue';
 import { chunkedDownload, chunkFromReply, DownloadCancelled } from '../../core/remote/chunkedDownload';
 
 /** One guest file operation (op, timeout s) → the guest's answer. */
@@ -49,7 +52,15 @@ export function parsePorcelain(raw: string): Map<string, GitStatus> {
   return out;
 }
 
-export interface FileNode { name: string; path: string; isDir: boolean; children: FileNode[]; status?: GitStatus; containsChanges: boolean }
+export interface FileNode {
+  name: string; path: string; isDir: boolean; children: FileNode[]; status?: GitStatus; containsChanges: boolean;
+  /** A copy into it, under way (or failed, until dismissed). */
+  upload?: UploadJob;
+}
+
+/** A copy's staging file beside its destination (replaceGuestFile's
+ *  `.bromure-<UUID>.part`): never shown, its row is the destination's. */
+export const PART_NAME = /^\.bromure-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.part$/i;
 
 export interface DiffLine { id: number; kind: 'hunk' | 'addition' | 'deletion' | 'context' | 'meta'; text: string; oldLine?: number; newLine?: number }
 export function parseUnifiedDiff(diff: string): { lines: DiffLine[]; additions: number; deletions: number } {
@@ -161,8 +172,39 @@ export class FileExplorerModel {
   refreshInFlight = false;
   private listeners = new Set<() => void>();
   private imageURL: string | null = null;
+  /** A folder drop's note (members it left out), until dismissed. */
+  uploadNote: string | null = null;
+  /** Copies that just ended, shown until a listing has them. */
+  private landed = new Map<string, boolean>();
+  private uploadsSeen = new Map<UploadJob, string>();
+  private unsubscribeUploads: () => void;
 
-  constructor(private host: RemoteHost) {}
+  constructor(private host: RemoteHost) {
+    this.unsubscribeUploads = uploadQueue.subscribe(() => this.uploadsChanged());
+  }
+
+  /** This pane's copies: into the machine on show, from any pane. */
+  uploads(): UploadJob[] {
+    const ws = this.profileID;
+    return ws ? uploadQueue.of(t => t.kind === 'files' && t.host === this.host.target.id && t.workspaceID === ws) : [];
+  }
+  /** Copies still to make or under way, for the header. */
+  get uploadCount() { return this.uploads().filter(j => j.active).length; }
+
+  private uploadsChanged() {
+    const now = new Map(this.uploads().map(j => [j, j.target.dest]));
+    let landed = false;
+    for (const [job, dest] of this.uploadsSeen) {
+      if (now.has(job) || job.phase !== 'done') continue;
+      this.landed.set(dest, !!job.target.isDir);
+      landed = true;
+    }
+    this.uploadsSeen = now;
+    this.rebuild();
+    this.emit();
+    if (landed) void this.refresh();
+  }
+  dismissUploadNote() { this.uploadNote = null; this.emit(); }
 
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l); }; };
   snapshot = () => this.version;
@@ -293,6 +335,7 @@ export class FileExplorerModel {
         if (stale()) return;
         this.repoRoot = listed.top;
         this.lastListings = listed.byDir;
+        this.landed.clear();
         repos = listed.repos;
       } catch (e: any) {
         if (stale()) return;
@@ -377,10 +420,28 @@ export class FileExplorerModel {
     if (!this.root) return;
     const dirty = new Set<string>();
     for (const k of this.statuses.keys()) { let p = k; let i; while ((i = p.lastIndexOf('/')) > 0) { p = p.slice(0, i); dirty.add(p); } }
+    // Copies into a folder on show have their row at once: the file's own
+    // when it's already there, else one of their own.
+    const into = new Map<string, { name: string; isDir: boolean; job?: UploadJob }[]>();
+    const put = (dest: string, isDir: boolean, job?: UploadJob) => {
+      const dir = dirname(dest), list = into.get(dir) ?? [];
+      list.push({ name: lastPathComponent(dest), isDir, job });
+      into.set(dir, list);
+    };
+    for (const [dest, isDir] of this.landed) put(dest, isDir);
+    for (const job of this.uploads()) put(job.target.dest, !!job.target.isDir, job);
     const build = (abs: string, rel: string): FileNode[] => {
-      const out = (this.lastListings.get(abs) ?? []).map(e => {
+      const listed = (this.lastListings.get(abs) ?? []).filter(e => !PART_NAME.test(e.name));
+      const extra = into.get(abs) ?? [];
+      const names = new Set(listed.map(e => e.name));
+      const entries = [...listed];
+      for (const u of extra) if (!names.has(u.name)) { names.add(u.name); entries.push({ name: u.name, isDir: u.isDir }); }
+      const out = entries.map(e => {
         const path = rel ? `${rel}/${e.name}` : e.name;
         const n: FileNode = { name: e.name, path, isDir: e.isDir, children: [], containsChanges: false };
+        // The newest copy to that name is the row's.
+        const job = extra.filter(u => u.name === e.name && u.job).pop()?.job;
+        if (job) n.upload = job;
         if (e.isDir) { n.containsChanges = dirty.has(path); if (this.expanded.has(path)) n.children = build(joinPath(abs, e.name), path); }
         else n.status = this.statuses.get(path);
         return n;
@@ -576,65 +637,89 @@ export class FileExplorerModel {
     }
   }
 
-  /** Copy dropped files (and whole folders, as one archive) into the folder on show. */
-  async receive(items: { name: string; isDir: boolean; file?: File; entries?: TarEntry[] }[], intoDir?: string) {
-    if (!this.root || !this.canReceive || !this.profileID) return;
+  /** Copies' file ops: on the uploads' own connection (`bulk`), pinned to
+   *  the workspace they were dropped on (see transferOps). */
+  private bulkOps(profileID: string): FileOp {
+    return (op, timeout = 30) => this.host.guestFileOp(profileID, op, timeout, 'bulk');
+  }
+
+  /** Copy dropped files (and whole folders, as one archive) into the folder
+   *  on show: each a job in the app's upload queue (two at a time), with its
+   *  row at once. */
+  receive(items: { name: string; isDir: boolean; file?: File; entries?: TarEntry[] }[], intoDir?: string): UploadJob[] {
+    if (!this.root || !this.canReceive || !this.profileID) return [];
     const base = intoDir ? joinPath(this.root, intoDir) : this.root;
-    const ops = this.transferOps(this.profileID);
-    let note: string | null = null;
+    const ws = this.profileID;
+    const ops = this.bulkOps(ws);
+    const jobs: UploadJob[] = [];
     for (const it of items) {
       const name = safeRelativePath(it.name);
       if (!name || name.includes('/')) continue;      // a drop's top-level item is one name
+      if (!it.isDir && !it.file) continue;
       const dest = joinPath(base, name);
-      try {
-        if (it.isDir) note = await this.uploadFolder(ops, it.name, it.entries ?? [], dest) ?? note;
-        else if (it.file) await this.uploadFile(ops, it.file, dest, it.name);
-      } catch (e: any) { note = e?.message ?? String(e); }
+      const entries = it.entries ?? [];
+      const total = it.isDir ? entries.reduce((n, e) => n + (e.file?.size ?? 0), 0) : it.file!.size;
+      jobs.push(uploadQueue.add({
+        name, total,
+        target: { host: this.host.target.id, workspaceID: ws, dest, kind: 'files', isDir: it.isDir },
+        run: async ctx => {
+          if (!it.isDir) { await uploadFile(ops, it.file!, dest, ctx); return; }
+          const note = await uploadFolder(ops, name, entries, dest, total, ctx);
+          if (note) { this.uploadNote = note; this.emit(); }
+        },
+      }));
     }
-    this.transferText = null;
-    this.emit();
-    await this.refresh();
-    if (note) { this.loadError = note; this.emit(); }
+    return jobs;
   }
 
-  /** Stream into a guest file, one CHUNK in memory at a time. */
-  /** Stream into a guest file, one CHUNK in memory at a time; a copy that
-   *  fails part-way leaves no partial file (writeGuestFile). */
-  private async writeStream(ops: FileOp, stream: ReadableStream<Uint8Array>, guestPath: string, label: string, staged = false) {
-    await writeGuestFile(stream, guestPath, CHUNK, ops, bytesToB64,
-      sent => { this.transferText = `Copying ${label} in… ${fileBytes(sent)}`; this.emit(); }, staged);
-  }
-  /** A dropped file lands on its destination only once complete: a copy
-   *  that fails part-way leaves a file already there untouched. */
-  private async uploadFile(ops: FileOp, file: File, guestPath: string, label: string) {
-    await replaceGuestFile(() => file.stream(), guestPath, CHUNK, ops, bytesToB64,
-      sent => { this.transferText = `Copying ${label} in… ${fileBytes(sent)}`; this.emit(); });
-  }
-  private async uploadFolder(ops: FileOp, name: string, entries: TarEntry[], guestDir: string): Promise<string | null> {
-    this.transferText = `Packing ${name}…`; this.emit();
-    const guestArchive = `/tmp/bromure-drop-${crypto.randomUUID().toUpperCase()}.tgz`;
-    // Owner-only while it fills and until it's unpacked (CWE-200).
-    await this.writeStream(ops, tarGzStream(entries), guestArchive, name, true);
-    this.transferText = `Unpacking ${name}…`; this.emit();
-    try {
-      const r = await ops({ op: 'untar', path: guestDir, archive: guestArchive }, 600);
-      const skipped = r?.skippedCount ?? 0;
-      return skipped > 0 ? `${skipped} items in “${name}” weren't copied: they point outside the folder or aren't regular files.` : null;
-    } catch {
-      await ops({ op: 'remove', path: guestArchive }).catch(() => {});
-      await ops({ op: 'mkdir', path: guestDir });
-      for (const e of entries) {
-        const rel = safeRelativePath(e.path);
-        if (!rel) continue;                            // would escape the folder: never written
-        const dest = joinPath(guestDir, rel);
-        if (e.dir) await ops({ op: 'mkdir', path: dest });
-        else if (e.file) await this.uploadFile(ops, e.file, dest, lastPathComponent(e.path));
-      }
-      return null;
-    }
-  }
+  dispose() { this.refreshGen++; this.detailGen++; this.setDetail({ kind: 'none' }); this.listeners.clear(); this.unsubscribeUploads(); }
+}
 
-  dispose() { this.refreshGen++; this.detailGen++; this.setDetail({ kind: 'none' }); this.listeners.clear(); }
+/** How a copy's pieces go: sized to the link, stopped by Stop Copying, and
+ *  "connection lost" while waiting it out (upload.ts). */
+const copyIO = (ctx: UploadContext): CopyIO => ({ signal: ctx.signal, waiting: ctx.waiting, chunk: new PieceSizer() });
+
+/** A dropped file lands on its destination only once complete: a copy
+ *  that fails part-way leaves a file already there untouched. */
+export async function uploadFile(ops: FileOp, file: File, guestPath: string, ctx: UploadContext, done = 0) {
+  const io = copyIO(ctx);
+  await checkSpace(ops, dirname(guestPath) || '/', file.size, lastPathComponent(guestPath), io);
+  await replaceGuestFile(() => file, guestPath, undefined, ops, encodePiece, sent => ctx.progress(done + sent), io);
+}
+
+/** A dropped folder: one .tgz into the guest's /tmp, unpacked there into
+ *  `guestDir`; file by file when the guest can't unpack it. Progress counts
+ *  the folder's own bytes as the archive reads them. */
+export async function uploadFolder(ops: FileOp, name: string, entries: TarEntry[], guestDir: string,
+                                   total: number, ctx: UploadContext): Promise<string | null> {
+  const io = copyIO(ctx);
+  await checkSpace(ops, dirname(guestDir) || '/', total, name, io);
+  // The archive waits in /tmp first (compressed, at most about its files).
+  await checkSpace(ops, '/tmp', total, name, io);
+  const guestArchive = `/tmp/bromure-drop-${crypto.randomUUID().toUpperCase()}.tgz`;
+  let read = 0;
+  // Owner-only while it fills and until it's unpacked (CWE-200).
+  await writeGuestFile(tarGzStream(entries, n => { read += n; ctx.progress(Math.min(read, total)); }),
+                       guestArchive, undefined, ops, encodePiece, undefined, true, io);
+  ctx.finishing();
+  try {
+    const r = await ops({ op: 'untar', path: guestDir, archive: guestArchive }, opTimeout('untar'));
+    const skipped = r?.skippedCount ?? 0;
+    return skipped > 0 ? `${skipped} items in “${name}” weren't copied: they point outside the folder or aren't regular files.` : null;
+  } catch {
+    await ops({ op: 'remove', path: guestArchive }, opTimeout('remove')).catch(() => {});
+    if (ctx.signal.aborted) return null;
+    await ops({ op: 'mkdir', path: guestDir });
+    let done = 0;
+    for (const e of entries) {
+      const rel = safeRelativePath(e.path);
+      if (!rel) continue;                            // would escape the folder: never written
+      const dest = joinPath(guestDir, rel);
+      if (e.dir) await ops({ op: 'mkdir', path: dest });
+      else if (e.file) { await uploadFile(ops, e.file, dest, ctx, done); done += e.file.size; }
+    }
+    return null;
+  }
 }
 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);

@@ -2,7 +2,9 @@
 // (ChatView's resumeWithFiles). Kept apart from the view so its failure
 // paths are testable without a DOM.
 
-export interface ResumeAttachment { name: string; data: string; isImage: boolean }
+import { fitsInRequest, inlineAttachments, withPaths, TOO_BIG_WHILE_OFF, type InlineAttachment, type StageResult } from './stageFiles';
+
+export type ResumeAttachment = InlineAttachment;
 
 export interface ResumeIO {
   /** POST …/resume; resolves to the answer, or null when none came. */
@@ -12,15 +14,17 @@ export interface ResumeIO {
   setNotice(n: string | null): void;
   setResuming(on: boolean): void;
   refreshSoon(): void;
-}
-
-export function fileB64(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+  /** Files too large for the request are copied into the workspace first
+   *  (stageFiles.ts): only while it runs. Absent: they always ride inline. */
+  workspaceRunning?(): boolean;
+  stage?(files: File[]): Promise<StageResult>;
+  /** Removes copied files again: a resume the server refused won't use them. */
+  unstage?(paths: string[]): void;
 }
 
 export const UNREADABLE = "Not sent: a file couldn't be read (moved or deleted since it was added?). Remove it and send again.";
+const notCopied = (names: string[], reason?: string) =>
+  `Not sent: ${names.map(n => `“${n}”`).join(', ')} couldn't be copied to the workspace. ${reason ? reason.replace(/\.?$/, '. ') : ''}Send again, or remove ${names.length > 1 ? 'them' : 'it'}.`;
 export const NOT_TAKEN = 'Not sent: the other machine didn\'t take it. Send again.';
 export const FILES_NOT_TAKEN = "The message went, the files didn't: the other machine runs an older Bromure. Send them again or remove them.";
 
@@ -36,27 +40,50 @@ export async function resumeWithFiles(words: string, f: File[], io: ResumeIO): P
   io.setText(() => '');
   io.setFiles(x => x.filter(y => !f.includes(y)));
   try {
-    let attachments: ResumeAttachment[];
-    try {
-      attachments = await Promise.all(f.map(async x => ({
-        name: x.name, data: fileB64(new Uint8Array(await x.arrayBuffer())), isImage: x.type.startsWith('image/'),
-      })));
-    } catch {
-      giveBack();
-      io.setNotice(UNREADABLE);
-      return false;
+    let attachments: ResumeAttachment[] = [];
+    let message = words;
+    let stagedPaths: string[] = [];
+    // Too large for one request (any file over 8 MB, or all together over
+    // 16 MB): copied in first, their paths in the message.
+    const staged = f.length > 0 && !!io.stage && !fitsInRequest({ message: words }, f);
+    if (staged) {
+      if (!io.workspaceRunning?.()) {
+        giveBack();
+        io.setNotice(TOO_BIG_WHILE_OFF);
+        return false;
+      }
+      const r = await io.stage!(f);
+      if (r.stopped || r.failed.length) {
+        giveBack();
+        io.setNotice(r.stopped ? null : notCopied(r.failed, r.reason));
+        return false;
+      }
+      message = withPaths(words, r.paths);
+      stagedPaths = r.paths;
+    } else {
+      try {
+        attachments = await inlineAttachments(f);
+      } catch {
+        giveBack();
+        io.setNotice(UNREADABLE);
+        return false;
+      }
     }
+    const inline = attachments.length > 0;
     let r: any = null;
-    try { r = await io.request(f.length ? { message: words, attachments } : { message: words }); } catch { r = null; }
+    try { r = await io.request(inline ? { message, attachments } : { message }); } catch { r = null; }
     io.refreshSoon();
     // (Words alone: older servers answer without an `ok`.)
-    const taken = f.length ? r?.ok === true : r != null && !r.error;
-    if (!taken || (typeof r.attachments === 'number' && r.attachments !== f.length)) {
+    const taken = inline ? r?.ok === true : r != null && !r.error;
+    if (!taken || (inline && typeof r.attachments === 'number' && r.attachments !== f.length)) {
+      // Refused (an answer that says so): the copies go. A lost answer may
+      // have resumed with them: they stay.
+      if (r != null && stagedPaths.length) io.unstage?.(stagedPaths);
       giveBack();
       io.setNotice(NOT_TAKEN);
       return false;
     }
-    if (f.length && r.attachments == null) {
+    if (inline && r.attachments == null) {
       io.setFiles(x => [...f, ...x]);
       io.setNotice(FILES_NOT_TAKEN);
     }

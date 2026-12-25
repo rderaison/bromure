@@ -27,6 +27,9 @@ import { InstructionPresetEditor } from './InstructionPresetEditor';
 import { pastedFiles } from '../stage/chat/pasteFiles';
 import './newsession.css';
 import { composing } from '../../ui/keys';
+import { fitsInRequest, inlineAttachments, stageIntoDrops, withPaths, TOO_BIG_WHILE_OFF } from '../stage/chat/stageFiles';
+import { StagingChips } from '../stage/chat/StagingChips';
+import type { UploadJob } from '../../core/remote/uploadQueue';
 
 export const GREETINGS = [
   'What can I help you with?', 'What are we building today?', "Let's build something.", "What's on your mind?",
@@ -49,7 +52,9 @@ const pref = {
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} },
 };
 
-interface Attachment { name: string; data: string; isImage: boolean; url?: string }
+/** A file for the start: read only when it goes (a slice at a time), so
+ *  one of any size can be added. */
+interface Attachment { name: string; file: File; isImage: boolean; url?: string }
 
 export interface RecentStart { profileID: string; tool: string; folder: string }
 
@@ -112,7 +117,8 @@ export interface NewSessionViewProps {
 
 /** The most of a request body a server reads (ResumeDelivery.hostReadBytes). */
 const START_READ_BYTES = 16 * 1024 * 1024;
-const START_TOO_LARGE = 'The files are too large to send with the start: the server takes 16 MB at most. Attach fewer or smaller files.';
+const START_TOO_LARGE = 'The message is too long to send with the start: the server takes 16 MB at most.';
+const UNREADABLE_START = "A file couldn't be read (moved or deleted since it was added?). Remove it and start again.";
 
 export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProps) {
   const { host } = useHostCtx();
@@ -153,6 +159,8 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
   const [folderPicker, setFolderPicker] = useState(false);
   const [editingPresets, setEditingPresets] = useState(false);
   const [starting, setStarting] = useState(false);
+  /** The start's files on their way into the workspace, before it goes. */
+  const [staging, setStaging] = useState<UploadJob[]>([]);
   const [failure, setFailure] = useState<string | null>(null);
   const [focused, setFocused] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -205,18 +213,43 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
     if (room) body.room = room;
     if (place === 'repository' && repoURL.trim()) body.cloneURL = repoURL.trim();
     if (message) body.message = message;
-    if (attachments.length) body.attachments = attachments.map(a => ({ name: a.name, data: a.data, isImage: a.isImage }));
-    // Over what the server reads in one request: it would arrive cut, unparsed.
-    if (attachments.length && new TextEncoder().encode(JSON.stringify(body)).length > START_READ_BYTES) {
-      setFailure(START_TOO_LARGE);
-      return;
-    }
+    const files = attachments.map(a => a.file);
+    setFailure(null);
     setStarting(true);
+    /** Files copied in ahead: removed again when the start surely didn't
+     *  happen (never on a start whose answer was lost). */
+    let staged: string[] = [];
+    const unstage = () => { for (const path of staged) void host.guestFileOp(profileID, { op: 'remove', path }).catch(() => {}); };
     try {
+      if (files.length && fitsInRequest(body, files)) {
+        try { body.attachments = await inlineAttachments(files); }
+        catch { setFailure(UNREADABLE_START); return; }
+      } else if (files.length) {
+        // Too large for the start's request (a file over 8 MB, or all over
+        // 16 MB): copied into the workspace first, their paths in the
+        // message. Only into one that's on.
+        if (profile?.state !== 'running') { setFailure(TOO_BIG_WHILE_OFF); return; }
+        const r = await stageIntoDrops(host, profileID, files, 'start', setStaging);
+        setStaging([]);
+        if (r.stopped) return;
+        if (r.failed.length) {
+          setFailure(`${r.failed.map(n => `“${n}”`).join(', ')} couldn't be copied to the workspace${r.reason ? `: ${r.reason}` : '.'}`);
+          return;
+        }
+        staged = r.paths;
+        body.message = withPaths(message, r.paths);
+      }
+      // Over what the server reads in one request: it would arrive cut, unparsed.
+      if (new TextEncoder().encode(JSON.stringify(body)).length > START_READ_BYTES) {
+        unstage();
+        setFailure(START_TOO_LARGE);
+        return;
+      }
       const r = await host.request<any>('POST', '/agent-sessions/start', body,
         { timeoutMs: 150_000, allowError: true, headers: { 'X-Bromure-Console-Idle-Ms': '0' } });
       host.refreshSoon();
       if (!r?.id) {
+        if (r?.error) unstage();
         setFailure(r?.error || 'The server didn\'t answer. Check the connection and try again.');
         return;
       }
@@ -228,15 +261,11 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
     }
   };
 
-  const addFiles = async (files: FileList | File[]) => {
-    const out: Attachment[] = [];
-    for (const f of Array.from(files)) {
-      const buf = new Uint8Array(await f.arrayBuffer());
-      let bin = '';
-      for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  const addFiles = (files: FileList | File[]) => {
+    const out: Attachment[] = Array.from(files).map(f => {
       const isImage = f.type.startsWith('image/');
-      out.push({ name: f.name, data: btoa(bin), isImage, url: isImage ? URL.createObjectURL(f) : undefined });
-    }
+      return { name: f.name, file: f, isImage, url: isImage ? URL.createObjectURL(f) : undefined };
+    });
     if (out.length) setAttachments(a => [...a, ...out]);
   };
 
@@ -276,6 +305,7 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
                onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropTargeted(true); } }}
                onDragLeave={() => setDropTargeted(false)}
                onDrop={e => { e.preventDefault(); setDropTargeted(false); addFiles(e.dataTransfer.files); }}>
+            {staging.length > 0 && <StagingChips jobs={staging} onStop={() => staging.forEach(j => j.stop())} />}
             {attachments.length > 0 && (
               <div className="ns-attachments">
                 {attachments.map((a, i) => (
@@ -572,4 +602,3 @@ function RecentMenu({ items, onPick }: { items: string[]; onPick: (p: string) =>
   return <Button variant="borderless" icon="clock"
                  onClick={e => menu((e.currentTarget as HTMLElement).getBoundingClientRect(), items.map(p => ({ label: p, action: () => onPick(p) })))}>Recent</Button>;
 }
-

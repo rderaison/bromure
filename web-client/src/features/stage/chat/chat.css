@@ -256,6 +256,13 @@
 .chat-attachment img, .chat-attachment-ph { width: 28px; height: 28px; border-radius: 5px; object-fit: cover; display: grid; place-items: center; background: var(--fill-secondary); }
 .chat-attachment-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-attachment button { border: none; background: transparent; padding: 0; color: var(--label-secondary); display: inline-grid; }
+/* A message's files on their way in: a bar each, one stop for them all. */
+.chat-staging .chat-attachment { position: relative; overflow: hidden; }
+.chat-staging-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(var(--mc-ink-rgb, 0,0,0), 0.08); }
+.chat-staging-bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.3s linear; }
+.chat-staging-stop { display: inline-flex; align-items: center; gap: 4px; border: none; background: transparent; color: var(--label-secondary); font-size: 11px; padding: 3px 6px; border-radius: 6px; cursor: pointer; }
+.chat-staging-stop:hover { background: var(--fill-tertiary); color: var(--label); }
+@media (prefers-reduced-motion: reduce) { .chat-staging-bar > span { transition: none; } }
 
 /* Queued messages (QueuedMessagesStrip): full width under the divider */
 .chat-queue { display: flex; flex-direction: column; gap: 4px; padding: 8px 14px; flex-shrink: 0;
