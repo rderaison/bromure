@@ -5,7 +5,7 @@
 //   ⌘K Go to… (palette)      ⌘N New Session…          ⌘, Preferences…
 //   ⇧⌘K Connect to Remote…   ⇧⌘N New Workspace…       ⇧⌘A Automations
 //   ⇧⌘T Tasks                ⇧⌘I Trace Inspector…     ⇧⌘G New worktree (branch)
-//   ⌃⌘S Toggle Sidebar       ⌃⌘E Toggle Files Pane
+//   ⌃⌘S Toggle Sidebar       ⌃⌘E Toggle Files Pane        ⌃⌘K Session keys
 //
 // ⌘ is Ctrl off macOS; ⌃⌘ becomes Ctrl+Alt there. In a terminal off macOS,
 // Ctrl chords belong to the shell (Ctrl+K kills a line), so they're left alone
@@ -40,6 +40,7 @@ export function GlobalShortcuts() {
       if (ctrl2 && !e.shiftKey) {
         if (k === 's') act = () => setSidebarCollapsed(!sidebarCollapsed);
         else if (k === 'e') act = () => openSurface('toggle-files');
+        else if (k === 'k' && selection.kind === 'session') act = () => openSurface('session-keys');
       } else if (e.shiftKey && !ctrl2) {
         switch (k) {
           case 'k': act = () => openSurface('connect'); break;

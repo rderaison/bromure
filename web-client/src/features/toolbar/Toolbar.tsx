@@ -28,6 +28,7 @@ import { useListModel } from '../sidebar/Sidebar';
 import { workspaceActions, openSurface } from '../sidebar/actions';
 import * as M from '../sidebar/model';
 import { tunnelFor, type TunnelController } from './tunnel';
+import { KeysPill } from '../keys/KeysPanel';
 import './toolbar.css';
 
 const ctrlCmd = isMac ? '⌃⌘' : 'Ctrl+Alt+';
@@ -106,6 +107,12 @@ function ToolbarBar() {
     if (hostedSession) { setViewMode('chat'); select({ kind: 'session', sessionID: hostedSession.id }); }
   };
 
+  // The session's keys, next to its machine's name: a workspace's, never an
+  // attached machine's (it has none to show).
+  const keysPill = selection.kind === 'session' && session && !m.machineIDs.has(session.profileID)
+    ? <KeysPill host={host} profileID={session.profileID} sessionID={session.id} />
+    : null;
+
   const globeHelp = `Open the browser — reaches this server's workspaces (${ctrlCmd}B)`;
   const filesHelp = `Show or hide the Files pane (${ctrlCmd}E)`;
   return (
@@ -114,6 +121,7 @@ function ToolbarBar() {
       {placeholder && <>
         <LinuxPill back={false} disabled onClick={() => {}} help="The Linux machine behind this session — available while it runs" />
         {restingRow && <MachineMenu name={restingRow.name} accentHex={restingRow.accentHex} profileID={restingRow.id} running={false} />}
+        {restingRow && keysPill}
         {electron && <HeaderIcon system="globe" help={globeHelp} disabled onClick={() => {}} />}
         <HeaderIcon system="sidebar.right" help={filesHelp} active={filePaneOpen} onClick={toggleFiles} />
       </>}
@@ -128,6 +136,7 @@ function ToolbarBar() {
           : hostedSession && <LinuxPill back onClick={toggleLinux} />}
         <MachineMenu name={entry.name} accentHex={m.rows.find(r => r.id === entry.id)?.accentHex ?? entry.accentHex} profileID={entry.id}
                      running ip={entry.ip} />
+        {keysPill}
         {electron && <HeaderIcon system="globe" help={globeHelp} onClick={toggleBrowser} />}
         <HeaderIcon system="sidebar.right" help={filesHelp} active={filePaneOpen} onClick={toggleFiles} />
       </>}

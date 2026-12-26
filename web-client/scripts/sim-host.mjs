@@ -6,7 +6,7 @@
 // /vms/<id>/exec — with made-up data only: about 30 live sessions, 8 of them
 // working, 2,300 archived. Never a real host.
 //
-//   node scripts/sim-host.mjs [--port 2420] [--live 30] [--working 8] [--archived 2300] [--off] [--sink]
+//   node scripts/sim-host.mjs [--port 2420] [--live 30] [--working 8] [--archived 2300] [--off] [--sink] [--keys]
 //
 // --sink: the first workspace's file service takes uploads and throws the
 // bytes away, keeping only each file's size: placed writes (`append` +
@@ -21,6 +21,13 @@
 // "offline": true, OfflineFiles.swift); /exec on it fails as on a real host.
 // Its home holds names Windows can't store (a colon, a trailing dot, CON,
 // two names differing only by case) to try saving and dragging them out.
+//
+// --keys: the session keys panel's GET/POST /profiles/<id>/keys
+// (session-keys.md): the first workspace has four keys, the second two more
+// that the first is offered; adds, copies, removes, 409 for a key that's
+// there with another value, 400 for a bad one, `restart` after an SSH, AWS
+// or Kubernetes key while it runs (POST /vms/<id>/reboot clears it). Only a
+// hash of each secret is kept, and none is ever logged.
 //
 // Driven over http://127.0.0.1:<port+1>:
 //   POST /mode {"churn":bool,"grow":bool}  one state change a second; the
@@ -248,8 +255,106 @@ function guest(command) {
   return { kind: 'guest: ' + command.replace(/\s+/g, ' ').slice(0, 60), stdout: '' };
 }
 
+// ── --keys ────────────────────────────────────────────────────────────────
+
+const KEYS = process.argv.includes('--keys');
+const hashOf = secret => crypto.createHash('sha256').update(String(secret)).digest('hex');
+const keysOf = new Map(workspaces.map(w => [w.id, []]));
+const restartOf = new Map();
+const keyCalls = {};
+const GIT_TITLE = { 'github.com': 'GitHub', 'gitlab.com': 'GitLab', 'bitbucket.org': 'Bitbucket' };
+const BOOT = ['ssh', 'aws', 'kubernetes'];
+if (KEYS) {
+  const mk = (kind, title, hosts, o = {}) => ({ ref: o.ref ?? `${kind}:${uuid().toLowerCase()}`, kind, title, hosts, asks: !!o.asks, removable: o.removable ?? true, id: o.id ?? title, hash: hashOf(title) });
+  keysOf.get(workspaces[0].id).push(mk('git', 'GitHub', ['github.com'], { id: 'github.com' }), mk('aws', 'AWS', ['amazonaws.com'], { asks: true, ref: 'aws', id: 'aws' }),
+    mk('database', 'Postgres, staging', ['db.staging.example.com'], { removable: false }), mk('manual', 'NPM_TOKEN', ['registry.npmjs.org'], { id: 'NPM_TOKEN' }));
+  keysOf.get(workspaces[1].id).push(mk('linear', 'Linear', ['api.linear.app'], { ref: 'linear', id: 'linear' }), mk('digitalOcean', 'DigitalOcean', ['api.digitalocean.com'], { ref: 'do', id: 'digitalOcean' }));
+}
+const publicKey = k => ({ ref: k.ref, kind: k.kind, title: k.title, hosts: k.hosts, asks: k.asks, removable: k.removable });
+function keysAnswer(w, extra = {}) {
+  const mine = keysOf.get(w.id);
+  const offers = [];
+  for (const o of workspaces) {
+    if (o.id === w.id) continue;
+    for (const k of keysOf.get(o.id)) if (!mine.some(m => m.kind === k.kind && m.id === k.id) && offers.length < 6)
+      offers.push({ from: o.id, workspace: o.name, ref: k.ref, kind: k.kind, title: k.title });
+  }
+  return { ok: true, name: w.name, running: w.state === 'running', restart: !!restartOf.get(w.id), keys: mine.map(publicKey), offers, ...extra };
+}
+/** A NewKey as the server would store it, or a reason it's refused. */
+function readNewKey(k) {
+  const need = (...f) => f.every(x => typeof k[x] === 'string' && k[x].trim());
+  if (!k || typeof k.secret !== 'string' || !k.secret.trim()) return 'A key has no value.';
+  switch (k.kind) {
+    case 'git': return need('host') ? { kind: 'git', id: k.host, title: GIT_TITLE[k.host] ?? k.host, hosts: [k.host] } : 'A Git token needs its host.';
+    case 'linear': return { kind: 'linear', id: 'linear', title: 'Linear', hosts: ['api.linear.app'] };
+    case 'digitalOcean': return { kind: 'digitalOcean', id: 'digitalOcean', title: 'DigitalOcean', hosts: ['api.digitalocean.com'] };
+    case 'aws': return need('id') ? { kind: 'aws', id: 'aws', title: 'AWS', hosts: ['amazonaws.com'] } : 'AWS keys need the access key ID.';
+    case 'twilio': return need('id') ? { kind: 'twilio', id: 'twilio', title: 'Twilio', hosts: ['api.twilio.com'] } : 'A Twilio key needs its SID.';
+    case 'docker': return need('host', 'username') ? { kind: 'docker', id: k.host, title: k.host, hosts: [k.host] } : 'A registry login needs its host and user name.';
+    case 'manual': return need('variable') && /^[A-Za-z_][A-Za-z0-9_]*$/.test(k.variable) && Array.isArray(k.hosts) && k.hosts.length
+      ? { kind: 'manual', id: k.variable, title: k.name || k.variable, hosts: k.hosts.map(String) } : 'A key needs a variable name and at least one website.';
+    case 'kubernetes': {
+      const ctx = /current-context:\s*(\S+)/.exec(k.secret)?.[1], server = /server:\s*https?:\/\/([^\s:/]+)/.exec(k.secret)?.[1];
+      return /clusters:/.test(k.secret) && ctx ? { kind: 'kubernetes', id: ctx, title: `Kubernetes, ${ctx}`, hosts: server ? [server] : [] } : 'That kubeconfig has no current context.';
+    }
+    default: return `Unknown kind of key: ${String(k.kind)}`;
+  }
+}
+function keysRoute(method, p, body, reply) {
+  const m = /^\/profiles\/([^/]+)\/keys$/.exec(p);
+  if (!m) return false;
+  const w = workspaces.find(x => x.id.toUpperCase() === decodeURIComponent(m[1]).toUpperCase());
+  if (!w) { reply(404, { ok: false, error: 'No such workspace' }); return true; }
+  keyCalls[method] = (keyCalls[method] ?? 0) + 1;
+  if (method === 'GET') { reply(200, keysAnswer(w)); return true; }
+  let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
+  const mine = keysOf.get(w.id);
+  const bootAdded = kind => { if (BOOT.includes(kind) && w.state === 'running') restartOf.set(w.id, true); };
+  if (b.op === 'add') {
+    const read = (Array.isArray(b.keys) ? b.keys : []).map(k => [k, readNewKey(k)]);
+    const bad = read.find(([, r]) => typeof r === 'string');
+    if (!read.length || bad) { reply(400, { ok: false, error: bad ? bad[1] : 'No keys.' }); return true; }
+    const exists = read.filter(([k, r]) => mine.some(x => x.kind === r.kind && x.id === r.id && x.hash !== hashOf(k.secret))).map(([, r]) => r.title);
+    if (exists.length && !b.replace) { reply(409, { ok: false, exists, error: `${exists.join(', ')} ${exists.length > 1 ? 'are' : 'is'} there already with another value.` }); return true; }
+    const added = [];
+    for (const [k, r] of read) {
+      const i = mine.findIndex(x => x.kind === r.kind && x.id === r.id);
+      if (i >= 0 && mine[i].hash === hashOf(k.secret)) continue;          // the same: left as it is
+      const key = { ref: `${r.kind}:${uuid().toLowerCase()}`, kind: r.kind, title: r.title, hosts: r.hosts, asks: false, removable: true, id: r.id, hash: hashOf(k.secret) };
+      if (i >= 0) mine[i] = { ...key, ref: mine[i].ref }; else { mine.unshift(key); added.push(key.ref); }
+      bootAdded(r.kind);
+    }
+    reply(200, keysAnswer(w, { added })); return true;
+  }
+  if (b.op === 'copy') {
+    const fw = workspaces.find(x => x.id.toUpperCase() === String(b.from).toUpperCase());
+    const from = fw ? keysOf.get(fw.id) : null;
+    const k = from?.find(x => x.ref === b.ref);
+    if (!k) { reply(400, { ok: false, error: 'That key isn’t there any more.' }); return true; }
+    if (mine.some(x => x.kind === k.kind && x.id === k.id)) { reply(409, { ok: false, exists: [k.title], error: `${k.title} is there already.` }); return true; }
+    const key = { ...k, ref: `${k.kind}:${uuid().toLowerCase()}` };
+    mine.unshift(key); bootAdded(k.kind);
+    reply(200, keysAnswer(w, { added: [key.ref] })); return true;
+  }
+  if (b.op === 'remove') {
+    const i = mine.findIndex(x => x.ref === b.ref);
+    if (i < 0) { reply(200, keysAnswer(w)); return true; }
+    if (!mine[i].removable) { reply(400, { ok: false, error: `${mine[i].title} can only be removed in All Settings.` }); return true; }
+    mine.splice(i, 1);
+    reply(200, keysAnswer(w)); return true;
+  }
+  reply(400, { ok: false, error: 'Unknown op.' }); return true;
+}
+
 function route(method, url, body, reply, stream) {
   const p = url.split('?')[0];
+  if (KEYS && keysRoute(method, p, body, reply)) return;
+  if (KEYS && method === 'POST' && /^\/vms\/[^/]+\/reboot$/.test(p)) {
+    const id = decodeURIComponent(p.split('/')[2]).toUpperCase();
+    for (const w of workspaces) if (w.id.toUpperCase() === id) restartOf.delete(w.id);
+    return reply(200, { ok: true });
+  }
   if (method === 'GET' && p === '/state') return reply(200, state());
   if (method === 'GET' && p === '/state/subscribe') return stream();
   const off = offWS && p.toUpperCase().startsWith(`/VMS/${offWS.id.toUpperCase()}/`);
@@ -513,6 +618,12 @@ http.createServer((req, res) => {
     if (req.url === '/stats') { const o = Object.fromEntries(stats); stats.clear(); return res.end(JSON.stringify(o)); }
     if (req.url === '/sink' && req.method === 'POST') { Object.assign(sink, JSON.parse(b || '{}')); return res.end(JSON.stringify(sink)); }
     if (req.url === '/sink') return res.end(JSON.stringify({ ...sink, workspace: sinkWS?.id, files: Object.fromEntries(sinkFiles) }));
+    // --keys: the workspaces, a live session of the first, what each holds
+    // (no secret: only hashes are kept), and how many calls came.
+    if (req.url === '/keys') return res.end(JSON.stringify({
+      workspaces: workspaces.map(w => ({ id: w.id, name: w.name, keys: keysOf.get(w.id).map(publicKey), restart: !!restartOf.get(w.id) })),
+      session: sessions.find(x => x.profileID === workspaces[0].id && !x.endedAt)?.id, calls: keyCalls,
+      stored: JSON.stringify([...keysOf.values()]) }));
     if (req.url === '/chat') {
       const idle = sessions[WORKING];
       return res.end(JSON.stringify({ working: { id: chat.id, title: chat.title }, idle: { id: idle.id, title: idle.title }, transcript }));
