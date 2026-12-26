@@ -210,6 +210,27 @@ struct SessionKeysTests {
         #expect(m.notice == nil && m.unknown.isEmpty)
     }
 
+    @Test("a look at the keys that a change overtakes doesn't hide the change")
+    func overtaken() async {
+        let h = Host(workspace()), id = h.p.id
+        var m: SessionKeysModel!
+        var hold: CheckedContinuation<Void, Never>?
+        m = SessionKeysModel { _, b in
+            guard b != nil else { return h.answer(nil) }
+            await withCheckedContinuation { hold = $0 }
+            return h.answer(b)
+        }
+        await m.load(id)
+        m.shown = id
+        let add = Task { await m.paste(gh, into: id) }
+        while hold == nil { await Task.yield() }
+        await m.load(id)
+        #expect(m.states[id]?.keys.contains { $0.title == "GitHub" } == false)
+        hold?.resume()
+        await add.value
+        #expect(m.states[id]?.keys.contains { $0.title == "GitHub" } == true)
+    }
+
     @Test("this Mac's keys: only those one click can add, and none it has")
     func thisMac() async throws {
         func f(_ p: ConfigScan.Payload) -> ConfigScan.Finding {

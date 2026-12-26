@@ -86,6 +86,7 @@ export class KeysStore {
     const a = asAnswer(j);
     if (a && into.status && into.status < 300) {
       if (g === this.gen) this.ok(a);
+      else void this.load(true);   // asked meanwhile, perhaps answered from before the change
       return { k: 'ok', data: a, added: a.added ?? [] };
     }
     if (into.status === 409 && Array.isArray(j?.exists)) return { k: 'exists', titles: j.exists.map(String) };

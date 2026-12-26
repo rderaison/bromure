@@ -243,6 +243,9 @@ final class SessionKeysModel {
             if asked[id] == n {
                 if !s.restart { later.remove(id) }
                 if states[id] != s { states[id] = s }
+            } else if body != nil {
+                // Asked meanwhile, perhaps answered from before the change.
+                await load(id)
             }
         } else if r.status == 404, asked[id] == n { states[id] = nil }
         return r
