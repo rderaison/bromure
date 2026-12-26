@@ -15,8 +15,8 @@ export interface ResumeIO {
   setResuming(on: boolean): void;
   refreshSoon(): void;
   /** Files too large for the request are copied into the workspace first
-   *  (stageFiles.ts): only while it runs. Absent: they always ride inline. */
-  workspaceRunning?(): boolean;
+   *  (stageFiles.ts), which starts it if it's off. Absent: they always ride
+   *  inline. */
   stage?(files: File[]): Promise<StageResult>;
   /** Removes copied files again: a resume the server refused won't use them. */
   unstage?(paths: string[]): void;
@@ -47,15 +47,11 @@ export async function resumeWithFiles(words: string, f: File[], io: ResumeIO): P
     // 16 MB): copied in first, their paths in the message.
     const staged = f.length > 0 && !!io.stage && !fitsInRequest({ message: words }, f);
     if (staged) {
-      if (!io.workspaceRunning?.()) {
-        giveBack();
-        io.setNotice(TOO_BIG_WHILE_OFF);
-        return false;
-      }
+      // Copied ahead even while the workspace is off: the copy starts it.
       const r = await io.stage!(f);
       if (r.stopped || r.failed.length) {
         giveBack();
-        io.setNotice(r.stopped ? null : notCopied(r.failed, r.reason));
+        io.setNotice(r.stopped ? null : r.notRunning ? TOO_BIG_WHILE_OFF : notCopied(r.failed, r.reason));
         return false;
       }
       message = withPaths(words, r.paths);

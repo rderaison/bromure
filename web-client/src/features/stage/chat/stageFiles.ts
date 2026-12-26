@@ -6,7 +6,7 @@
 
 import type { RemoteHost } from '../../../core/remote/host';
 import { writeGuestFile } from '../../../core/remote/chunkedWrite';
-import { PieceSizer, checkSpace, opTimeout } from '../../../core/remote/upload';
+import { NOT_RUNNING, PieceSizer, checkSpace, opTimeout, wakeGroup } from '../../../core/remote/upload';
 import { uploadQueue, type UploadJob, type UploadTarget } from '../../../core/remote/uploadQueue';
 import { bytesToB64 } from '../../machines/util';
 import { encodePiece } from '../../../core/remote/b64';
@@ -33,6 +33,9 @@ export interface StageResult {
   stopped: boolean;
   /** Why the first failure failed, when the guest said. */
   reason?: string;
+  /** The workspace is off, and the host is too old to start it for a copy
+   *  ("VM not running"). */
+  notRunning?: boolean;
 }
 
 /** The guest file ops of a copy into `ws`, on the uploads' own connection. */
@@ -47,8 +50,14 @@ export async function stageIntoDrops(host: RemoteHost, ws: string, files: File[]
   const paths: string[] = [];
   if (!files.length) return { paths, failed: [], stopped: false };
   const ops = bulkOps(host, ws);
-  try { await ops({ op: 'mkdir', path: DROP_DIR }); }
-  catch (e: any) { return { paths, failed: files.map(f => f.name), stopped: false, reason: e?.message }; }
+  // The folder, then the copies: one wake for them all (`wake`, until one
+  // op is answered).
+  const wake = wakeGroup(ops);
+  try { await wake()({ op: 'mkdir', path: DROP_DIR }); }
+  catch (e: any) {
+    return { paths, failed: files.map(f => f.name), stopped: false, reason: e?.message,
+             ...(NOT_RUNNING.test(String(e?.message ?? '')) ? { notRunning: true } : {}) };
+  }
   const stamp = dropStamp();
   const queued = files.map((f, n) => {
     const path = `${DROP_DIR}/${n}_${dropSafeName(stamp + '_' + f.name)}`;
@@ -58,9 +67,10 @@ export async function stageIntoDrops(host: RemoteHost, ws: string, files: File[]
       target: { host: host.target.id, workspaceID: ws, dest: path, kind },
       run: async ctx => {
         const io = { signal: ctx.signal, waiting: ctx.waiting, chunk: new PieceSizer() };
-        await checkSpace(ops, DROP_DIR, f.size, f.name, io);
+        const mine = wake();
+        await checkSpace(mine, DROP_DIR, f.size, f.name, io);
         // The path is this copy's own (stamped): a failure removes it.
-        await writeGuestFile(f, path, undefined, ops, encodePiece, sent => ctx.progress(sent), false, io);
+        await writeGuestFile(f, path, undefined, mine, encodePiece, sent => ctx.progress(sent), false, io);
       },
     });
   });
@@ -82,8 +92,9 @@ export async function stageIntoDrops(host: RemoteHost, ws: string, files: File[]
   // A failed job's own copy is removed by writeGuestFile; dismissed here, its
   // reason goes with the composer's notice.
   for (const j of queued) j.dismiss();
-  return { paths: [], failed: stopped ? [] : failed.length ? failed : files.map(f => f.name), stopped,
-           reason: ends.find(s => s.phase === 'failed')?.error };
+  const reason = ends.find(s => s.phase === 'failed')?.error;
+  return { paths: [], failed: stopped ? [] : failed.length ? failed : files.map(f => f.name), stopped, reason,
+           ...(NOT_RUNNING.test(reason ?? '') ? { notRunning: true } : {}) };
 }
 
 // ── files that ride in one request (a start, a resume) ───────────────────
@@ -93,6 +104,7 @@ export const REQUEST_MAX_BYTES = 16 * 1024 * 1024;
 /** A file larger than this never rides in a request: it's copied first. */
 export const INLINE_FILE_MAX = 8 * 1024 * 1024;
 
+/** Only from an older host, which can't start a workspace for a copy. */
 export const TOO_BIG_WHILE_OFF = 'These files are too big to send while the workspace is off. Start the workspace, then try again.';
 
 export interface InlineAttachment { name: string; data: string; isImage: boolean }

@@ -13,7 +13,7 @@ import { runState, vmFor, workspaceFor } from './util';
 import { RepoGitPrograms, shellQuote as q, b64ToBytes, bytesToB64, decodeUTF8, joinPath, safeRelativePath, dirname, lastPathComponent, fileBytes } from './util';
 import { tarGzStream, type TarEntry } from './tar';
 import { writeGuestFile, replaceGuestFile, type CopyIO } from '../../core/remote/chunkedWrite';
-import { PieceSizer, checkSpace, opTimeout } from '../../core/remote/upload';
+import { PieceSizer, checkSpace, opTimeout, wakeGroup } from '../../core/remote/upload';
 import { encodePiece } from '../../core/remote/b64';
 import { uploadQueue, type UploadContext, type UploadJob } from '../../core/remote/uploadQueue';
 import { chunkedDownload, chunkFromReply, DownloadCancelled } from '../../core/remote/chunkedDownload';
@@ -129,7 +129,7 @@ function parseSections(out: string) {
 }
 
 /** The VM is off or suspended, and what shows was read from its disk: no
- *  git, so no changes are marked, and nothing can be put in it. `unsettled`:
+ *  git, so no changes are marked; a file dropped in starts it (`wake`). `unsettled`:
  *  it wasn't shut down cleanly, its last writes may be missing; `suspended`:
  *  what it wrote just before may still be in its memory. */
 export type Offline = 'disk' | 'unsettled' | 'suspended';
@@ -138,8 +138,8 @@ export function offlineLine(o: Offline): string {
   return o === 'suspended' ? 'VM suspended: files read from its disk' : 'VM off: files read from its disk';
 }
 export function offlineText(o: Offline): string {
-  return o === 'disk' ? 'Changed files aren\'t marked, and nothing can be added, until the VM is on.'
-    : o === 'suspended' ? 'What the VM wrote just before may be missing. Changed files aren\'t marked, and nothing can be added, until it\'s on.'
+  return o === 'disk' ? 'Changed files aren\'t marked until the VM is on. Dropping a file here starts it.'
+    : o === 'suspended' ? 'What the VM wrote just before may be missing. Changed files aren\'t marked until it\'s on. Dropping a file here starts it.'
     : 'The VM wasn\'t shut down cleanly: what it wrote last may be missing.';
 }
 export const offlineIcon = (o: Offline) => (o === 'disk' ? 'power' : o === 'suspended' ? 'pause.circle' : 'exclamationmark.triangle');
@@ -212,16 +212,17 @@ export class FileExplorerModel {
 
   get canGoUp() { return (this.root ?? '/') !== '/'; }
   get canTransfer() { return !!this.root && !!this.profileID; }
-  /** Files can be dropped in: not while it's read from a disk. */
-  get canReceive() { return this.canTransfer && this.offline == null; }
+  /** Files can be dropped in, also while it's off or suspended: the copy
+   *  starts it (`wake`, upload.ts waking). */
+  get canReceive() { return this.canTransfer; }
   /** The folders read from its disk, which doesn't change while it's off. */
   private offlineDirs: string[] = [];
 
   /** RemoteHostController.checkGuestReachable: off or suspended, by the
    *  host's /state (one the state doesn't list is asked of the guest). */
-  private down(): 'off' | 'suspended' | null {
-    if (!this.profileID) return null;
-    const ws = workspaceFor(this.host.state, this.profileID), vm = vmFor(this.host.state, this.profileID);
+  private down(): 'off' | 'suspended' | null { return this.profileID ? this.downFor(this.profileID) : null; }
+  private downFor(profileID: string): 'off' | 'suspended' | null {
+    const ws = workspaceFor(this.host.state, profileID), vm = vmFor(this.host.state, profileID);
     if (ws == null && vm == null) return null;
     const s = runState(ws, vm);
     return s === 'off' || s === 'suspended' ? s : null;
@@ -650,7 +651,9 @@ export class FileExplorerModel {
     if (!this.root || !this.canReceive || !this.profileID) return [];
     const base = intoDir ? joinPath(this.root, intoDir) : this.root;
     const ws = this.profileID;
-    const ops = this.bulkOps(ws);
+    // One wake for the whole drop: once the workspace has answered, none of
+    // its files starts it again (one the user stops meanwhile stays off).
+    const wake = wakeGroup(this.bulkOps(ws));
     const jobs: UploadJob[] = [];
     for (const it of items) {
       const name = safeRelativePath(it.name);
@@ -663,6 +666,8 @@ export class FileExplorerModel {
         name, total,
         target: { host: this.host.target.id, workspaceID: ws, dest, kind: 'files', isDir: it.isDir },
         run: async ctx => {
+          // "Starting the workspace…" only when it's off as its turn comes.
+          const ops = wake(this.downFor(ws) ? ctx.starting : undefined);
           if (!it.isDir) { await uploadFile(ops, it.file!, dest, ctx); return; }
           const note = await uploadFolder(ops, name, entries, dest, total, ctx);
           if (note) { this.uploadNote = note; this.emit(); }

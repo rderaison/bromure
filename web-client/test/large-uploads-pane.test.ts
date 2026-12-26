@@ -119,7 +119,7 @@ describe('a resume with files too big for its request', () => {
       unstage: p => { st.unstaged.push(...p); },
       setText: f => { st.text = f(st.text); }, setFiles: f => { st.files = f(st.files); },
       setNotice: n => { st.notice = n; }, setResuming: () => {}, refreshSoon: () => {},
-      workspaceRunning: () => running, stage: async fs => { st.staged++; return stage(fs); },
+      stage: async fs => { st.staged++; return stage(fs); },
     };
     return { st, io };
   }
@@ -131,13 +131,19 @@ describe('a resume with files too big for its request', () => {
     expect(st.bodies).toEqual([{ message: 'look /d/0_big.mov' }]);
   });
 
-  it('the workspace is off: said so, words and files back, nothing sent', async () => {
-    const f = big();
+  it('the workspace is off: copied ahead all the same (the copy starts it)', async () => {
     const { st, io } = composer(false);
+    expect(await resumeWithFiles('look', [big()], io)).toBe(true);
+    expect(st.staged).toBe(1);
+    expect(st.bodies).toEqual([{ message: 'look /d/0_big.mov' }]);
+  });
+
+  it('an older host that can\'t start it ("VM not running"): said so, words and files back, nothing sent', async () => {
+    const f = big();
+    const { st, io } = composer(false, async () => ({ paths: [], failed: ['big.mov'], stopped: false, reason: 'VM not running: Clock', notRunning: true }));
     expect(await resumeWithFiles('look', [f], io)).toBe(false);
     expect(st.notice).toBe(TOO_BIG_WHILE_OFF);
     expect(st.bodies).toEqual([]);
-    expect(st.staged).toBe(0);
     expect(st.files).toEqual([f]);
     expect(st.text).toBe('look');
   });

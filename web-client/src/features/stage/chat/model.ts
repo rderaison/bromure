@@ -446,7 +446,7 @@ export class ChatModel {
   /** Copy the files into the workspace (stageFiles.ts): their guest paths,
    *  or the names of those that couldn't be copied. Their chips show above
    *  the composer meanwhile, with a bar and a stop. */
-  async stage(files: File[]): Promise<{ paths: string[]; failed: string[]; stopped?: boolean; reason?: string }> {
+  async stage(files: File[]): Promise<{ paths: string[]; failed: string[]; stopped?: boolean; reason?: string; notRunning?: boolean }> {
     if (!files.length) return { paths: [], failed: [] };
     // Every write (and a failed copy's cleanup) goes to the workspace the
     // drop was staged for, even if the session's state changes meanwhile.

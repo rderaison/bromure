@@ -25,10 +25,12 @@ export function uploadTooltip(job: UploadJob, s: UploadSnapshot = job.snapshot()
   const of = `${fileBytes(s.sent)} of ${fileBytes(s.total)}`;
   switch (s.phase) {
     case 'queued': return `Waiting for the copies before it · ${fileBytes(s.total)}`;
-    case 'waiting': return `Connection lost: it goes on once the machine answers again · ${of}`;
+    case 'waiting': if (s.starting && s.sent === 0) return 'Starting the workspace…';
+      return `Connection lost: it goes on once the machine answers again · ${of}`;
     case 'finishing': return job.target.isDir ? `Unpacking “${job.name}”…` : `Finishing “${job.name}”…`;
     case 'failed': return s.error ?? 'The copy failed.';
     default: {
+      if (s.starting && s.sent === 0) return 'Starting the workspace…';
       const left = job.secondsLeft();
       return left == null ? of : `${of} · ${timeLeft(left)}`;
     }

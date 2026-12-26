@@ -12,6 +12,7 @@ function setup(o: { state?: string; files?: (op: any) => any } = {}) {
   const calls = { exec: [] as string[], ops: [] as any[] };
   const ws = { id: 'w', state: o.state ?? 'off' };
   const host: any = {
+    target: { id: 'h-offline' },
     state: { workspaces: [ws], vms: [] },
     guestExec: async (_: string, cmd: string) => {
       calls.exec.push(cmd);
@@ -46,7 +47,7 @@ describe('A VM that is off', () => {
     expect(m.offline).toBe('disk');
     expect(m.statuses.size).toBe(0);
     expect(m.loadError).toBeNull();
-    expect(m.canReceive).toBe(false);
+    expect(m.canReceive).toBe(true);            // a drop starts it (wake)
     expect(m.canTransfer).toBe(true);           // Save to Downloads still reads
   });
   it('lists the unfolded folders too, and a gone one only shows empty', async () => {
@@ -67,7 +68,7 @@ describe('A VM that is off', () => {
     expect(offlineLine('disk')).toBe('VM off: files read from its disk');
     expect(offlineLine('unsettled')).toBe('VM off: files read from its disk');
     expect([offlineIcon('disk'), offlineIcon('unsettled'), offlineIcon('suspended')]).toEqual(['power', 'exclamationmark.triangle', 'pause.circle']);
-    expect(offlineText('disk')).toBe('Changed files aren\'t marked, and nothing can be added, until the VM is on.');
+    expect(offlineText('disk')).toBe('Changed files aren\'t marked until the VM is on. Dropping a file here starts it.');
     expect(offlineText('unsettled')).toBe('The VM wasn\'t shut down cleanly: what it wrote last may be missing.');
   });
   it('previews with read (512 KB, as now)', async () => {
@@ -144,9 +145,9 @@ describe('A VM that is off', () => {
     expect(calls.exec).toEqual([]);
     expect(calls.ops).toEqual([{ op: 'list', path: '/r', offline: true }]);
     expect(m.offline).toBe('suspended');           // over unsettled: its memory holds the rest
-    expect(m.canReceive).toBe(false);
+    expect(m.canReceive).toBe(true);
     expect(offlineLine('suspended')).toBe('VM suspended: files read from its disk');
-    expect(offlineText('suspended')).toBe('What the VM wrote just before may be missing. Changed files aren\'t marked, and nothing can be added, until it\'s on.');
+    expect(offlineText('suspended')).toBe('What the VM wrote just before may be missing. Changed files aren\'t marked until it\'s on. Dropping a file here starts it.');
     await m.pollRefresh();
     expect(calls.ops).toHaveLength(1);
     // Suspended → off: read again, now as off.
@@ -204,10 +205,13 @@ describe('A VM that is off', () => {
     await flush();
     expect(u.calls.exec.length).toBeGreaterThan(0);
   });
-  it('nothing can be dropped in', async () => {
+  it('a drop goes to the guest (waking it), never to the disk', async () => {
     const { m, calls } = setup();
     await flush();
-    await m.receive([{ name: 'x.txt', isDir: false, file: new File(['x'], 'x.txt') }]);
-    expect(calls.ops.some(o => o.op === 'write' || o.op === 'mkdir')).toBe(false);
+    const [job] = m.receive([{ name: 'x.txt', isDir: false, file: new File(['x'], 'x.txt') }]);
+    await job.done;
+    const w = calls.ops.find(o => o.op === 'write');
+    expect(w.wake).toBe(true);
+    expect(w.offline).toBeUndefined();
   });
 });

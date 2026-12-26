@@ -25,6 +25,8 @@ export interface UploadSnapshot {
   error?: string;
   /** Bytes a second over the last while, when known. */
   rate?: number;
+  /** Its first op is booting the workspace (dropped while it was off). */
+  starting?: boolean;
 }
 
 /** Where the copy goes, for the panes that show it. */
@@ -45,6 +47,8 @@ export interface UploadContext {
   progress(sent: number): void;
   waiting(on: boolean): void;
   finishing(): void;
+  /** The workspace is being started for it: until its first op is answered. */
+  starting(on: boolean): void;
 }
 
 export interface UploadSpec {
@@ -141,6 +145,7 @@ export class UploadJob {
         this.set({ phase: on ? 'waiting' : 'copying', rate: on ? undefined : this.snap.rate });
       },
       finishing: () => { if (this.active) this.set({ phase: 'finishing' }); },
+      starting: on => { if (this.active && !!this.snap.starting !== on) this.set({ starting: on }); },
     };
     try {
       await this.spec.run(ctx);
