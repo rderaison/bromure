@@ -551,6 +551,22 @@ final class SessionListModel {
     var newSessionSelected = false
     /// "Machines" disclosure in the session sidebar.
     var machinesExpanded = false
+
+    /// The Machines sections as the user left them, for a window that opens.
+    /// Only the user's own clicks are kept: "Show the Linux machine" and the
+    /// like unfold the list for now.
+    func restoreMachineFolds(_ defaults: UserDefaults = .standard) {
+        machinesExpanded = defaults.object(forKey: "sidebar.machinesExpanded") as? Bool ?? machinesExpanded
+        nativeExpanded = defaults.object(forKey: "sidebar.nativeExpanded") as? Bool ?? nativeExpanded
+    }
+    func toggleMachines(_ defaults: UserDefaults = .standard) {
+        machinesExpanded.toggle()
+        defaults.set(machinesExpanded, forKey: "sidebar.machinesExpanded")
+    }
+    func toggleNativeMachines(_ defaults: UserDefaults = .standard) {
+        nativeExpanded.toggle()
+        defaults.set(nativeExpanded, forKey: "sidebar.nativeExpanded")
+    }
     /// The Kubernetes cluster whose dashboard is the active stage surface.
     var kubeSelectedID: UUID?
     /// The container registry whose dashboard is the active stage surface.

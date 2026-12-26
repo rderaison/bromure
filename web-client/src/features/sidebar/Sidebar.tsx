@@ -654,7 +654,7 @@ function GridSection(p: FullProps) {
   const { host } = useHostCtx();
   const grid = useRemote(host, s => s.gridLayout);
   const menu = useMenu();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = usePersisted('sidebar.gridExpanded', true);
   const cells: any[] = grid?.cells ?? [];
   const selected = p.selection.kind === 'grid';
   const push = (next: any[], autoFill = grid?.autoFill ?? false) =>

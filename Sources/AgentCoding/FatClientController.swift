@@ -4644,6 +4644,7 @@ final class RemoteHostWindow: NSWindow {
     private static let sidebarMaxWidth: CGFloat = 520
     private static let sidebarDefaultWidth: CGFloat = 264
     private static let sidebarWidthKey = "ac.remote.sidebarWidth"
+    private static let sidebarCollapsedKey = "ac.remote.sidebarCollapsed"
     // Collapse-to-rail (mirrors the local window): dragging the handle below
     // `sidebarMinWidth` snaps to a hierarchy-less icon rail; dragging back past
     // the minimum expands to `expandedSidebarWidth`.
@@ -5288,6 +5289,9 @@ final class RemoteHostWindow: NSWindow {
             ? min(storedSidebar, Self.sidebarMaxWidth) : Self.sidebarDefaultWidth
         expandedSidebarWidth = sidebarInitial
         sidebarWidthConstraint = sidebarHost.widthAnchor.constraint(equalToConstant: sidebarInitial)
+        // As the user left it.
+        controller.listModel.restoreMachineFolds()
+        setSidebarCollapsed(UserDefaults.standard.bool(forKey: Self.sidebarCollapsedKey), animated: false)
         sessionHeaderHeight = sessionHeaderSlot.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             sidebarHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -9057,6 +9061,7 @@ final class RemoteHostWindow: NSWindow {
     private func setSidebarCollapsed(_ collapsed: Bool, animated: Bool) {
         guard collapsed != sidebarCollapsed else { return }
         sidebarCollapsed = collapsed
+        UserDefaults.standard.set(collapsed, forKey: Self.sidebarCollapsedKey)
         controller.listModel.sidebarCollapsed = collapsed
         let target = collapsed ? Self.sidebarRailWidth : expandedSidebarWidth
         if animated {
