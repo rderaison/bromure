@@ -295,12 +295,17 @@ extension ACAppDelegate {
                      timeout: Int = 30) async throws -> [String: Any] {
         if let m = attachedMachines[profileID] { return try await m.hostFileOp(op, timeout: timeout) }
         // A copy under way: memory saver must not turn the VM off in it.
-        // Only a staged upload's pieces are followed by more (it ends with a
-        // rename, or a remove when it failed or was stopped).
-        let kind = op["op"] as? String ?? "", path = (op["archive"] ?? op["path"]) as? String ?? "", saver = MemorySaverMonitor.shared
-        let copying = ["write", "untar", "rename", "remove"].contains(kind)
-        if copying { saver.beginCopy(profileID, path) }
-        defer { if copying { saver.endCopy(profileID, path, more: kind == "write" && (op["staged"] as? Bool == true || op["offset"] != nil)) } }
+        let copy = MemorySaver.Copies.target(op), saver = MemorySaverMonitor.shared
+        if let copy {
+            saver.copies.begin(profileID, copy.path)
+            saver.noteBusy(profileID, MemorySaver.Copies.why)
+        }
+        defer {
+            if let copy {
+                saver.copies.end(profileID, copy.path, more: copy.more)
+                saver.noteBusy(profileID, MemorySaver.Copies.why)
+            }
+        }
         do {
             return try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
         } catch let e as GuestExecError where e.isDown {

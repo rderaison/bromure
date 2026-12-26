@@ -183,18 +183,28 @@ struct LargeUploadTests {
     }
 
     @Test("memory saver: a VM is kept for a piece that takes long, and for the next one")
-    @MainActor func keepsTheVM() {
-        let m = MemorySaverMonitor(), id = UUID()
+    func keepsTheVM() {
+        var m = MemorySaver.Copies(); let id = UUID()
         #expect(!m.isCopying(id))
-        m.beginCopy(id, "a")
+        m.begin(id, "a")
         #expect(m.isCopying(id, now: Date() + 3600))
-        m.endCopy(id, "a", more: true)
+        m.end(id, "a", more: true)
         #expect(m.isCopying(id, now: Date() + 200))
         #expect(!m.isCopying(id, now: Date() + 400))
-        m.beginCopy(id, "b"); m.endCopy(id, "b", more: false)   // b is in place, a isn't
-        #expect(m.isCopying(id))
-        m.beginCopy(id, "a"); m.endCopy(id, "a", more: false)
+        m.begin(id, "b"); m.end(id, "b", more: false)   // b is in place, a isn't
+        #expect(m.isCopying(id) && !m.isCopying(UUID()))
+        m.begin(id, "a"); m.end(id, "a", more: false)
         #expect(!m.isCopying(id))
+        m.begin(id, "a"); m.keep(only: [])
+        #expect(!m.isCopying(id))
+        // Which ops: an upload's own, a folder's by its archive; no reads.
+        typealias C = MemorySaver.Copies
+        #expect(C.target(["op": "write", "path": "p", "staged": true])?.more == true)
+        #expect(C.target(["op": "write", "path": "p", "append": true, "offset": 5])?.more == true)
+        #expect(C.target(["op": "write", "path": "p"])?.more == false)
+        #expect(C.target(["op": "untar", "path": "/home", "archive": "/tmp/a"])?.path == "/tmp/a")
+        #expect(C.target(["op": "rename", "path": "p", "dest": "d"])?.more == false)
+        #expect(C.target(["op": "read", "path": "p"]) == nil)
     }
 
     nonisolated private static func offMain(_ seen: Peek) -> FolderUpload.FileOp {

@@ -81,6 +81,10 @@ extension Daemon {
             if let r = try await offlineFileOp(profileID: profileID, op: op) { return r }
             throw guestUnavailableError(profileID)
         }
+        // A copy under way: memory saver must not turn the VM off in it.
+        let copy = MemorySaver.Copies.target(op)
+        if let copy { LinuxMemorySaver.noteCopy(profileID, copy, done: false) }
+        defer { if let copy { LinuxMemorySaver.noteCopy(profileID, copy, done: true) } }
         let o = try await l.shell.request(["file": op, "timeout": timeout], wait: .seconds(10),
                                           deadline: .seconds(timeout + 15))
         if let err = o["error"] as? String {
