@@ -9406,8 +9406,10 @@ _END_SESSIONS_CONTENT = r"""#!/bin/sh
 # They live in the guest agent's cgroup and outlive it on purpose
 # (KillMode=process, for its upgrades). Left to systemd's last step, one
 # that ignores SIGTERM held it for 90 s: the host cut the VM off first,
-# with the home still mounted and its last writes in memory only.
-CG=/sys/fs/cgroup/system.slice/bromure-agentd.service
+# with the home still mounted and its last writes in memory only. Under
+# the strict sandbox they run in its supervisor's cgroup instead, whose
+# unit isn't ordered against the mounts either.
+CGS="/sys/fs/cgroup/system.slice/bromure-agentd.service /sys/fs/cgroup/system.slice/bromure-sandboxd.service/bromure-sandbox"
 case "$(systemctl is-system-running 2>/dev/null)" in
     initializing|starting|running|degraded|maintenance) exit 0 ;;
 esac
@@ -9417,16 +9419,19 @@ while [ $i -lt 20 ]; do
     case "$(systemctl show -p MainPID --value bromure-agentd.service 2>/dev/null)" in ''|0) break ;; esac
     sleep 0.1; i=$((i + 1))
 done
-alive() { grep -q '^populated 1' "$CG/cgroup.events" 2>/dev/null; }
+alive() {
+    for cg in $CGS; do grep -q '^populated 1' "$cg/cgroup.events" 2>/dev/null && return 0; done
+    return 1
+}
 alive || exit 0
-for p in $(find "$CG" -name cgroup.procs -exec cat {} + 2>/dev/null); do
+for p in $(for cg in $CGS; do find "$cg" -name cgroup.procs -exec cat {} + 2>/dev/null; done); do
     kill -TERM "$p" 2>/dev/null; kill -CONT "$p" 2>/dev/null
 done
 i=0
 while [ $i -lt 30 ] && alive; do sleep 0.1; i=$((i + 1)); done
 if alive; then
     echo "bromure: ending what ignored SIGTERM"
-    echo 1 > "$CG/cgroup.kill"
+    for cg in $CGS; do [ -e "$cg/cgroup.kill" ] && echo 1 > "$cg/cgroup.kill"; done
     i=0
     while [ $i -lt 10 ] && alive; do sleep 0.1; i=$((i + 1)); done
 fi
