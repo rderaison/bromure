@@ -74,7 +74,8 @@ extension Daemon {
     /// One native file op (`{"file": {...}}`, the file browser's data plane)
     /// in the workspace's guest: agentd's reply as it came. The op failing
     /// in the guest throws with its error, as on macOS.
-    // @port ACAppDelegate.guestFileOp(profileID: Profile.ID, op: [String:Any], timeout: Int) h=1bde6da9bc05e611 @434955294
+    // partial: `wake` is the route's (DaemonVMRoutes.guestFileRoute -> startForCopy), not here: only that route sends it
+    // @port ACAppDelegate.guestFileOp(profileID: Profile.ID, op: [String:Any], timeout: Int) h=4ab93deed81cdc8c @cafe63b0b
     func guestFileOp(profileID: UUID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
         if let reply = try await LinuxMachines.fileOp(profileID: profileID, op: op, timeout: timeout) { return reply }
         guard let l = live.first(where: { $0.key.caseInsensitiveCompare(profileID.uuidString) == .orderedSame })?.value else {

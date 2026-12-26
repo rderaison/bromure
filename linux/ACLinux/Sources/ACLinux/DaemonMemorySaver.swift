@@ -120,7 +120,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=e7fd04dd35dc4527 @f97297b1d
+    // @port MemorySaverMonitor.tick() h=c862fdf360b79d35 @a6840e281
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
@@ -198,7 +198,7 @@ final class LinuxMemorySaver {
         }
     }
 
-    // @port MemorySaverMonitor.busyNow(_: Profile.ID, _: RunningSession, _: ACAppDelegate)
+    // @port MemorySaverMonitor.busyNow(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=aba7401245407e16 @a6840e281
     private func busyNow(_ v: Daemon.MemorySaverView) -> String? {
         Self.isCopying(v.id) ? MemorySaver.Copies.why : MemorySaver.busyReason(snapshot(v))
     }
@@ -221,7 +221,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: the stop is the daemon's shutdown (deleteVM, 20 s grace); the session list refreshed through reconcileSessions
-    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=b3b2943ea3430692 @76cd16fbe
+    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=37cd3b0391f8227f @a6840e281
     private func shutDown(_ id: UUID) async {
         // Looked at again after the probe's await: the setting may have been
         // turned off, a reboot or pause begun, a stop asked meanwhile.
