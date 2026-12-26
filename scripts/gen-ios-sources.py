@@ -117,6 +117,7 @@ SHARED = [
     "FileExplorer.swift",
     "ChunkedDownload.swift",  # the pipelined file reads FileExplorer and DisplayCards share
     "FolderUpload.swift",
+    "UploadQueue.swift",         # two uploads at a time, with their progress
     "ClaudeShip.swift",  # /ship & /steward model, used by shared Profile/AgentSessions (IOKit guarded)  # write(): atomic temp + rename upload (tar half is macOS-only)
     "FileExplorerViews.swift",
     "AutomationKanbanView.swift",
@@ -131,6 +132,7 @@ SHARED = [
     "Subagents.swift",           # the agents an agent started: the reader and its model
     "SubagentsPanel.swift",      # …and the panel that shows them
     "Teleport.swift",            # a session's branch to another workspace: what the host says of it
+    "TeleportCrossing.swift",    # …and one on its way to another server
     "TeleportView.swift",        # …and its window
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",

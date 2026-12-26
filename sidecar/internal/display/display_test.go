@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,7 +14,15 @@ import (
 
 func testServer(t *testing.T) (*server, string) {
 	home := t.TempDir()
-	return &server{&vpath.Mapper{Home: home, Temp: os.TempDir()}}, home
+	return &server{&vpath.Mapper{Home: home, Temp: os.TempDir(), Windows: runtime.GOOS == "windows"}}, home
+}
+
+// chat is a real path as the chat names it: POSIX (on Windows, Git Bash's).
+func (s *server) chat(p string) string {
+	if !s.m.Windows {
+		return p
+	}
+	return s.m.MustVirtual(p)
 }
 
 func write(t *testing.T, p string, n int) string {
@@ -50,16 +59,17 @@ func TestHandshake(t *testing.T) {
 
 func TestMediaAndFiles(t *testing.T) {
 	s, home := testServer(t)
-	png := write(t, filepath.Join(home, "shot.png"), 2048)
-	txt := write(t, filepath.Join(home, "a.txt"), 10)
+	png := s.chat(write(t, filepath.Join(home, "shot.png"), 2048))
+	txt := s.chat(write(t, filepath.Join(home, "a.txt"), 10))
+	dir := s.chat(home)
 	for _, c := range []struct {
 		tool, path string
 		ok         bool
 	}{
 		{"show_media", png, true}, {"show_media", "/home/ubuntu/shot.png", true},
 		{"show_media", txt, false}, {"show_media", "shot.png", false}, {"show_media", "", false},
-		{"show_media", home, false}, {"show_media", home + "/gone.png", false},
-		{"send_file", txt, true}, {"send_file", home, false},
+		{"show_media", dir, false}, {"show_media", dir + "/gone.png", false},
+		{"send_file", txt, true}, {"send_file", dir, false},
 	} {
 		if text, err := s.call(c.tool, map[string]any{"path": c.path}); (err == nil) != c.ok {
 			t.Errorf("%s %q: %q %v", c.tool, c.path, text, err)
@@ -72,7 +82,7 @@ func TestMediaAndFiles(t *testing.T) {
 
 func TestBudget(t *testing.T) {
 	s, home := testServer(t)
-	a, b := write(t, home+"/a.png", 2048), write(t, home+"/b.png", 2048)
+	a, b := s.chat(write(t, home+"/a.png", 2048)), s.chat(write(t, home+"/b.png", 2048))
 	s.keep(a, 3000)
 	s.keep(b, 3000)
 	if _, err := os.Stat(s.keptPath(a)); err == nil {

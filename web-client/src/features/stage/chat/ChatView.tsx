@@ -15,6 +15,8 @@ import { useRemote } from '../../../app/store';
 import type { AgentSession } from '../../../core/remote/types';
 import type { TranscriptItem } from '../transcript/types';
 import { ChatModel, dropImagePaths, notStagedText } from './model';
+import { StagingChips } from './StagingChips';
+import { runState, vmFor, workspaceFor } from '../../machines/util';
 import { layoutRows, isActivity, isHostAside, switchboardStrip, type Row, type LongMessage, type TurnChanges } from './rows';
 import { equal } from '../transcript/identity';
 import { analyzeSwitchboard, switchboardAliases, itemsIn, effectiveFilter, threadHeaders, threadInk, type ThreadedConversation, type SwitchboardThread } from './switchboard';
@@ -472,9 +474,10 @@ function ComposerArea({ model, session, accent, mode, placeholder: ph, restStatu
     const r = await model.send(raw, f);
     // A file couldn't be copied over: nothing was typed; the draft and its
     // files come back, saying which.
+    // Stopped: they come back as they were, nothing said.
     if (typeof r === 'object') {
       setText(t => [raw, t].filter(Boolean).join('\n\n')); setFiles(x => [...f, ...x]);
-      setNotice(notStagedText(r.notStaged));
+      setNotice(r.stopped ? null : notStagedText(r.notStaged, r.reason));
     }
   };
   // A paused session's composer takes files too: they go with the resume.
@@ -482,6 +485,11 @@ function ComposerArea({ model, session, accent, mode, placeholder: ph, restStatu
   const resumeWithFiles = (words: string, f: File[], onResuming: (on: boolean) => void = setResuming) => resumeFiles(words, f, {
     request: body => host.request<any>('POST', `/agent-sessions/${encodeURIComponent(session.id)}/resume`, body, { timeoutMs: 150_000, allowError: true }),
     setText, setFiles, setNotice, setResuming: onResuming, refreshSoon: () => host.refreshSoon(),
+    // Files too large to ride with the resume are copied in first: only
+    // into a workspace that's on.
+    workspaceRunning: () => runState(workspaceFor(host.state, session.profileID), vmFor(host.state, session.profileID)) === 'running',
+    stage: async fs => { const r = await model.stage(fs); return { ...r, stopped: !!r.stopped }; },
+    unstage: paths => { for (const path of paths) void host.guestFileOp(session.profileID, { op: 'remove', path }, 3600, 'bulk').catch(() => {}); },
   });
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!rows.length) return false;
@@ -533,6 +541,7 @@ function ComposerArea({ model, session, accent, mode, placeholder: ph, restStatu
         {notice && (
           <div className="chat-composer-notice"><SF name="exclamationmark.triangle.fill" size={11} color="var(--orange)" /><span>{notice}</span></div>
         )}
+        {snap.staging.length > 0 && <StagingChips jobs={snap.staging} onStop={() => model.stopStaging()} />}
         {files.length > 0 && <AttachmentChips files={files} onRemove={i => setFiles(fs => fs.filter((_, k) => k !== i))} />}
         <ChatComposer placeholder={placeholder} text={text} setText={setText} onSend={() => send()} accent={accent}
                       autofocus={live} busy={snap.sending || resuming} disabled={resuming} working={live && snap.working} onStop={() => model.interrupt()}

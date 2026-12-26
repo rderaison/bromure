@@ -362,7 +362,14 @@ func (s *server) keep(p string, budget int64) {
 			all = append(all, kept{filepath.Join(dir, it.Name()), info.ModTime(), info.Size()})
 		}
 	}
-	sort.Slice(all, func(i, j int) bool { return all[i].at.After(all[j].at) })
+	// The one just kept counts as the newest: a copy made in the same clock
+	// tick as another (Windows' is ~0.5 ms) can carry the same time.
+	sort.Slice(all, func(i, j int) bool {
+		if (all[i].path == dst) != (all[j].path == dst) {
+			return all[i].path == dst
+		}
+		return all[i].at.After(all[j].at)
+	})
 	var total int64
 	for _, k := range all {
 		total += k.size

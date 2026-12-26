@@ -39,9 +39,10 @@ final class PinnedTranscriptProvider: BeautifiedTranscriptProvider {
         catch { return .failure(error) }
     }
 
-    func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
-        guard let pane, let delegate = pane.acDelegate else { return nil }
-        return try? await delegate.guestFileOp(profileID: pane.profile.id, op: op, timeout: 30)
+    func guestFileOp(_ op: [String: Any]) async -> [String: Any]? { try? await fileOp(op) }
+    func fileOp(_ op: [String: Any]) async throws -> [String: Any] {
+        guard let pane, let delegate = pane.acDelegate else { throw GuestExecError.vmOff }
+        return try await delegate.guestFileOp(profileID: pane.profile.id, op: op, timeout: FolderUpload.seconds(for: op))
     }
 
     func isWorking() -> Bool {

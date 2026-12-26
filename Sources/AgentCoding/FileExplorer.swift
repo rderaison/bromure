@@ -204,7 +204,7 @@ final class FileExplorerModel {
     private var contextRepo: String?
     /// Folders unfolded in the tree (root-relative); each is listed on refresh.
     private(set) var expandedDirs: Set<String> = []
-    /// An upload or download in flight — the progress pill.
+    /// A download in flight — the progress pill.
     private(set) var transferText: String?
     /// Injected by the window: the guest file service (read/write/mkdir) —
     /// what makes dragging a file out and dropping one in work.
@@ -216,6 +216,7 @@ final class FileExplorerModel {
 
     var canGoUp: Bool { (root ?? "/") != "/" }
     var canTransfer: Bool { fileOpProvider != nil && root != nil && profileID != nil }
+    var canReceive: Bool { canTransfer && offline == nil }
     /// The profile whose guest the queries run in — changing VMs swaps this.
     private(set) var profileID: Profile.ID?
 
@@ -229,6 +230,18 @@ final class FileExplorerModel {
     /// A repository's `git status` failed (see `RepoGitPrograms.failedStatus`):
     /// its changes aren't marked — not "nothing changed".
     private(set) var statusFailed = false
+    /// The VM is off or suspended, and what shows was read from its disk: no git, so no
+    /// changes are marked, and nothing can be put in it.
+    enum Offline: Equatable {
+        case disk
+        /// It wasn't shut down cleanly: its last writes may be missing.
+        case unsettled
+        /// The same, its memory saved meanwhile.
+        case suspended
+    }
+    private(set) var offline: Offline?
+    /// The folders read from its disk, which doesn't change while it's off.
+    @ObservationIgnored private var offlineDirs: [String] = []
     /// Status reads in a row that got no answer.
     @ObservationIgnored private var statusMisses = 0
     /// The last listing, to redraw the tree when the status lands.
@@ -500,6 +513,8 @@ final class FileExplorerModel {
         statusOrigins = [:]
         statusFailed = false
         statusMisses = 0
+        offline = nil
+        offlineDirs = []
         listings = [:]
         expandedDirs = []
         selectedPath = nil
@@ -516,7 +531,7 @@ final class FileExplorerModel {
     /// link answers instead of being superseded forever.
     func pollRefresh() async {
         guard !refreshInFlight else { return }
-        await refresh()
+        await refresh(polled: true)
     }
 
     /// Re-list the folder (one level, plus every unfolded folder), then read
@@ -527,7 +542,7 @@ final class FileExplorerModel {
     /// listed, whatever git takes (or never answers) in a big repository.
     /// Both payloads are base64-wrapped in the guest: filenames are raw
     /// bytes, and one non-UTF-8 name must not poison the channel.
-    func refresh() async {
+    func refresh(polled: Bool = false) async {
         guard let root else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
@@ -544,6 +559,11 @@ final class FileExplorerModel {
             repoRoot = listed.toplevel
             repos = listed.repos
             listings = listed.byDir
+        } catch let e as GuestExecError where e.isDown && fileOpProvider != nil {
+            guard generation == refreshGeneration else { return }
+            if polled, let offline, (offline == .suspended) == e.isSuspended, offlineDirs == dirs { return }
+            await readFromDisk(root: root, dirs: dirs, suspended: e.isSuspended, generation: generation)
+            return
         } catch {
             guard generation == refreshGeneration else { return }
             loadError = error.localizedDescription
@@ -551,10 +571,12 @@ final class FileExplorerModel {
             return
         }
         // The marks of the last status stay until the new one is in.
-        rootNodes = Self.buildTree(root: root, listings: listings, expanded: expandedDirs, statuses: statuses)
+        rootNodes = builtNodes(root: root)
         truncated = false
         loadError = nil
         loading = false
+        offline = nil
+        offlineDirs = []
 
         var sections: [(toplevel: String, porcelain: String)] = []
         do {
@@ -579,13 +601,52 @@ final class FileExplorerModel {
         if selectedPath != nil { await loadDetail() }
     }
 
+    /// The same folders while the VM is off, from its disk: the file
+    /// service's `list`, which the host answers then (OfflineFiles).
+    private func readFromDisk(root: String, dirs: [String], suspended: Bool, generation: Int) async {
+        var byDir: [String: [(name: String, isDir: Bool)]] = [:]
+        var unsettled = false, cut = false, failure: String?
+        for dir in dirs {
+            do {
+                let r = try await fileOp(["op": "list", "path": dir, "offline": true])
+                unsettled = unsettled || r["unsettled"] as? Bool == true
+                cut = cut || r["truncated"] as? Bool == true
+                byDir[dir] = (r["entries"] as? [[String: Any]] ?? []).compactMap { e in
+                    guard let name = e["name"] as? String, name != ".git" else { return nil }
+                    return (name, e["dir"] as? Bool == true)
+                }
+            } catch {
+                // An unfolded folder that's gone only shows empty.
+                if dir == root { failure = error.localizedDescription }
+            }
+            guard generation == refreshGeneration, root == self.root else { return }
+            if failure != nil { break }
+        }
+        loading = false
+        let was = offline
+        offline = failure == nil ? (suspended ? .suspended : unsettled ? .unsettled : .disk) : nil
+        offlineDirs = failure == nil ? dirs : []
+        listings = byDir
+        statuses = [:]
+        statusOrigins = [:]
+        statusFailed = false
+        statusMisses = 0
+        rootNodes = Self.buildTree(root: root, listings: byDir, expanded: expandedDirs, statuses: [:])
+        truncated = cut
+        loadError = failure
+        if was == nil, offline != nil, selectedPath != nil {
+            detailMode = .preview
+            await loadDetail()
+        }
+    }
+
     private func setStatuses(_ mapped: [String: GitFileStatus],
                              _ origins: [String: (repo: String, path: String)], root: String) {
         let changed = mapped != statuses
         statuses = mapped
         statusOrigins = origins
         if changed {
-            rootNodes = Self.buildTree(root: root, listings: listings, expanded: expandedDirs, statuses: mapped)
+            rootNodes = builtNodes(root: root)
         }
     }
 
@@ -734,7 +795,15 @@ final class FileExplorerModel {
     /// selected since, and closing the pane would strand the partial file.
     private func transferOp(for profileID: Profile.ID) -> FolderUpload.FileOp? {
         guard let fileOpProvider else { return nil }
-        return { op in try await fileOpProvider(profileID, op) }
+        // From the disk of a VM that isn't on, as the listing was: also once
+        // the pane shows something else, or the VM went off since. A guest
+        // that's on takes no notice of it.
+        let fromDisk = offline != nil && self.profileID == profileID
+        return { [weak self] op in
+            var op = op
+            if fromDisk || (self?.offline != nil && self?.profileID == profileID) { op["offline"] = true }
+            return try await fileOpProvider(profileID, op)
+        }
     }
 
     /// Pull a file (root-relative) into the local cache; returns the local URL.
@@ -825,67 +894,106 @@ final class FileExplorerModel {
     }
 
     /// Copy files dropped from the Finder into the folder on show (or the
-    /// given root-relative folder), folders whole, chunked.
+    /// given root-relative folder), folders whole. They go through the app's
+    /// queue (`UploadQueue`: two at a time), each with its own row here from
+    /// the drop on.
     func receive(_ urls: [URL], into dir: String? = nil) {
-        guard let root, canTransfer, let profileID, let op = transferOp(for: profileID) else { return }
+        guard let root, canReceive, let profileID, let op = transferOp(for: profileID) else { return }
         let base = dir.map { (root as NSString).appendingPathComponent($0) } ?? root
-        Task { @MainActor in
+        for src in urls {
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: src.path, isDirectory: &isDir)
+            let folder = isDir.boolValue
+            let dest = (base as NSString).appendingPathComponent(src.lastPathComponent)
             var note: String?
-            for src in urls {
-                var isDir: ObjCBool = false
-                FileManager.default.fileExists(atPath: src.path, isDirectory: &isDir)
-                do {
-                    // A folder travels as one archive (`FolderUpload`).
+            // iOS: a picked file is readable only inside its scope, which it
+            // keeps until its turn has come and gone.
+            let scoped = src.startAccessingSecurityScopedResource()
+            UploadQueue.shared.add(name: src.lastPathComponent, isDirectory: folder, profileID: profileID, path: dest) { item in
+                guard folder else {
+                    try await FolderUpload.write(src, to: dest, label: src.lastPathComponent, op: op) { item.report($0) }
+                    return
+                }
+                // A folder travels as one archive (`FolderUpload`).
 #if os(macOS)
-                    if isDir.boolValue {
-                        let skipped = try await FolderUpload.upload(
-                            src, into: (base as NSString).appendingPathComponent(src.lastPathComponent),
-                            op: op, progress: { self.transferText = $0 })
-                        if skipped > 0 {
-                            note = String(format: NSLocalizedString(
-                                "%d items in “%@” weren't copied: they point outside the folder or aren't regular files.",
-                                comment: "files pane: unsafe entries skipped when unpacking a dropped folder"),
-                                skipped, src.lastPathComponent)
-                        }
-                        continue
-                    }
+                let skipped = try await FolderUpload.upload(src, into: dest, op: op) { item.report($0) }
+                if skipped > 0 {
+                    note = String(format: NSLocalizedString(
+                        "%d items in “%@” weren't copied: they point outside the folder or aren't regular files.",
+                        comment: "files pane: unsafe entries skipped when unpacking a dropped folder"),
+                        skipped, src.lastPathComponent)
+                }
+#else
+                try await Self.copyFolder(src, to: dest, op: op, item: item)
 #endif
-                    try await uploadItem(at: src, to: (base as NSString).appendingPathComponent(src.lastPathComponent),
-                                         isDirectory: isDir.boolValue, op: op)
-                } catch {
-                    note = error.localizedDescription
+            } done: { [weak self] why in
+                if scoped { src.stopAccessingSecurityScopedResource() }
+                guard let self else { return }
+                let said = why.flatMap { $0.isEmpty ? nil : $0 } ?? note
+                Task { @MainActor in
+                    if self.root != nil { await self.refresh() }
+                    // After the refresh, which clears the error line.
+                    if let said { self.uploadNote = said }
                 }
             }
-            transferText = nil
-            await refresh()
-            // After the refresh, which clears the error line.
-            if let note { loadError = note }
         }
+        uploadNote = nil
+        relist()
     }
 
-    private func uploadItem(at src: URL, to guestPath: String, isDirectory: Bool,
-                            op: @escaping FolderUpload.FileOp) async throws {
-        if isDirectory {
-            _ = try await op(["op": "mkdir", "path": guestPath])
-            let children = (try? FileManager.default.contentsOfDirectory(
-                at: src, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-            for child in children {
-                let childIsDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false
-                try await uploadItem(at: child, to: (guestPath as NSString).appendingPathComponent(child.lastPathComponent),
-                                     isDirectory: childIsDir, op: op)
+#if !os(macOS)
+    static func copyFolder(_ src: URL, to dest: String, op: @escaping FolderUpload.FileOp, item: UploadItem) async throws {
+        _ = try await op(["op": "mkdir", "path": dest])
+        for child in try FileManager.default.contentsOfDirectory(at: src, includingPropertiesForKeys: [.isDirectoryKey]) {
+            let to = (dest as NSString).appendingPathComponent(child.lastPathComponent)
+            if (try? child.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory ?? false {
+                try await copyFolder(child, to: to, op: op, item: item)
+            } else {
+                try await FolderUpload.write(child, to: to, label: child.lastPathComponent, op: op) { item.report($0) }
             }
-            return
         }
-        try await uploadFile(at: src, to: guestPath, label: src.lastPathComponent, op: op)
+    }
+#endif
+
+    /// What the last drop has to say (a copy that failed, items left out):
+    /// stays over the refreshes, until dismissed or the next drop.
+    var uploadNote: String?
+
+    /// The uploads into the machine on show.
+    var uploads: [UploadItem] { UploadQueue.shared.items.filter { $0.profileID == profileID } }
+
+    /// The upload on its way to `relPath`, if any.
+    func upload(at relPath: String) -> UploadItem? {
+        guard let root, !UploadQueue.shared.items.isEmpty else { return nil }
+        let path = (root as NSString).appendingPathComponent(relPath)
+        return UploadQueue.shared.items.first { $0.profileID == profileID && $0.path == path }
     }
 
-    /// One file, atomically onto `guestPath` (FolderUpload.write: a temp
-    /// file renamed over it once complete — a failed copy leaves a file
-    /// already there untouched).
-    private func uploadFile(at src: URL, to guestPath: String, label: String,
-                            op: @escaping FolderUpload.FileOp) async throws {
-        try await FolderUpload.write(src, to: guestPath, label: label, op: op,
-                                     progress: { [weak self] text in self?.transferText = text })
+    /// The listing as the pane shows it: what's being uploaded has its row
+    /// already, and the hidden file it fills meanwhile has none.
+    static func shown(_ listings: [String: [(name: String, isDir: Bool)]],
+                      uploads: [(path: String, isDir: Bool)]) -> [String: [(name: String, isDir: Bool)]] {
+        var out = listings.mapValues { $0.filter { !isStagingFile($0.name) } }
+        for u in uploads {
+            let dir = (u.path as NSString).deletingLastPathComponent, name = (u.path as NSString).lastPathComponent
+            guard let there = out[dir], !there.contains(where: { $0.name == name }) else { continue }
+            out[dir] = there + [(name, u.isDir)]
+        }
+        return out
+    }
+    /// `FolderUpload.write`'s temp file: ".bromure-<UUID>.part".
+    static func isStagingFile(_ name: String) -> Bool {
+        name.hasPrefix(".bromure-") && name.hasSuffix(".part") && name.utf8.count == 50
+    }
+
+    private func builtNodes(root: String) -> [FileNode] {
+        Self.buildTree(root: root, listings: Self.shown(listings, uploads: uploads.map { ($0.path, $0.isDirectory) }),
+                       expanded: expandedDirs, statuses: statuses)
+    }
+    /// The rows again, without asking the machine.
+    private func relist() {
+        guard let root, !listings.isEmpty else { return }
+        rootNodes = builtNodes(root: root)
     }
 
     /// The type a dragged-out file travels as. The receiver names the copy
@@ -1004,10 +1112,17 @@ final class FileExplorerModel {
                 scoped.scope = Self.mediaScope(profileID: profileID, stamp: stamp)
                 detail = .media(path: (root as NSString).appendingPathComponent(path), reader: scoped)
             } else {
-                let out = try await exec(
-                    "head -c \(Self.maxPreviewBytes + 1) \(qroot)/\(qpath) | base64 -w0")
+                let data: Data
+                if offline != nil {
+                    let r = try await fileOp(["op": "read", "path": (root as NSString).appendingPathComponent(path),
+                                              "offline": true, "offset": 0, "length": Self.maxPreviewBytes + 1])
+                    data = Data(base64Encoded: r["data"] as? String ?? "") ?? Data()
+                } else {
+                    let out = try await exec(
+                        "head -c \(Self.maxPreviewBytes + 1) \(qroot)/\(qpath) | base64 -w0")
+                    data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
+                }
                 guard generation == detailGeneration else { return }
-                let data = Data(base64Encoded: out.filter { !$0.isWhitespace }) ?? Data()
                 if data.count > Self.maxPreviewBytes {
                     detail = .tooLarge
                 } else if data.prefix(8192).contains(0) {

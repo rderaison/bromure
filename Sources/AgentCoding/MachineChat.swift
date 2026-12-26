@@ -64,8 +64,11 @@ final class MachineTranscriptProvider: BeautifiedTranscriptProvider {
     }
 
     func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
-        let timeout = (op["op"] as? String) == "untar" ? 600 : 30
-        return try? await machine?.hostFileOp(op, timeout: timeout)
+        try? await fileOp(op)
+    }
+    func fileOp(_ op: [String: Any]) async throws -> [String: Any] {
+        guard let machine else { throw GuestExecError.vmOff }
+        return try await machine.hostFileOp(op, timeout: FolderUpload.seconds(for: op))
     }
 }
 

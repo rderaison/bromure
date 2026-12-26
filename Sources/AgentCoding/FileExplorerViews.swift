@@ -111,6 +111,19 @@ struct FileExplorerPane: View {
             header
             Divider().opacity(0.5)
             worktreeBar
+            if let note = model.uploadNote {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Text(note).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button { model.uploadNote = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .help(NSLocalizedString("Dismiss", comment: "files pane"))
+                }
+                .font(.system(size: 10.5))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                Divider().opacity(0.5)
+            }
             content
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -122,7 +135,7 @@ struct FileExplorerPane: View {
         // Drop files from the Finder anywhere on the pane: they land in the
         // folder on show.
         .overlay {
-            if dropTargeted && model.canTransfer {
+            if dropTargeted && model.canReceive {
                 RoundedRectangle(cornerRadius: 8)
                     .strokeBorder(Color.accentColor, lineWidth: 2)
                     .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.06)))
@@ -131,7 +144,7 @@ struct FileExplorerPane: View {
             }
         }
         .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-            guard model.canTransfer else { return false }
+            guard model.canReceive else { return false }
             for provider in providers {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
@@ -301,6 +314,7 @@ struct FileExplorerPane: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            UploadsBadge(model: model)
             if !model.statuses.isEmpty {
                 Text("\(model.statuses.count)")
                     .font(.system(size: 10, weight: .semibold))
@@ -402,12 +416,36 @@ struct FileExplorerPane: View {
         statusFailed ? statusFailedText : "No changes"
     }
 
+    static func offlineText(_ o: FileExplorerModel.Offline) -> (short: String, full: String) {
+        let short = o == .suspended ? NSLocalizedString("VM suspended: files read from its disk", comment: "files pane")
+            : NSLocalizedString("VM off: files read from its disk", comment: "files pane")
+        switch o {
+        case .suspended:
+            return (short, NSLocalizedString("What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on.", comment: "files pane: the VM is suspended"))
+        case .disk:
+            return (short, NSLocalizedString("Changed files aren't marked, and nothing can be added, until the VM is on.", comment: "files pane: the VM is off"))
+        case .unsettled:
+            return (short, NSLocalizedString("The VM wasn't shut down cleanly: what it wrote last may be missing.", comment: "files pane: the VM is off"))
+        }
+    }
+
     private var tree: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
+                if let o = model.offline {
+                    let t = Self.offlineText(o)
+                    Label(t.short, systemImage: o == .disk ? "power" : o == .suspended ? "pause.circle" : "exclamationmark.triangle")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .help(t.full)
+                }
                 if model.changedOnly {
                     let changed = model.statuses.keys.sorted()
-                    if changed.isEmpty {
+                    if let o = model.offline {
+                        Text(Self.offlineText(o).full)
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .padding(8)
+                    } else if changed.isEmpty {
                         // A status that failed marks nothing: that isn't "no
                         // changes" — say what it is, as the list's headline.
                         Text(LocalizedStringKey(Self.changedEmptyText(statusFailed: model.statusFailed)))
@@ -452,7 +490,8 @@ struct FileExplorerPane: View {
                                 dragPath: item.node.isDirectory ? nil : dragPath(item.node.path), model: model,
                                 onDownload: (model.canTransfer && !item.node.isDirectory)
                                     ? { model.saveToDownloads(item.node.path) } : nil,
-                                onCopyPath: { copyPath(item.node.path) })
+                                onCopyPath: { copyPath(item.node.path) },
+                                upload: model.upload(at: item.node.path))
                     }
                 }
                 // (Already the headline of an empty changed-files list.)
@@ -502,6 +541,67 @@ struct FileExplorerPane: View {
     }
 }
 
+// MARK: - Uploads
+
+/// Under a file's icon: how much of it is copied. A view of its own, like
+/// the two below: a step of the copy redraws this, not the tree.
+private struct UploadIconBar: View {
+    let item: UploadItem
+    var body: some View { UploadBar(fraction: item.state == .queued ? 0 : item.fraction) }
+}
+
+/// A row's end while its file is copied: how much, or the way to stop it.
+private struct UploadRowEnd: View {
+    let item: UploadItem
+    let hovering: Bool
+    var body: some View {
+        #if os(macOS)
+        if hovering { stop } else { amount }
+        #else
+        HStack(spacing: 6) { amount; stop }
+        #endif
+    }
+    private var stop: some View {
+        Button { UploadQueue.shared.cancel(item) } label: {
+            Image(systemName: "xmark.circle.fill").font(.system(size: 10)).foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+        .help(NSLocalizedString("Stop Copying", comment: "file upload"))
+        .accessibilityLabel(NSLocalizedString("Stop Copying", comment: "file upload"))
+    }
+    @ViewBuilder private var amount: some View {
+        if item.state == .queued {
+            Image(systemName: "clock").font(.system(size: 9)).foregroundStyle(.tertiary)
+        } else if item.progress.phase == .waiting {
+            Image(systemName: "wifi.exclamationmark").font(.system(size: 9)).foregroundStyle(.orange)
+        } else if let f = item.fraction {
+            Text("\(Int(f * 100)) %").font(.system(size: 9.5)).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// In the header: the copies into this machine, wherever in it they go.
+private struct UploadsBadge: View {
+    let model: FileExplorerModel
+    var body: some View {
+        let all = model.uploads
+        if let first = all.first {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.up.circle")
+                Text("\(all.count)").monospacedDigit()
+            }
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .help(first.name + "\n" + first.detail)
+            .contextMenu {
+                Button(NSLocalizedString("Stop All Copies", comment: "files pane: uploads")) {
+                    for i in all { UploadQueue.shared.cancel(i) }
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Tree row
 
 private struct FileRow: View {
@@ -520,16 +620,22 @@ private struct FileRow: View {
     var model: FileExplorerModel? = nil
     var onDownload: (() -> Void)? = nil
     var onCopyPath: (() -> Void)? = nil
+    /// The copy on its way here.
+    var upload: UploadItem? = nil
     @State private var hovering = false
 
     var body: some View {
         rowBody
             .contentShape(Rectangle())
-            .onTapGesture(count: 2, perform: onDoubleTap)
-            .onTapGesture(perform: onTap)
+            // Not there yet: nothing to open.
+            .onTapGesture(count: 2) { if upload == nil { onDoubleTap() } }
+            .onTapGesture { if upload == nil { onTap() } }
             .onHover { hovering = $0 }
-            .help(name)
+            .help(upload.map { name + "\n" + $0.detail } ?? name)
             .contextMenu {
+                if let upload {
+                    Button(NSLocalizedString("Stop Copying", comment: "file upload")) { UploadQueue.shared.cancel(upload) }
+                }
                 if let onDownload {
                     Button(NSLocalizedString("Save to Downloads", comment: "files pane"), action: onDownload)
                 }
@@ -541,7 +647,7 @@ private struct FileRow: View {
                 }
             }
 #if os(macOS)
-            .modifier(FileDragOutGesture(relPath: dragPath, model: dragPath == nil ? nil : model))
+            .modifier(FileDragOutGesture(relPath: upload == nil ? dragPath : nil, model: dragPath == nil || upload != nil ? nil : model))
 #endif
     }
 
@@ -560,7 +666,12 @@ private struct FileRow: View {
                 Image(systemName: iconName)
                     .font(.system(size: 10))
                     .foregroundStyle(isDirectory ? Color.accentColor.opacity(0.8) : Color.secondary)
+                    .opacity(upload == nil ? 1 : 0.6)
                     .frame(width: 14)
+                    .padding(.bottom, upload == nil ? 0 : 4)
+                    .overlay(alignment: .bottom) {
+                        if let upload { UploadIconBar(item: upload).frame(width: 16, height: 3) }
+                    }
                 Text(name)
                     .font(.system(size: 11.5))
                     .foregroundStyle(nameColor)
@@ -568,7 +679,9 @@ private struct FileRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 2)
-                if let status {
+                if let upload {
+                    UploadRowEnd(item: upload, hovering: hovering)
+                } else if let status {
                     Text(status.badge)
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(status.tint)

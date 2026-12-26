@@ -795,8 +795,15 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         } else if !wait, pumpPaused {
             pumpPaused = false
             src.resume()
+            // Linux's libdispatch doesn't fire a resumed source again for
+            // bytes (or an EOF) that were already waiting: a reply written
+            // whole and closed would stall here. Read on now, after this.
+            if let resumePump { ioQueue.async(execute: resumePump) }
         }
     }
+
+    /// Reads the pumped fd after a pause (set in attach; ioQueue only).
+    private var resumePump: (() -> Void)?
 
     /// A suspended source must be resumed before it's cancelled/released
     /// (libdispatch traps on releasing a suspended object).
@@ -1000,8 +1007,10 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
             master = fd
             childPID = pid
             let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: ioQueue)
-            src.setEventHandler { [weak self] in self?.pumpReadable(fd, channel: channel, pid: pid) }
+            let pump: () -> Void = { [weak self] in self?.pumpReadable(fd, channel: channel, pid: pid) }
+            src.setEventHandler(handler: pump)
             readSource = src
+            resumePump = pump
             src.resume()
             updateReadPump()
             flushPending()
@@ -1401,6 +1410,7 @@ final class SSHPTYSessionHandler: ChannelDuplexHandler, @unchecked Sendable {
         pendingInbound = []
         outBuffer = []
         cancelReadSource()
+        resumePump = nil   // it holds the channel
         writeSource?.cancel()
         writeSource = nil
         if master >= 0 { LibC.close(master) }

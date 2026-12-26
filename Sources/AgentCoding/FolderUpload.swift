@@ -17,39 +17,177 @@ enum FolderUpload {
 
     typealias FileOp = ([String: Any]) async throws -> [String: Any]
 
-    /// Raw bytes per write — the base64 stays under the guest's request cap.
+    /// Raw bytes per write, at most — the base64 stays under the guest's
+    /// request cap. A copy starts smaller and grows with the link (`Pace`).
     private static let chunkBytes = 6 * 1024 * 1024
+
+    /// How far a copy is.
+    struct Progress: Equatable, Sendable {
+        enum Phase: Sendable { case packing, copying, unpacking, waiting }
+        var phase: Phase
+        var done: Int64 = 0
+        var total: Int64 = 0
+        /// 0…1; nil while there's nothing to count.
+        var fraction: Double? {
+            guard phase == .copying || phase == .waiting else { return nil }
+            return total > 0 ? min(1, Double(done) / Double(total)) : nil
+        }
+    }
+    typealias OnProgress = @MainActor (Progress) -> Void
+
+    /// Seconds a file op may take: the size of a file or a folder decides,
+    /// not how long an answer usually takes. A piece on a slow uplink, an
+    /// archive of many gigabytes to unpack.
+    static func seconds(for op: [String: Any]) -> Int {
+        switch op["op"] as? String {
+        case "write": return 180
+        case "untar", "rename", "remove": return 3600
+        default: return 30
+        }
+    }
+
+    /// How long a copy waits for a link that dropped. Counted in tries, not
+    /// by the clock: a laptop that slept, or a phone app that was in the
+    /// background, still gets all of them.
+    struct Patience: Sendable {
+        /// Seconds before each new try.
+        var pauses: [Double]
+        static let standard = Patience(pauses: [1, 2, 4, 8] + Array(repeating: 15, count: 19))   // 5 minutes
+    }
+    @TaskLocal static var patience = Patience.standard
+
+    /// The link's trouble, not an answer: the same request may succeed in a
+    /// moment. What the guest itself refused (a full disk, no permission)
+    /// never is.
+    static func isTransient(_ error: Error) -> Bool {
+        #if !BROMURE_LINUX
+        if error is ControlClient.ClientError { return true }
+        #endif
+        switch error as? GuestExecError {
+        case .connectionFailed, .busy: return true
+        case .commandFailed(_, let said):
+            // The same, met by the server on its side of the link.
+            let said = said.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [GuestExecError.connectionFailed, .busy].contains { $0.errorDescription == said }
+        default: return false
+        }
+    }
+
+    /// Raw bytes per piece, following the link: on a slow one a piece must
+    /// not take minutes (nothing would move on screen, and a cut would lose
+    /// more), on a fast one small pieces waste round trips.
+    struct Pace {
+        private(set) var bytes = 1024 * 1024
+        mutating func took(_ seconds: Double) {
+            if seconds < 1.5 { bytes = min(FolderUpload.chunkBytes, bytes * 2) }
+            else if seconds > 8 { bytes = max(256 * 1024, bytes / 2) }
+        }
+    }
+
+    /// The machine hasn't the room: said before the copy, not hours into it.
+    struct NoRoom: LocalizedError {
+        let name: String, need: Int64, free: Int64
+        var errorDescription: String? {
+            func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+            return String(format: NSLocalizedString("Not enough room for “%@”: it needs %@, and the machine has %@ free.",
+                                                    comment: "file upload: name, size, free space"), name, size(need), size(free))
+        }
+    }
+    /// Smaller copies aren't worth asking about.
+    private static let roomCheckBytes: Int64 = 64 * 1024 * 1024
+
+    private static func checkRoom(_ need: Int64, in dir: String, name: String, op: FileOp) async throws {
+        // An agent without `space` can't say: the copy finds out.
+        guard need >= roomCheckBytes, let r = try? await op(["op": "space", "path": dir]),
+              let free = (r["free"] as? NSNumber)?.int64Value, free < need else { return }
+        throw NoRoom(name: name, need: need, free: free)
+    }
+
+    /// `path` removed, also when the copy was cancelled.
+    private static func discard(_ path: String, op: @escaping FileOp) async {
+        await Task { _ = try? await op(["op": "remove", "path": path]) }.value
+    }
+
+    private static func size(of url: URL) -> Int64 {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+    }
+
+    /// Files that go ahead of a session's start or resume, whose own request
+    /// they don't fit: into the drop folder, their guest paths back.
+    static func landAhead(_ files: [DroppedFile], op: @escaping FileOp) async throws -> [String] {
+        _ = try await op(["op": "mkdir", "path": GuestDrop.baseDir])
+        let stamp = GuestDrop.stamp()
+        var paths: [String] = []
+        for (i, f) in files.enumerated() {
+            let path = GuestDrop.path(index: i, name: "\(stamp)_\(f.name)")
+            try await land(f, at: path, op: op)
+            if f.isImage { DropImageStore.store(f.data, for: path) }
+            paths.append(path)
+        }
+        return paths
+    }
+
+    /// Whether `files` need that: a big one, a folder (its size isn't known
+    /// until it's packed), or too much together.
+    static func goAhead(_ files: [DroppedFile], message: String?) -> Bool {
+        files.contains { $0.file != nil || $0.folder != nil }
+            || files.reduce(0) { $0 + DroppedFile.encodedLength(Int($1.byteCount)) } > ResumeDelivery.encodedBudget(message: message)
+    }
+
+    /// A dropped file at `path`, a name of its own nothing else uses: read
+    /// from where it is a piece at a time, whatever its size. What a failed
+    /// copy left is removed.
+    static func land(_ f: DroppedFile, at path: String, op: @escaping FileOp,
+                     progress: OnProgress? = nil) async throws {
+        #if os(macOS) || BROMURE_LINUX
+        if let folder = f.folder { try await upload(folder, into: path, op: op, progress: progress); return }
+        if f.packedFolder { try await unpack(f.data, into: path, op: op); return }
+        #endif
+        do {
+            if let file = f.file {
+                try await checkRoom(size(of: file), in: (path as NSString).deletingLastPathComponent, name: f.name, op: op)
+                try await writeChunks(.file(file), to: path, op: op, progress: progress)
+            } else {
+                try await writeChunks(.data(f.data), to: path, op: op, progress: progress)
+            }
+        } catch {
+            await discard(path, op: op)
+            throw error
+        }
+    }
 
 #if os(macOS) || BROMURE_LINUX   // tar runs as a Process: the iOS/visionOS clients share only write()
     /// The contents of `src` into `guestDir` (created if need be). Returns
     /// how many entries the guest refused to unpack (links pointing outside
     /// the folder, devices…). `progress` gets a line to show while it runs.
     @discardableResult
-    static func upload(_ src: URL, into guestDir: String, op: FileOp,
-                       progress: ((String) -> Void)? = nil) async throws -> Int {
+    static func upload(_ src: URL, into guestDir: String, op: @escaping FileOp,
+                       progress: OnProgress? = nil) async throws -> Int {
         let name = src.lastPathComponent
-        progress?(String(format: NSLocalizedString("Packing %@…",
-                                                   comment: "a dropped folder is being archived"), name))
+        await progress?(Progress(phase: .packing))
         let archive = try await tarball(of: src)
         defer { try? FileManager.default.removeItem(at: archive) }
         let guestArchive = "/tmp/bromure-drop-\(UUID().uuidString).tgz"
         // A fresh name, owner-only while it fills and until it's unpacked
         // (CWE-200): nothing to stage it beside.
         do {
-            try await writeChunks(archive, to: guestArchive, label: name, op: op, progress: progress, staged: true)
+            let need = size(of: archive)
+            try await checkRoom(need, in: "/tmp", name: name, op: op)
+            try await checkRoom(need, in: (guestDir as NSString).deletingLastPathComponent, name: name, op: op)
+            try await writeChunks(.file(archive), to: guestArchive, op: op, progress: progress, staged: true)
         } catch {
-            _ = try? await op(["op": "remove", "path": guestArchive])
+            await discard(guestArchive, op: op)
             throw error
         }
-        progress?(String(format: NSLocalizedString("Unpacking %@…",
-                                                   comment: "a dropped folder is being unpacked in the VM"), name))
+        await progress?(Progress(phase: .unpacking))
         do {
             let resp = try await op(["op": "untar", "path": guestDir, "archive": guestArchive])
             return resp["skippedCount"] as? Int ?? 0
         } catch {
             // An agent without `untar` (a server not yet updated) — or one
             // that failed to unpack: copy it the slow way.
-            _ = try? await op(["op": "remove", "path": guestArchive])
+            await discard(guestArchive, op: op)
+            try Task.checkCancellation()
             try await loose(src, to: guestDir, op: op, progress: progress)
             return 0
         }
@@ -72,9 +210,12 @@ enum FolderUpload {
     enum TooLarge: Error { case archive }
 
     /// A folder `packed` elsewhere, unpacked into `guestDir`.
-    static func unpack(_ archive: Data, into guestDir: String, op: FileOp) async throws {
+    static func unpack(_ archive: Data, into guestDir: String, op: @escaping FileOp) async throws {
         let guestArchive = "/tmp/bromure-drop-\(UUID().uuidString).tgz"
-        for w in GuestDrop.writeOps(guestPath: guestArchive, data: archive, staged: true) { _ = try await op(w) }
+        do { try await writeChunks(.data(archive), to: guestArchive, op: op, progress: nil, staged: true) } catch {
+            await discard(guestArchive, op: op)
+            throw error
+        }
         _ = try await op(["op": "untar", "path": guestDir, "archive": guestArchive])
     }
 
@@ -83,8 +224,10 @@ enum FolderUpload {
     private static func tarball(of src: URL) async throws -> URL {
         let out = FileManager.default.temporaryDirectory
             .appendingPathComponent("bromure-drop-\(UUID().uuidString).tgz")
-        return try await Task.detached(priority: .userInitiated) {
-            let p = Process()
+        // Cancelled while it packs a big folder: tar stops too.
+        let p = Process()
+        return try await withTaskCancellationHandler {
+          try await Task.detached(priority: .userInitiated) {
             p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
             p.arguments = ["-czf", out.path] + Self.tarNoMetadataFlags + ["-C", src.path, "."]
             var env = ProcessInfo.processInfo.environment
@@ -98,11 +241,15 @@ enum FolderUpload {
             p.waitUntilExit()
             guard p.terminationStatus == 0 else {
                 try? FileManager.default.removeItem(at: out)
+                if p.terminationReason == .uncaughtSignal { throw CancellationError() }
                 throw GuestExecError.commandFailed(
                     exitCode: Int(p.terminationStatus), stderr: String(decoding: err, as: UTF8.self))
             }
             return out
-        }.value
+          }.value
+        } onCancel: {
+            if p.isRunning { p.terminate() }
+        }
     }
 #endif
 
@@ -113,9 +260,10 @@ enum FolderUpload {
     /// removes the temp file. A guest agent too old for `rename` is refused
     /// (GuestTooOld) without `guestPath` ever being written; a destination
     /// whose DIRECTORY we may not write gets a direct write — see below.
-    static func write(_ src: URL, to guestPath: String, label: String, op: FileOp,
-                      progress: ((String) -> Void)?) async throws {
+    static func write(_ src: URL, to guestPath: String, label: String, op: @escaping FileOp,
+                      progress: OnProgress?) async throws {
         let dir = (guestPath as NSString).deletingLastPathComponent
+        try await checkRoom(size(of: src), in: dir, name: label, op: op)
         // Fixed length, whatever the destination's name: a name near the
         // 255-byte component limit is valid, and must not become an invalid
         // temp name (ENAMETOOLONG).
@@ -128,13 +276,13 @@ enum FolderUpload {
         do {
             // Owner-only while it fills (CWE-200): the file it replaces may
             // be private. `rename` gives it its final mode.
-            try await writeChunks(src, to: tmp, label: label, op: { spec in
+            try await writeChunks(.file(src), to: tmp, op: { spec in
                 let result = try await op(spec)
                 if (spec["op"] as? String) == "write" { tmpCreated = true }
                 return result
             }, progress: progress, staged: true)
         } catch {
-            _ = try? await op(["op": "remove", "path": tmp])
+            await discard(tmp, op: op)
             // Writing a file does not need write access to its directory, but
             // CREATING a sibling of it does. A group-writable file in someone
             // else's directory is the ordinary case: the direct write this
@@ -151,15 +299,43 @@ enum FolderUpload {
         }
         if viaTmp {
             do {
-                _ = try await op(["op": "rename", "path": tmp, "dest": guestPath])
+                try await putInPlace(tmp, guestPath, op: op)
                 return
             } catch {
-                _ = try? await op(["op": "remove", "path": tmp])
+                await discard(tmp, op: op)
                 guard ("\(error) " + error.localizedDescription).localizedCaseInsensitiveContains("unknown file op") else { throw error }
             }
             throw GuestTooOld(name: (guestPath as NSString).lastPathComponent)
         }
-        try await writeChunks(src, to: guestPath, label: label, op: op, progress: progress)
+        try await writeChunks(.file(src), to: guestPath, op: op, progress: progress)
+    }
+
+    /// The last step of a copy. The answer may be lost to the link after the
+    /// guest did it: asked again, it then finds no temp file — which is its
+    /// own doing, so the file is in place.
+    private static func putInPlace(_ tmp: String, _ dest: String, op: FileOp) async throws {
+        var pauses = patience.pauses[...], asked = false
+        while true {
+            do {
+                _ = try await op(["op": "rename", "path": tmp, "dest": dest])
+                return
+            } catch {
+                if asked, !isTransient(error), isMissing(error) { return }
+                guard isTransient(error), let pause = pauses.popFirst() else { throw error }
+                asked = true
+                try await Task.sleep(nanoseconds: UInt64(pause * 1e9))
+            }
+        }
+    }
+
+    /// "No such file", as bromure-agentd.py (Python), a Mac Sidecar
+    /// (strerror) or a Windows one says it — read from the start, before any
+    /// path in it.
+    private static func isMissing(_ error: Error) -> Bool {
+        // (A Windows one names the step before: "chmod: The system cannot…".)
+        let said = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "^(chmod|rename): ", with: "", options: .regularExpression)
+        return ["[errno 2]", "no such file", "the system cannot find"].contains { said.hasPrefix($0) }
     }
 
     /// A guest without `rename` (its agent predates it: a Bromure host older
@@ -207,33 +383,82 @@ enum FolderUpload {
                           options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// One file, chunked: a truncating first write, then appends. `staged`:
-    /// an upload's staging file, created owner-only.
-    private static func writeChunks(_ src: URL, to guestPath: String, label: String, op: FileOp,
-                                    progress: ((String) -> Void)?, staged: Bool = false) async throws {
-        guard let handle = try? FileHandle(forReadingFrom: src) else { return }
-        defer { try? handle.close() }
-        var first = true
+    /// Foundation's copies of a piece go at once: kept until the task next
+    /// waits, a big file's added up to all of it in memory.
+    private static func drained<T>(_ work: () throws -> T) rethrows -> T {
+        #if canImport(ObjectiveC)
+        return try autoreleasepool(invoking: work)
+        #else
+        return try work()
+        #endif
+    }
+
+    /// Where the bytes come from.
+    private enum Source {
+        case file(URL), data(Data)
+    }
+
+    /// One file, a piece at a time: a truncating first write, then each piece
+    /// at its place (`offset`). Only one piece is in memory, whatever the
+    /// size. A piece whose answer never came is sent again — once the guest
+    /// has shown it takes a place (`size` in its answers): one that only
+    /// appends would hold it twice, so there the copy fails, as it did.
+    /// `staged`: an upload's staging file, created owner-only.
+    private static func writeChunks(_ src: Source, to guestPath: String, op: FileOp,
+                                    progress: OnProgress?, staged: Bool = false) async throws {
+        var handle: FileHandle?
+        let total: Int64
+        switch src {
+        case .file(let url):
+            // Not readable is an error, never an empty file.
+            handle = try FileHandle(forReadingFrom: url)
+            total = size(of: url)
+        case .data(let d): total = Int64(d.count)
+        }
+        defer { try? handle?.close() }
         var sent: Int64 = 0
+        var pace = Pace()
+        var first = true, placed = false
+        await progress?(Progress(phase: .copying, total: total))
         while true {
-            let data = handle.readData(ofLength: chunkBytes)
-            if data.isEmpty && !first { break }
-            var w: [String: Any] = ["op": "write", "path": guestPath,
-                                    "data": data.base64EncodedString(), "append": !first]
-            if staged && first { w["staged"] = true }
-            _ = try await op(w)
-            sent += Int64(data.count)
-            progress?(String(format: NSLocalizedString("Copying %@ in… %@", comment: ""), label,
-                             ByteCountFormatter.string(fromByteCount: sent, countStyle: .file)))
+            try Task.checkCancellation()
+            let (count, encoded) = try drained { () throws -> (Int, String) in
+                let data: Data
+                switch src {
+                case .file: data = try handle?.read(upToCount: pace.bytes) ?? Data()
+                case .data(let d):
+                    let from = d.startIndex + Int(sent)
+                    data = d.subdata(in: from..<min(d.endIndex, from + pace.bytes))
+                }
+                return (data.count, data.base64EncodedString())
+            }
+            if count == 0 && !first { break }
+            var w: [String: Any] = ["op": "write", "path": guestPath, "data": encoded, "append": !first]
+            if first { if staged { w["staged"] = true } } else { w["offset"] = sent }
+            var pauses = patience.pauses[...]
+            while true {
+                let begun = ProcessInfo.processInfo.systemUptime
+                do {
+                    let reply = try await op(w)
+                    if first { placed = reply["size"] != nil }
+                    pace.took(ProcessInfo.processInfo.systemUptime - begun)
+                    break
+                } catch {
+                    guard first || placed, isTransient(error), let pause = pauses.popFirst() else { throw error }
+                    await progress?(Progress(phase: .waiting, done: sent, total: total))
+                    try await Task.sleep(nanoseconds: UInt64(pause * 1e9))
+                }
+            }
+            sent += Int64(count)
+            await progress?(Progress(phase: .copying, done: sent, total: max(total, sent)))
             first = false
-            if data.count < chunkBytes { break }
         }
     }
 
 #if os(macOS) || BROMURE_LINUX
     /// The file-by-file copy: a folder per mkdir, a file per write.
-    private static func loose(_ src: URL, to guestDir: String, op: FileOp,
-                              progress: ((String) -> Void)?) async throws {
+    private static func loose(_ src: URL, to guestDir: String, op: @escaping FileOp,
+                              progress: OnProgress?) async throws {
         _ = try await op(["op": "mkdir", "path": guestDir])
         let children = (try? FileManager.default.contentsOfDirectory(
             at: src, includingPropertiesForKeys: [.isDirectoryKey])) ?? []

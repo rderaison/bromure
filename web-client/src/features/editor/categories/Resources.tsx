@@ -14,6 +14,8 @@ import { RadioGroup, Stepper, relativeAge } from './FoldersKit';
 import { MAX_HOME_GB, existingHomeGB, homeBounds } from '../homeSize';
 import { useRemote } from '../../../app/store';
 import { composing } from '../../../ui/keys';
+import { useBaseImage } from '../../machines/BaseImageUpdates';
+import { diskStatus } from '../../machines/baseImage';
 
 const REMOTE_HELP = 'Erasing and restoring storage is done on the server.';
 
@@ -28,6 +30,10 @@ export function ResourcesPane() {
   });
   useEffect(() => { refreshStorage(); }, [refreshStorage, row]);
   const real = mode === 'workspace' && storage;
+  // A server with base-image updates says where this disk stands (Base
+  // Image details' state on the Mac).
+  const bi = useBaseImage(host);
+  const baseLine = mode === 'workspace' ? diskStatus(bi.doc?.workspaces.find(w => w.id === workspaceID?.toLowerCase()), bi.doc?.current ?? null) : null;
   const memory = val<number>(doc, 'memoryGB');
   const network = val<'nat' | 'bridged'>(doc, 'networkMode');
   return (
@@ -36,7 +42,7 @@ export function ResourcesPane() {
         <Headline>Storage</Headline>
         <Caption>Three layers stack to make this workspace's environment. The bottom is shared and immutable; the top two are yours and can be erased independently.</Caption>
         {real
-          ? <StorageStack s={storage!} />
+          ? <StorageStack s={storage!} baseLine={baseLine} />
           : <Caption>Storage controls only apply to real workspaces. They appear in each workspace's editor when you create or edit one.</Caption>}
       </div>
 
@@ -99,11 +105,11 @@ function HomeSize({ storage, setting, saved, onChange }: {
   );
 }
 
-function StorageStack({ s }: { s: StorageInfo }) {
+function StorageStack({ s, baseLine }: { s: StorageInfo; baseLine?: string | null }) {
   const homeImage = s.hasHome && s.homeIsImage;
   const homeMeta = !s.hasHome ? 'Not yet created.'
     : s.homeModified ? `Active ${relativeAge(new Date(s.homeModified))}.` : 'Quiet — no recent activity.';
-  const diskMeta = !s.hasDisk ? 'Not yet cloned.' : s.baseVersion ? `Cloned from base v${s.baseVersion}.` : 'Cloned from base.';
+  const diskMeta = !s.hasDisk ? 'Not yet cloned.' : baseLine ?? (s.baseVersion ? `Cloned from base v${s.baseVersion}.` : 'Cloned from base.');
   const baseParts: string[] = [];
   if (s.baseVersion) baseParts.push(`v${s.baseVersion}`);
   if (s.baseBuildDate) baseParts.push(`built ${new Date(s.baseBuildDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`);

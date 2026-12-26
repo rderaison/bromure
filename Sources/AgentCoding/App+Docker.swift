@@ -248,7 +248,9 @@ extension ACAppDelegate {
     /// one uses.
     @MainActor func automationGuestFileOp(idOrName: String, op: [String: Any],
                                           timeout: Int) async -> [String: Any] {
-        guard let id = resolveRunningSessionID(idOrName) else {
+        // Off, its files can still be read (guestFileOp).
+        guard let id = resolveRunningSessionID(idOrName)
+                ?? (GuestExecError.answeredOff(op) ? UUID(uuidString: idOrName).flatMap { u in profiles.first { $0.id == u }?.id } : nil) else {
             return ["error": "VM not running: \(idOrName)"]
         }
         do {

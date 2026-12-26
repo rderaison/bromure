@@ -64,6 +64,8 @@ final class RemoteHostController {
     private(set) var hostTakesAttachments = false
     /// The host teleports sessions for its clients (`teleport` in `/state`).
     private(set) var hostTeleports = false
+    /// …and an attached machine's, and to and from another server.
+    private(set) var hostTeleportsAcross = false
     /// The agents and Models providers the host knows, as its /state lists them.
     private(set) var hostOffer = HostOffer(agents: nil, providers: nil)
     /// The window asked for the host's history (kept while the host synced
@@ -1425,6 +1427,8 @@ final class RemoteHostController {
         if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
         let teleports = snapshot["teleport"] as? Bool == true
         if teleports != hostTeleports { hostTeleports = teleports }
+        let across = snapshot["teleportAcross"] as? Bool == true
+        if across != hostTeleportsAcross { hostTeleportsAcross = across }
         // Only when present: a partial snapshot must not wipe the clusters.
         if let kube = snapshot["kubeClusters"] as? [String: Any] { applyKubeClusters(kube) }
         applySessions(snapshot["agentSessions"] as? [Any])
@@ -2254,6 +2258,16 @@ final class RemoteHostController {
                       attachments: [DroppedFile] = [], room: UUID? = nil,
                       instructions: String? = nil) async -> UUID? {
         let host = self.host
+        var message = message, attachments = attachments
+        do {
+            if let copied = try await copiedAhead(attachments, message: message, into: profileID) {
+                message = ([message ?? ""] + copied).filter { !$0.isEmpty }.joined(separator: " ")
+                attachments = []
+            }
+        } catch {
+            lastStartError = error.localizedDescription
+            return nil
+        }
         var body: [String: Any] = ["profile": profileID.uuidString, "tool": tool.rawValue, "cwd": cwd]
         if let instructions, !instructions.isEmpty { body["instructions"] = instructions }
         if let room { body["room"] = room.uuidString }
@@ -2310,11 +2324,45 @@ final class RemoteHostController {
         send("POST", "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/\(action)", body: body)
     }
 
+    /// Files too big to travel in a start's or a resume's own request (the
+    /// server takes 16 MB), copied into the machine before it: their guest
+    /// paths, for the message. nil: they fit. The machine must be on —
+    /// `BigFilesNeedMachine` says so when it isn't.
+    private func copiedAhead(_ files: [DroppedFile], message: String?, into id: Profile.ID) async throws -> [String]? {
+        guard FolderUpload.goAhead(files, message: message) else { return nil }
+        do { try checkGuestReachable(id) } catch {
+            // Off: a folder may still fit the request, packed (which says
+            // so when it doesn't).
+            guard FolderUpload.goAhead(files.filter { $0.folder == nil }, message: message) else { return nil }
+            throw BigFilesNeedMachine()
+        }
+        let token = beginOutgoing()
+        defer { endOutgoing(token) }
+        return try await FolderUpload.landAhead(files) {
+            try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0))
+        }
+    }
+    struct BigFilesNeedMachine: LocalizedError {
+        var errorDescription: String? {
+            NSLocalizedString("These files are too big to send while the workspace is off. Start the workspace, then try again.",
+                              comment: "session start failure")
+        }
+    }
+
     /// POST /agent-sessions/{id}/resume with the composer's files, followed
     /// to the host's answer: a sleeping session's composer here takes files
     /// (pasted, dropped, or brought from its live chat when it paused), and
     /// the text-only `sessionCommand` resume dropped them without a word.
     func resumeSession(_ id: UUID, message: String, files: [DroppedFile]) async -> ResumeDelivery {
+        var message = message, files = files
+        if let profileID = sessionStore.session(id)?.profileID {
+            do {
+                if let copied = try await copiedAhead(files, message: message, into: profileID) {
+                    message = ([message] + copied).filter { !$0.isEmpty }.joined(separator: " ")
+                    files = []
+                }
+            } catch { return .failed }
+        }
         guard let body = await ResumeDelivery.body(message: message, files: files) else { return .failed }
         let host = self.host
         let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/resume"
@@ -2455,10 +2503,24 @@ final class RemoteHostController {
         return resp.map { ($0.status, $0.json) }
     }
 
-    /// Whether `s` can be teleported from here: a workspace's session, not a
-    /// plain machine's.
+    /// POST /agent-sessions/{id}/teleport (Teleport.swift). A block of a
+    /// repository goes over the bulk lane, with the time it takes.
+    func teleport(_ id: UUID, _ body: [String: Any]) async -> [String: Any]? {
+        guard ["block", "put"].contains(body["op"] as? String) else {
+            return await sessionRequest(id, "teleport", body: body)?.json
+        }
+        let host = self.host
+        let path = "/agent-sessions/\(ControlClient.encodeSegment(id.uuidString))/teleport"
+        return try? await Task.detached(priority: .userInitiated) {
+            try RemoteTransport.bulkClient(for: host).request("POST", path, body: body, recvTimeoutSeconds: 90)
+        }.value.json
+    }
+
+    /// Whether `s` can be teleported from here. A plain machine's needs a
+    /// host that takes one.
     func teleports(_ s: AgentSession) -> Bool {
-        hostTeleports && !s.isArchived && !s.isSwitchboard && hostOffer.machines[s.profileID] == nil
+        hostTeleports && !s.isArchived && !s.isSwitchboard
+            && (hostTeleportsAcross || hostOffer.machines[s.profileID] == nil)
     }
 
     /// POST /agent-sessions/{id}/worktree — a new session in a git worktree
@@ -3474,13 +3536,24 @@ final class RemoteHostController {
     /// Run one native file op in the remote guest — the remote file browser's
     /// data plane (upload/download/list/delete as base64 JSON over the tunnel).
     func guestFileOp(_ id: Profile.ID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
-        try checkGuestReachable(id)
+        // Off or suspended, the server reads its files from its disk (OfflineFiles).
+        do { try checkGuestReachable(id) } catch let e as GuestExecError
+            where e.isDown && GuestExecError.answeredOff(op, suspended: e.isSuspended) {}
         let host = self.host
         let path = "/vms/\(seg(id))/file"
+        #if os(macOS)
+        if op["op"] as? String == "read", (op["offset"] as? NSNumber)?.int64Value ?? 0 > 0 { cloud?.downloaded = Date() }
+        #endif
         let resp = try await Task.detached(priority: .userInitiated) {
-            try RemoteTransport.bulkClient(for: host)
-                .request("POST", path, body: ["op": op, "timeout": timeout],
-                         recvTimeoutSeconds: timeout + 5)
+            // Uploads on a connection of their own: the chat's and the
+            // panes' requests would queue behind their megabytes.
+            // Its megabytes of JSON gone with it: a big file is thousands.
+            try autoreleasepool {
+                try RemoteTransport.bulkClient(for: host, lane: op["op"] as? String == "write" ? RemoteTransport.uploadLane
+                                                                                              : RemoteTransport.bulkLane)
+                    .request("POST", path, body: ["op": op, "timeout": timeout],
+                             recvTimeoutSeconds: timeout + 5)
+            }
         }.value
         if let err = resp.json["error"] as? String {
             throw GuestExecError.commandFailed(exitCode: 1, stderr: err)
@@ -3540,6 +3613,10 @@ final class RemoteHostController {
                 item = DroppedFile(name: f.name, data: data, isImage: false, packedFolder: true)
             }
             #endif
+            if f.file != nil {
+                guard let read = f.inlined(upTo: answerAttachmentLimit - total) else { return nil }
+                item = read
+            }
             total += item.data.count
             guard total <= answerAttachmentLimit else { return nil }
             wire.append(item.wireDictionary)
@@ -4192,13 +4269,18 @@ final class RemoteTranscriptProvider: BeautifiedTranscriptProvider {
         await controller.typeIntoPane(workspaceID, target: target, text: text)
     }
 
-    func guestFileOp(_ op: [String: Any]) async -> [String: Any]? {
-        // Unpacking a dropped folder can take a while on a big one.
-        let timeout = (op["op"] as? String) == "untar" ? 600 : 30
+    func guestFileOp(_ op: [String: Any]) async -> [String: Any]? { try? await fileOp(op) }
+    func fileOp(_ op: [String: Any]) async throws -> [String: Any] {
         let controller = controller, workspaceID = workspaceID
-        return await controller.bulkPriority.foreground {
-            try? await controller.guestFileOp(workspaceID, op: op, timeout: timeout)
+        // A long copy isn't what background reads step aside for: they'd
+        // wait for all of it.
+        if op["op"] as? String == "write" {
+            return try await controller.guestFileOp(workspaceID, op: op, timeout: FolderUpload.seconds(for: op))
         }
+        return try await controller.bulkPriority.foreground { () async -> Result<[String: Any], Error> in
+            do { return .success(try await controller.guestFileOp(workspaceID, op: op, timeout: FolderUpload.seconds(for: op))) }
+            catch { return .failure(error) }
+        }.get()
     }
 
     /// Working — unless the server says the session is asking the user
@@ -5131,9 +5213,7 @@ final class RemoteHostWindow: NSWindow {
         // remote file browser window.
         fileExplorerModel.fileOpProvider = { [weak self] id, op in
             guard let self else { throw GuestExecError.vmNotRunning }
-            // Unpacking a dropped folder can take a while on a big one.
-            let timeout = (op["op"] as? String) == "untar" ? 600 : 30
-            return try await self.controller.guestFileOp(id, op: op, timeout: timeout)
+            return try await self.controller.guestFileOp(id, op: op, timeout: FolderUpload.seconds(for: op))
         }
         let filePane = FileExplorerPane(
             model: fileExplorerModel, listModel: controller.listModel,
@@ -5549,6 +5629,24 @@ final class RemoteHostWindow: NSWindow {
     /// opened on General (Finding: "Remote protection cells lose their
     /// requested pane while the editor loads"). An editor already open is
     /// brought forward and switched, as this Mac's is.
+    /// This server, for a session of another one's.
+    var teleportServer: TeleportServer {
+        let c = controller
+        return TeleportServer(id: c.host.id, name: c.host.name, request: { await c.teleport($0, $1) },
+                              open: { [weak self] in self?.showTeleported($0) },
+                              settings: { [weak self] in self?.openTeleportSettings($0, $1) })
+    }
+
+    private func showTeleported(_ new: UUID) {
+        makeKeyAndOrderFront(nil)
+        if controller.sessionStore.session(new) != nil { selectSession(new) }
+        else { pendingSelectSessionID = new; controller.pollOnce() }
+    }
+
+    private func openTeleportSettings(_ id: UUID, _ fix: TeleportFix) {
+        openWorkspaceSettings(id, category: fix == .models ? .localModels : .credentials)
+    }
+
     func openWorkspaceSettings(_ id: Profile.ID, category: EditorCategory) {
         openWorkspaceSettings(id, initialCategory: category)
     }
@@ -7291,15 +7389,10 @@ final class RemoteHostWindow: NSWindow {
             teleport: { [weak self] id in
                 guard let c = self?.controller, let s = c.sessionStore.session(id), c.teleports(s) else { return nil }
                 return { [weak self] in
-                    TeleportWindow.show(s, request: { await c.sessionRequest(id, "teleport", body: $0)?.json },
-                                        open: { [weak self] new in
-                        guard let self else { return }
-                        self.makeKeyAndOrderFront(nil)
-                        if c.sessionStore.session(new) != nil { self.selectSession(new) }
-                        else { self.pendingSelectSessionID = new; c.pollOnce() }
-                    }, settings: { [weak self] pid, fix in
-                        self?.openWorkspaceSettings(pid, category: fix == .models ? .localModels : .credentials)
-                    })
+                    TeleportWindow.show(s, others: { (NSApp.delegate as? ACAppDelegate)?.teleportServers(besides: c.host.id) ?? [] },
+                                        request: { await c.teleport(id, $0) },
+                                        open: { [weak self] in self?.showTeleported($0) },
+                                        settings: { [weak self] in self?.openTeleportSettings($0, $1) })
                 }
             },
             newWorktree: { [weak self] id, req in

@@ -127,15 +127,17 @@ See [Troubleshooting](17-troubleshooting.mdx) if a machine fails to start repeat
 
 ## Teleport
 
-Teleport moves work to another workspace: Bromure copies the session's branch, with its edits, and starts a fresh agent there. The original session stays as it is.
+Teleport moves work to another workspace, on the same Bromure or on another one you're connected to: Bromure copies the session's branch, with its edits, and starts a fresh agent there. The original session stays as it is.
 
-Right-click an idle session whose folder is the root of a Git project, or open its **…** menu, and choose **Teleport…**. It works in the app that holds the workspaces, from another Mac, on an iPhone or iPad, and in the web client; the host needs Bromure 5.8 or later. The host makes the copy itself, so neither the repository nor any credential passes through the device you're using. Sessions on a Mac or PC with Bromure Sidecar can't be teleported.
+Right-click an idle session whose folder is the root of a Git project, or open its **…** menu, and choose **Teleport…**. It works in the app that holds the workspaces, from another Mac, on an iPhone or iPad, and in the web client; the host needs Bromure 5.8 or later. The host makes the copy itself, so neither the repository nor any credential passes through the device you're using. The session can also be on a Mac or PC attached with Bromure Sidecar, which has to be online; it can only be teleported *from* there, never to it.
 
-1. **Where to**: pick a workspace. **Best fit** marks the one with the most memory and the least work under way. One that's asleep is woken. A workspace that has no model set up for the agent says so: **Models…** opens its settings.
-2. **Credentials it needs**: the saved credentials the new session should find there. Those matching the project's HTTPS remotes are already on; turn off what it won't need, for example for a public repository. When a workspace has none for a service, **Copy…** gives it its own copy, with the same approval settings, which stays there even if you don't teleport. **Settings…** opens the workspace's credentials instead. Provider logins, SSH keys, AWS SSO sessions and kubeconfigs aren't offered for copying.
+1. **Where to**: pick a workspace. **Best fit** marks the one with the most memory and the least work under way. One that's asleep is woken. The workspaces of the other servers you have open are listed too, under each server's name, except on an iPhone or iPad. A workspace that has no model set up for the agent says so: **Models…** opens its settings.
+2. **Credentials it needs**: the saved credentials the new session should find there. Those matching the project's HTTPS remotes are already on; turn off what it won't need, for example for a public repository. When a workspace has none for a service, **Copy…** gives it its own copy, with the same approval settings, which stays there even if you don't teleport. **Settings…** opens the workspace's credentials instead. Provider logins, SSH keys, AWS SSO sessions and kubeconfigs aren't offered for copying. From another server, or from a Mac or PC with Bromure Sidecar, no credential is ever copied: the list says what's missing, and **Settings…** is where you add it.
 3. **First message**: what the fresh agent should do. **Add Recent Conversation** adds the last few messages, for you to edit.
 
 Then choose **Teleport…** and confirm. You can close the window while it copies. The new session opens when it's done.
+
+Two servers can't reach each other, so between them the copy passes through the computer you're using, which keeps none of it: keep Bromure (or its browser tab) open until it's done. Both servers need Bromure 5.8 or later.
 
 AC copies the current branch and its reachable history, staged and unstaged
 changes and nonignored new files into a fresh checkout. It verifies the

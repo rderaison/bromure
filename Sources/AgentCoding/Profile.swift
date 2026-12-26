@@ -2354,27 +2354,22 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// the staging API key").
     public var comments: String
 
-    /// VM RAM allocation in GB. New profiles default via
-    /// `Profile.defaultMemoryGB()` (sized to the host); user can bump
+    /// VM RAM allocation in GB: `Profile.defaultMemoryGB` for a new
+    /// workspace, whatever the host has; user can bump
     /// up to 32 in the editor for memory-hungry agents/builds.
     public var memoryGB: Int
     /// Runtime-only, never saved: RAM in MB for a managed machine smaller
     /// than 1 GB (the messaging connector). Wins over `memoryGB` when set.
     public var memoryMB: Int? = nil
 
-    /// Sensible default RAM for a new profile, scaled to host memory.
-    /// Same tier idea as the browser, bumped one notch since agent
-    /// loads (npm, rust, model context windows) eat more than Chromium:
-    ///   <16 GB host → 2 GB VM (an 8 GB Mac: room left for macOS and a second VM)
-    ///   <18 GB host → 4 GB VM
-    ///   <36 GB host → 6 GB VM
-    ///   ≥36 GB host → 8 GB VM
-    public static func defaultMemoryGB(hostBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
+    /// A new workspace's RAM, on every host.
+    public static let defaultMemoryGB = 2
+
+    /// What it was up to 5.6, by the host's RAM. Saved in the preferences
+    /// template along with everything else, chosen or not (`loadTemplate`).
+    static func formerDefaultMemoryGB(hostBytes: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int {
         let hostGB = hostBytes / (1024 * 1024 * 1024)
-        if hostGB < 16 { return 2 }
-        if hostGB < 18 { return 4 }
-        if hostGB < 36 { return 6 }
-        return 8
+        return hostGB < 16 ? 2 : hostGB < 18 ? 4 : hostGB < 36 ? 6 : 8
     }
 
     /// Render this workspace's terminal natively on the host (libghostty
@@ -2613,7 +2608,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         agentReach: [UUID]? = nil,
         color: ProfileColor = .blue,
         comments: String = "",
-        memoryGB: Int = Profile.defaultMemoryGB(),
+        memoryGB: Int = Profile.defaultMemoryGB,
         nativeTerminal: Bool = true,
         networkMode: NetworkMode = .nat,
         bridgedInterfaceID: String? = nil,
@@ -4129,6 +4124,12 @@ public final class ProfileStore {
     /// behaviour without ambiguity.
     public static let templateID = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
 
+    /// Beside the profile's own keys in the template's file.
+    private struct TemplateMarks: Codable {
+        /// `memoryGB` is what the user saw and saved, not an old default.
+        var memoryChosen: Bool?
+    }
+
     /// Load the user's preferences template, or a factory default if
     /// none has been saved yet. Always returns a valid Profile —
     /// downstream code can treat the template like any other profile.
@@ -4137,6 +4138,12 @@ public final class ProfileStore {
         if let data = try? Data(contentsOf: templateURL),
            let decoded = try? JSONDecoder.iso8601().decode(Profile.self, from: data) {
             template = decoded
+            // Saved before the default was 2 GB, with the size it gave this
+            // host: not a choice. Any other size was one.
+            if (try? JSONDecoder().decode(TemplateMarks.self, from: data))?.memoryChosen != true,
+               template.memoryGB == Profile.formerDefaultMemoryGB() {
+                template.memoryGB = Profile.defaultMemoryGB
+            }
         } else {
             template = Profile(
                 id: Self.templateID,
@@ -4175,7 +4182,11 @@ public final class ProfileStore {
         // The template's finish choice is the app-wide default the board
         // reads without decrypting the template (see TaskFinish.appDefault).
         TaskFinish.appDefault = stripped.taskFinish ?? .merge
-        let data = try JSONEncoder.iso8601().encode(stripped)
+        var data = try JSONEncoder.iso8601().encode(stripped)
+        if var doc = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            doc["memoryChosen"] = true
+            data = try JSONSerialization.data(withJSONObject: doc)
+        }
         try fm.createDirectory(at: templateURL.deletingLastPathComponent(),
                                withIntermediateDirectories: true)
         try data.write(to: templateURL, options: .atomic)

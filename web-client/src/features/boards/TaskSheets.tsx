@@ -14,6 +14,7 @@ import { UpDownGlyph, ChevronDownGlyph, BranchGlyph, Switch2Glyph, PersonCircleF
 import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf, movedOn, rebaseDraft } from './model';
 import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments, hostSaysAttachments,
          saveTaskWithFiles } from './attachments';
+import { inlineAttachments } from '../stage/chat/stageFiles';
 import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
@@ -413,7 +414,8 @@ export function AssignTaskSheet({ task, choices, finishWithPR, setFinishWithPR, 
   );
 }
 
-interface Dropped { name: string; data: string; isImage: boolean; size: number }
+/** Read only when the answer goes, a slice at a time (inlineAttachments). */
+interface Dropped { name: string; file: File; isImage: boolean; size: number; url?: string }
 const ANSWER_LIMIT = 11 * 1024 * 1024;
 
 export function TaskAnswerSheet({ host, task, onClose }: { host: RemoteHost; task: CodingTask; onClose: () => void }) {
@@ -433,21 +435,22 @@ export function TaskAnswerSheet({ host, task, onClose }: { host: RemoteHost; tas
     setSending(true); setError(null);
     const body: any = { text: reply.trim() };
     if (task.pendingAskID) body.ask = task.pendingAskID;
-    if (files.length) body.attachments = files.map(f => ({ name: f.name, data: f.data, isImage: f.isImage }));
     try {
+      if (files.length) {
+        try { body.attachments = await inlineAttachments(files.map(f => f.file)); }
+        catch { setError("A file couldn't be read (moved or deleted since it was added?). Remove it and send again."); setSending(false); return; }
+      }
       const r = await host.request('POST', `/tasks/${seg(task.id)}/answer`, body, { timeoutMs: 180_000 } as any);
       if (r?.ok === true) { onClose(); return; }
       setError(r?.error ?? task.lastError ?? "The answer couldn't be sent.");
     } catch (e: any) { setError(e?.message ?? "The answer couldn't be sent."); }
     setSending(false);
   };
-  const addFiles = async (list: FileList) => {
-    const out: Dropped[] = [];
-    for (const f of Array.from(list)) {
-      const buf = new Uint8Array(await f.arrayBuffer());
-      let s = ''; for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000));
-      out.push({ name: f.name, data: btoa(s), isImage: f.type.startsWith('image/'), size: buf.length });
-    }
+  const addFiles = (list: FileList) => {
+    const out: Dropped[] = Array.from(list).map(f => {
+      const isImage = f.type.startsWith('image/');
+      return { name: f.name, file: f, isImage, size: f.size, url: isImage ? URL.createObjectURL(f) : undefined };
+    });
     setFiles(x => [...x, ...out]);
   };
   return (
@@ -488,7 +491,7 @@ function AttachmentChips({ files, onRemove }: { files: Dropped[]; onRemove: (i: 
     <div className="bx-ans-chips">
       {files.map((f, i) => (
         <div key={i} className="bx-ans-chip" title={f.name}>
-          {f.isImage ? <img src={`data:image/*;base64,${f.data}`} alt="" />
+          {f.url ? <img src={f.url} alt="" />
             : <div className="bx-ans-chip-ph"><SF name="doc.text" size={18} /><span>{f.name}</span></div>}
           <button className="bx-ans-chip-x" title="Remove attachment" onClick={() => onRemove(i)}><SF name="xmark" size={7.5} weight={700} /></button>
         </div>

@@ -1,4 +1,5 @@
 import Foundation
+import CACLinuxShims
 import NIOConcurrencyHelpers
 
 /// What the shared agent-session engine asks of its host (macOS: the app
@@ -73,9 +74,11 @@ extension Daemon {
     /// One native file op (`{"file": {...}}`, the file browser's data plane)
     /// in the workspace's guest: agentd's reply as it came. The op failing
     /// in the guest throws with its error, as on macOS.
-    // @port ACAppDelegate.guestFileOp(profileID: Profile.ID, op: [String:Any], timeout: Int) h=4d1e47b2461cd211 @d3ebbda2
+    // @port ACAppDelegate.guestFileOp(profileID: Profile.ID, op: [String:Any], timeout: Int) h=1bde6da9bc05e611 @434955294
     func guestFileOp(profileID: UUID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
+        if let reply = try await LinuxMachines.fileOp(profileID: profileID, op: op, timeout: timeout) { return reply }
         guard let l = live.first(where: { $0.key.caseInsensitiveCompare(profileID.uuidString) == .orderedSame })?.value else {
+            if let r = try await offlineFileOp(profileID: profileID, op: op) { return r }
             throw guestUnavailableError(profileID)
         }
         let o = try await l.shell.request(["file": op, "timeout": timeout], wait: .seconds(10),
@@ -84,6 +87,41 @@ extension Daemon {
             throw GuestCommandError.failed(exitCode: o["exit_code"] as? Int ?? 1, stderr: err)
         }
         return o
+    }
+
+    /// `list` and `read` for a workspace that is off or suspended, from its home image
+    /// and its shared folders (OfflineFiles). A shared folder is judged as
+    /// at a start (ShareRules), and opened as one is: never through a link,
+    /// and checked by what was opened. nil: another op, a workspace that
+    /// isn't either (or is suspended, and the disk wasn't asked for), or no
+    /// home image.
+    // partial: the VM dir's home.img (no homeModel check); shares judged (ShareRules) and opened without links, as at a start
+    // @port ACAppDelegate.offlineFileOp(profileID: Profile.ID, op: [String:Any]) h=0184a9e262dfa6ae @434955294
+    private func offlineFileOp(profileID: UUID, op: [String: Any]) async throws -> [String: Any]? {
+        guard let rec = registry.find(profileID.uuidString.lowercased()),
+              rec.state == .stopped || rec.state == .suspended,
+              GuestExecError.answeredOff(op, suspended: rec.state == .suspended), !rec.managed, let profile = existingProfile(for: rec) else { return nil }
+        let image = vmDir(rec.id) + "/home.img"
+        guard FileManager.default.fileExists(atPath: image) else { return nil }
+        let pin = sharePin(rec), names = SessionDisk.sharedFolders(profile.folderPaths).map(\.mountName)
+        // One refused refuses the start: then none is read here either.
+        let judged = (try? judgedShareFolders(rec)) ?? []
+        let shares = names.enumerated().map { i, name in
+            OfflineFiles.Share(name: name) {
+                guard judged.indices.contains(i) else { return -1 }
+                let fd = acl_open_dir_nofollow(judged[i])
+                guard fd >= 0 else { return -1 }
+                do { try pin(judged[i], fd) } catch { close(fd); return -1 }
+                return fd
+            }
+        }
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                try OfflineFiles.reply(op, image: image, shares: shares)
+            }.value
+        } catch {
+            throw GuestCommandError.failed(exitCode: 1, stderr: error.localizedDescription)
+        }
     }
 
     /// Boots the workspace's VM if it isn't running (macOS: startProfile,

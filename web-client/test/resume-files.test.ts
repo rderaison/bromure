@@ -22,17 +22,18 @@ function composer(text: string, files: File[], answer: () => Promise<any>) {
 
 const file = (name = 'a.txt') => new File([new Uint8Array([104, 105])], name, { type: 'text/plain' });
 /** A file whose bytes come when `release` is called (or fail with `fail`). */
+// Files are read a slice at a time: the slice's bytes are what's slow or gone.
 const slow = (name = 'slow.txt') => {
   const f = new File([new Uint8Array([104, 105])], name, { type: 'text/plain' });
-  const real = f.arrayBuffer.bind(f);
+  const realSlice = f.slice.bind(f);
   let release!: () => void, fail!: () => void;
   const gate = new Promise<void>((ok, no) => { release = ok; fail = () => no(new DOMException('gone', 'NotReadableError')); });
-  Object.defineProperty(f, 'arrayBuffer', { value: async () => { await gate; return real(); } });
+  Object.defineProperty(f, 'slice', { value: (a?: number, b?: number) => ({ arrayBuffer: async () => { await gate; return realSlice(a, b).arrayBuffer(); } }) });
   return { f, release: () => release(), fail: () => fail() };
 };
 const gone = (name = 'gone.png') => {
-  const f = new File([], name, { type: 'image/png' });
-  Object.defineProperty(f, 'arrayBuffer', { value: () => Promise.reject(new DOMException('The requested file could not be read', 'NotReadableError')) });
+  const f = new File([new Uint8Array([1, 2])], name, { type: 'image/png' });
+  Object.defineProperty(f, 'slice', { value: () => ({ arrayBuffer: () => Promise.reject(new DOMException('The requested file could not be read', 'NotReadableError')) }) });
   return f;
 };
 

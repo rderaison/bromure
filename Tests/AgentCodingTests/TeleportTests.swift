@@ -3,14 +3,6 @@ import Testing
 @testable import bromure_ac
 
 struct TeleportPlanTests {
-    @Test func transferFitsGuestCommand() {
-        // Budget for the encoded payload alone. A raw block of 60 KiB
-        // used to expand to 80 KiB and fail on the first guest write.
-        let encoded = Data(repeating: 0xff, count: TeleportRelay.teleportBlockSize).base64EncodedString()
-        #expect(encoded.utf8.count <= 16 * 1024)
-        #expect(!encoded.isEmpty)
-    }
-
     @Test func readyOnesOnlyBestFirst() {
         func at(_ running: Bool, _ busy: Int, _ ram: Int, issue: String? = nil, missing: Bool = false) -> TeleportPlan.Destination {
             .init(id: UUID(), name: "VM", memoryGB: ram, running: running, busy: busy, open: busy, issue: issue,
@@ -38,9 +30,9 @@ struct TeleportVMTests {
         let source = UUID(), target = UUID()
         let socket = try #require(env["BROMURE_TEST_TELEPORT_SOCKET"])
         let client = ControlClient(socketPath: socket)
-        let relay = TeleportRelay { id, command, timeout in
-            let name = id == source ? names[0] : names[1]
-            let response = try client.request("POST", "/vms/\(ControlClient.encodeSegment(name))/exec",
+        func name(_ id: UUID) -> String { ControlClient.encodeSegment(id == source ? names[0] : names[1]) }
+        let relay = TeleportRelay(exec: { id, command, timeout in
+            let response = try client.request("POST", "/vms/\(name(id))/exec",
                                               body: ["command": command, "timeout": timeout], recvTimeoutSeconds: timeout + 5)
             guard response.status == 200, response.json["exitCode"] as? Int == 0,
                   let out = response.json["stdout"] as? String else {
@@ -48,7 +40,14 @@ struct TeleportVMTests {
                               userInfo: [NSLocalizedDescriptionKey: response.json["stderr"] as? String ?? "Guest exec failed"])
             }
             return out
-        }
+        }, file: { id, op in
+            let response = try client.request("POST", "/vms/\(name(id))/file", body: op, recvTimeoutSeconds: 65)
+            guard response.status == 200 else {
+                throw NSError(domain: "TeleportVMTests", code: response.status,
+                              userInfo: [NSLocalizedDescriptionKey: response.json["error"] as? String ?? "Guest file op failed"])
+            }
+            return response.json
+        })
         let boot = "cat /proc/sys/kernel/random/boot_id"
         let first = try await relay.exec(source, boot, 10)
         let second = try await relay.exec(target, boot, 10)
@@ -253,6 +252,8 @@ private final class FolderHost: TeleportHost {
     var status: AgentStatus = .done
     var commands = 0
     var applied: [UUID] = []
+    /// Seconds an install takes on top.
+    var slow = 0
 
     init() { store = ProfileStore(rootDir: root.appendingPathComponent("profiles")) }
 
@@ -265,6 +266,7 @@ private final class FolderHost: TeleportHost {
         guard up[profileID] == true else { throw CocoaError(.fileReadUnknown) }
         commands += 1
         let home = home(profileID).path
+        if slow > 0, command.contains(" install /tmp/") { try await Task.sleep(nanoseconds: UInt64(slow) * 1_000_000_000) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.environment = ["HOME": home, "PATH": ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin",
@@ -281,12 +283,34 @@ private final class FolderHost: TeleportHost {
         return String(decoding: data, as: UTF8.self)
     }
 
-    func teleportUp(_ id: UUID) -> Bool? { up[id] }
+    /// The one that is an attached Mac.
+    var machine: UUID?
+    func teleportMachine(_ id: UUID) -> TeleportMachine? { id == machine ? .init(name: "MacBook", connected: up[id] == true) : nil }
+    func teleportUp(_ id: UUID) -> Bool? { id == machine ? nil : up[id] }
     func subscribedProviders(for profile: Profile) -> Set<ModelProvider> { signedIn }
     func tabAgentStatus(profileID: UUID, window: Int) -> AgentStatus? { status }
     func applyLiveEditToRunningSession(_ new: Profile) { applied.append(new.id) }
 
-    func guestFileOp(profileID: UUID, op: [String: Any], timeout: Int) async throws -> [String: Any] { [:] }
+    func guestFileOp(profileID: UUID, op: [String: Any], timeout: Int) async throws -> [String: Any] {
+        guard up[profileID] == true else { throw CocoaError(.fileReadUnknown) }
+        let home = home(profileID).path
+        let path = try #require(op["path"] as? String).replacingOccurrences(of: "/tmp/teleport-", with: home + "/teleport-")
+            .replacingOccurrences(of: "/home/ubuntu", with: home)
+        switch op["op"] as? String {
+        case "remove": try FileManager.default.removeItem(atPath: path); return ["ok": true]
+        case "read":
+            let f = try FileHandle(forReadingFrom: URL(fileURLWithPath: path)); defer { try? f.close() }
+            let offset = try #require(op["offset"] as? Int), length = try #require(op["length"] as? Int)
+            try f.seek(toOffset: UInt64(offset))
+            return ["data": (try f.read(upToCount: length) ?? Data()).base64EncodedString()]
+        default:
+            let f = try FileHandle(forWritingTo: URL(fileURLWithPath: path)); defer { try? f.close() }
+            try f.seekToEnd()
+            let text = try #require(op["data"] as? String)
+            try f.write(contentsOf: try #require(Data(base64Encoded: text)))
+            return ["ok": true]
+        }
+    }
     func fetchSessionTranscript(_ s: AgentSession) async -> String? { nil }
     func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool { false }
     func pushCodexAuth(profileID: UUID) async -> Bool { true }
@@ -299,7 +323,7 @@ private final class FolderHost: TeleportHost {
     func tabsModel(for id: UUID) -> TabsModel? { nil }
     func chatIsWorking(profileID: UUID, window: Int) -> Bool? { nil }
     func requestCloseTab(index: Int, profileID: UUID) {}
-    func isAttachedMachine(_ id: UUID) -> Bool { false }
+    func isAttachedMachine(_ id: UUID) -> Bool { id == machine }
     func sessionRecord(_ id: UUID) -> AgentSession? { teleportSessions?.store.session(id) }
     func attachedMachineExec(sessionID id: UUID, command: String, timeout: Int) async throws -> String? { nil }
     func codingTaskOwnsLiveTab(profileID: UUID, branch: String) -> Bool { false }
@@ -454,5 +478,220 @@ struct TeleportEngineTests {
         #expect(x.engine.runs.count == 1)
         // The window opened again shows it.
         #expect(try await plan(x).going?.run.uuidString == a["run"] as? String)
+    }
+
+    // MARK: Attached machines, and other servers
+
+    /// What a session left behind: only its own files.
+    private func leftovers(_ h: FolderHost, _ id: UUID) -> [String] {
+        var isDir: ObjCBool = false
+        return ["", ".bromure"].flatMap { dir in
+            ((try? FileManager.default.contentsOfDirectory(atPath: h.home(id).appendingPathComponent(dir).path)) ?? [])
+                .filter { $0.hasPrefix("teleport-") }
+                .filter { FileManager.default.fileExists(atPath: h.home(id).appendingPathComponent(dir).appendingPathComponent($0).path, isDirectory: &isDir) && !isDir.boolValue }
+        }
+    }
+
+    @Test("a session on an attached Mac is a source, never a destination, and nothing of it is copied but its files")
+    func fromAMachine() async throws {
+        let x = try setup()
+        defer { try? FileManager.default.removeItem(at: x.host.root) }
+        x.host.machine = x.a.id
+        let p = try await plan(x)
+        #expect(p.checked && p.from == "MacBook" && p.required.count == 2, "\(p)")
+        #expect(p.destinations.map(\.id) == [x.b.id])
+        #expect(p.destinations.first?.missing.allSatisfy { !$0.copies && $0.none == true } == true)
+        #expect(!String(decoding: try JSONEncoder().encode(p), as: UTF8.self).contains("secret"))
+        let item = try #require(p.required.first)
+        #expect(await x.engine.command(x.session.id, ["op": "copy", "to": x.b.id.uuidString, "item": item, "from": "MacBook", "name": "Staging",
+                                                      "title": "GitHub"], remotely: true)["error"] != nil)
+        #expect(try await finish(x, ["to": x.b.id.uuidString, "required": p.required, "checked": true]).phase == .failed)
+
+        let done = try await finish(x, ["to": x.b.id.uuidString, "required": [String](), "checked": true])
+        #expect(done.phase == .done, "\(done)")
+        let new = try #require(done.session.flatMap { x.host.teleportSessions?.store.session($0) })
+        let there = x.host.home(x.b.id).appendingPathComponent(String(new.cwd.dropFirst(2)))
+        #expect(try String(contentsOf: there.appendingPathComponent("a.txt"), encoding: .utf8) == "one\ntwo\n")
+        #expect(try String(contentsOf: there.appendingPathComponent("b.txt"), encoding: .utf8) == "new\n")
+        #expect(leftovers(x.host, x.a.id).isEmpty && leftovers(x.host, x.b.id).isEmpty)
+        x.host.up[x.a.id] = false
+        #expect(await x.engine.command(x.session.id, ["op": "plan"], remotely: true)["error"] != nil, "it isn't connected")
+    }
+
+    /// A link to `engine`: what goes over it is JSON, and `lose` says which
+    /// asks get done with their answer lost.
+    private func link(_ engine: TeleportEngine, _ id: UUID? = nil, asked: @escaping (String) -> Void = { _ in },
+                      lose: @escaping (String) -> Bool = { _ in false }) -> (UUID, [String: Any]) async -> [String: Any]? {
+        { run, body in
+            func wire(_ v: [String: Any]) -> [String: Any] {
+                (try? JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: v))) as? [String: Any] ?? [:]
+            }
+            let op = body["op"] as? String ?? ""
+            asked(op)
+            let r = wire(await engine.command(id ?? run, wire(body), remotely: true))
+            return lose(op) ? nil : r
+        }
+    }
+
+    private func over(_ c: TeleportCrossing) async throws -> TeleportStatus {
+        for _ in 0..<600 where !c.status.over { try await Task.sleep(nanoseconds: 50_000_000) }
+        return c.status
+    }
+
+    @Test("a session crosses to another server, every answer lost once on the way", arguments: [false, true])
+    func across(machine: Bool) async throws {
+        let x = try setup(), y = try setup()
+        defer { for z in [x, y] { try? FileManager.default.removeItem(at: z.host.root) } }
+        if machine { x.host.machine = x.a.id }
+        // More than one block.
+        let big = Data((0..<2_500_000).map { _ in UInt8.random(in: 0...255) })
+        try big.write(to: x.host.home(x.a.id).appendingPathComponent("repo/big"))
+        let p = try await plan(x)
+        let needs = p.options.filter { p.required.contains($0.id) }
+        #expect(!needs.isEmpty && needs.allSatisfy { $0.need != nil })
+        #expect(!String(decoding: try JSONEncoder().encode(needs), as: UTF8.self).contains("secret"))
+
+        // Its own workspaces there: one has the credential, one doesn't; none is copied.
+        let list = await y.engine.command(UUID(), ["op": "destinations", "tool": "claude", "needs": needs.map(TeleportWire.json)], remotely: true)
+        let found = try #require(TeleportWire.read([TeleportPlan.Destination].self, list["destinations"]), "\(list)")
+        #expect(Set(found.map(\.id)) == [y.a.id, y.b.id])
+        let bare = try #require(found.first { $0.id == y.b.id })
+        #expect(!bare.ready && bare.missing.allSatisfy { !$0.copies })
+        if !machine { #expect(found.first { $0.id == y.a.id }?.ready == true) }
+
+        var lost = Set<String>(), puts = 0
+        let once: (String) -> Bool = { $0 != "drop" && lost.insert($0).inserted }
+        let there = link(y.engine, asked: { if $0 == "put" { puts += 1 } }, lose: { once("there " + $0) })
+        let here = link(x.engine, x.session.id, lose: { once("here " + $0) })
+        let to = machine ? bare : try #require(found.first { $0.id == y.a.id })
+        let server = UUID(), mine = x.session.id
+        let c = TeleportCrossing.start(x.session.id, from: { await here(x.session.id, $0) },
+                                       to: TeleportServer(id: server, name: "Other", request: there, open: { _ in }, settings: { _, _ in }),
+                                       to, tool: "claude", needs: machine ? [] : needs, required: machine ? [] : p.required, checked: true,
+                                       title: "Retries", message: "Go on", patience: 20)
+        // Both ends are kept awake meanwhile (a cloud environment).
+        #expect(TeleportCrossing.involves(server) { _ in false } && TeleportCrossing.involves(UUID()) { $0 == mine })
+        #expect(!TeleportCrossing.involves(UUID()) { _ in false })
+        let done = try await over(c)
+        #expect(done.phase == .done, "\(done)")
+        #expect(!TeleportCrossing.involves(server) { $0 == mine })
+        #expect(puts >= 4 && lost.count >= 6, "\(puts) \(lost)")
+        let new = try #require(done.session.flatMap { y.host.teleportSessions?.store.session($0) })
+        #expect(new.profileID == to.id && new.title == "Retries · Teleport")
+        #expect(y.host.teleportSessions?.store.sessions.filter { $0.title == new.title }.count == 1)
+        let folder = y.host.home(to.id).appendingPathComponent(String(new.cwd.dropFirst(2)))
+        #expect(try Data(contentsOf: folder.appendingPathComponent("big")) == big)
+        #expect(try String(contentsOf: folder.appendingPathComponent("a.txt"), encoding: .utf8) == "one\ntwo\n")
+        for (h, id) in [(x.host, x.a.id), (y.host, to.id)] { #expect(leftovers(h, id).isEmpty) }
+        TeleportCrossing.forget(x.session.id)
+    }
+
+    @Test("a crossing that can't be made says why, and leaves nothing on either side")
+    func notAcross() async throws {
+        let x = try setup(), y = try setup()
+        defer { for z in [x, y] { try? FileManager.default.removeItem(at: z.host.root) } }
+        let p = try await plan(x)
+        let needs = p.options.filter { p.required.contains($0.id) }
+        func cross(_ to: UUID, there: ((UUID, [String: Any]) async -> [String: Any]?)? = nil) async throws -> TeleportStatus {
+            let here = link(x.engine, x.session.id)
+            let d = TeleportPlan.Destination(id: to, name: "There", memoryGB: 2, running: true, busy: 0, open: 0, issue: nil, missing: [])
+            let c = TeleportCrossing.start(x.session.id, from: { await here(x.session.id, $0) },
+                                           to: TeleportServer(id: UUID(), name: "Other", request: there ?? link(y.engine), open: { _ in }, settings: { _, _ in }),
+                                           d, tool: "claude", needs: needs, required: p.required, checked: true, title: "T", message: "", patience: 1)
+            defer { TeleportCrossing.forget(x.session.id) }
+            let s = try await over(c)
+            #expect(s.phase == .failed && s.why?.isEmpty == false && s.session == nil, "\(s)")
+            return s
+        }
+        #expect(try await cross(y.b.id).why?.contains("GitHub") == true, "it lacks the credential")
+        _ = try await cross(UUID())
+        x.host.status = .working
+        _ = try await cross(y.a.id)
+        x.host.status = .done
+        // The link goes down for good partway.
+        let up = link(y.engine)
+        _ = try await cross(y.a.id, there: { $1["op"] as? String == "put" ? nil : await up($0, $1) })
+        // A package that isn't what was sent.
+        _ = try await cross(y.a.id, there: { run, body in
+            var body = body
+            if body["op"] as? String == "install" { body["sha256"] = String(repeating: "0", count: 64) }
+            return await up(run, body)
+        })
+        // An older server doesn't know these.
+        _ = try await cross(y.a.id, there: { _, _ in ["error": "unknown op"] })
+        try await Task.sleep(nanoseconds: 300_000_000)
+        for (h, id) in [(x.host, x.a.id), (y.host, y.a.id), (y.host, y.b.id)] { #expect(leftovers(h, id).isEmpty) }
+        #expect(y.host.teleportSessions?.store.sessions.count == 1 && y.engine.runs.allSatisfy(\.over))
+    }
+
+    @Test("given up while it's being installed: no session, one it's told of, or a warning; never a silent second one")
+    func givenUp() async throws {
+        let x = try setup(), y = try setup()
+        defer { for z in [x, y] { try? FileManager.default.removeItem(at: z.host.root) } }
+        let up = link(y.engine), here = link(x.engine, x.session.id)
+        func cross(_ there: @escaping (UUID, [String: Any]) async -> [String: Any]?) async throws -> TeleportStatus {
+            let d = TeleportPlan.Destination(id: y.b.id, name: "There", memoryGB: 2, running: true, busy: 0, open: 0, issue: nil, missing: [])
+            let c = TeleportCrossing.start(x.session.id, from: { await here(x.session.id, $0) },
+                                           to: TeleportServer(id: UUID(), name: "Other", request: there, open: { _ in }, settings: { _, _ in }),
+                                           d, tool: "claude", needs: [], required: [], checked: true, title: "T", message: "", patience: 1)
+            defer { TeleportCrossing.forget(x.session.id) }
+            return try await over(c)
+        }
+        func sessions() -> Int { (y.host.teleportSessions?.store.sessions.count ?? 0) - 1 }
+        func folders() -> Int {
+            ((try? FileManager.default.contentsOfDirectory(atPath: y.host.home(y.b.id).path)) ?? []).filter { $0.hasPrefix("teleport-") }.count
+        }
+        // The link drops as the install begins, and is back for the last word,
+        // while it's still going on there.
+        y.host.slow = 3
+        var gone = false
+        var s = try await cross { run, body in
+            let op = body["op"] as? String
+            if op == "install" { _ = await up(run, body); gone = true; return nil }
+            return gone && op != "drop" ? nil : await up(run, body)
+        }
+        #expect(s.phase == .failed, "\(s)")
+        for _ in 0..<200 where !y.engine.runs.allSatisfy(\.over) { try await Task.sleep(nanoseconds: 50_000_000) }
+        #expect(y.engine.runs.allSatisfy(\.over) && sessions() == 0 && folders() == 0)
+        // It got done meanwhile: that's how it went.
+        y.host.slow = 0; gone = false
+        s = try await cross { run, body in
+            let op = body["op"] as? String
+            if op == "install" { _ = await up(run, body); gone = true; return nil }
+            return gone && op != "drop" ? nil : await up(run, body)
+        }
+        #expect(s.phase == .done && s.session != nil && sessions() == 1, "\(s)")
+        // Not a word: it says so.
+        gone = false
+        s = try await cross { run, body in
+            if gone { return nil }
+            if body["op"] as? String == "install" { gone = true }
+            return gone ? nil : await up(run, body)
+        }
+        #expect(s.phase == .failed && s.why?.contains("Other") == true, "\(s)")
+    }
+
+    @Test("what a server is handed is checked: order, size, sums, and who it's for")
+    func handed() async throws {
+        let y = try setup()
+        defer { try? FileManager.default.removeItem(at: y.host.root) }
+        let run = UUID()
+        func ask(_ b: [String: Any]) async -> [String: Any] {
+            await y.engine.command(UUID(), b.merging(["run": run.uuidString]) { a, _ in a }, remotely: true)
+        }
+        #expect(await ask(["op": "arrive", "to": y.b.id.uuidString, "tool": "nope", "needs": [Any]()])["error"] != nil)
+        #expect(await ask(["op": "put", "offset": 0, "data": "QQ=="])["error"] as? String == "unknown run")
+        #expect(await ask(["op": "arrive", "to": y.b.id.uuidString, "tool": "claude", "needs": [Any]()])["error"] == nil)
+        for _ in 0..<100 where TeleportWire.read(TeleportStatus.self, await ask(["op": "status"]))?.phase != .copying {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(await ask(["op": "put", "offset": 5, "data": "QQ=="])["received"] as? Int == 0)
+        #expect(await ask(["op": "put", "offset": 0, "data": "not base64!"])["error"] != nil)
+        #expect(await ask(["op": "put", "offset": 0, "data": Data(count: TeleportRelay.block + 1).base64EncodedString()])["error"] != nil)
+        #expect(await ask(["op": "put", "offset": 0, "data": "QQ=="])["received"] as? Int == 1)
+        #expect(await ask(["op": "install", "sha256": "$(id)"])["error"] != nil)
+        #expect(await ask(["op": "drop"])["ok"] as? Bool == true)
+        #expect(TeleportWire.read(TeleportStatus.self, await ask(["op": "status"]))?.phase == .failed)
+        #expect(leftovers(y.host, y.b.id).isEmpty)
     }
 }

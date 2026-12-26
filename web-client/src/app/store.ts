@@ -3,6 +3,7 @@
 // framework state library.
 
 import { useSyncExternalStore, useCallback } from 'react';
+import { live } from './live';
 import { RemoteHost, type HostTarget } from '../core/remote/host';
 import type { RemoteState } from '../core/remote/types';
 import { deviceSSHKey, openSSHPublicLine } from '../core/ssh/keys';
@@ -44,7 +45,6 @@ export function useSavedHosts() {
 
 // ── live connections ─────────────────────────────────────────────────────
 
-const live = new Map<string, RemoteHost>();
 
 export async function publicKeyLine() {
   const k = await deviceSSHKey();

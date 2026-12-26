@@ -30,6 +30,8 @@ final class CloudMirror {
     @ObservationIgnored fileprivate var nextAsk = Date.distantPast
     @ObservationIgnored fileprivate var failures = 0
     @ObservationIgnored fileprivate var held = false
+    /// When a further piece of a file was last asked for.
+    @ObservationIgnored var downloaded = Date.distantPast
     @ObservationIgnored fileprivate var policy = CloudSleepPolicy(now: Date())
     @ObservationIgnored fileprivate var timer: Timer?
     @ObservationIgnored fileprivate var observers: [NSObjectProtocol] = []
@@ -178,9 +180,20 @@ extension RemoteHostController {
         RepoWatchNotifier.shared.notifyCloudHours(host: host.id, title: host.name + ": " + t.title, body: t.body)
     }
 
-    /// An agent works, or asked the user something.
+    /// Left asleep or held: nothing is asked of it, so it isn't offered either.
+    var cloudAtRest: Bool { cloud.map { $0.asleep || $0.held } ?? false }
+
+    /// Files or a session on their way to or from it: asleep, they'd stop.
+    private var cloudCopying: Bool {
+        guard let cloud else { return false }
+        return !outgoing.isEmpty || Date().timeIntervalSince(cloud.downloaded) < 60
+            || UploadQueue.shared.items.contains { i in listModel.profileRows.contains { $0.id == i.profileID } }
+            || TeleportCrossing.involves(host.id) { sessionStore.session($0) != nil }
+    }
+
+    /// An agent works, or asked the user something, or files are copied.
     private var cloudBusy: Bool {
-        sessionStore.sessions.contains { s in
+        cloudCopying || sessionStore.sessions.contains { s in
             switch SessionHome.bucket(for: s, in: listModel) {
             case .working: return true
             // Not one that merely failed or was signed out: it can wait.

@@ -57,7 +57,7 @@ The bottom layer is the shared base image — "Ubuntu Noble + Node, Claude Code,
 
 ## Memory
 
-The **VM RAM** stepper sets the machine's memory, from 2 to 32 GB in steps of 2 — "Bump this if Claude / Codex feels sluggish or rust builds OOM." The default depends on your Mac: 2 GB on Macs with less than 16 GB, 4 GB with less than 18 GB, 6 GB up to 36 GB, 8 GB above. The VM has 4 virtual CPUs; that is not configurable.
+The **VM RAM** stepper sets the machine's memory, from 2 to 32 GB in steps of 2 — "Bump this if Claude / Codex feels sluggish or rust builds OOM." A new machine starts with 2 GB, whatever your Mac has; change it for all new ones in **Preferences**. The VM has 4 virtual CPUs; that is not configurable.
 
 Changing memory on a running machine asks to restart it.
 
@@ -85,7 +85,7 @@ Two app-wide sections appear at the bottom of Resources in this Mac's Preference
 | **Home folder size** | Number field + stepper, 8–1024 GB (grow-only once the home exists) | 8, 12 or 16 GB, by free disk space |
 | **Workspace system disk** — **Reset to base…** | Destructive button | — |
 | **Base OS image** | Read-only row | — |
-| **VM RAM** | Stepper, 2–32 GB, steps of 2 | 2, 4, 6 or 8 GB depending on the Mac's memory |
+| **VM RAM** | Stepper, 2–32 GB, steps of 2 | 2 GB |
 | **Network** | **NAT** / **Bridged** | NAT |
 | **Interface** (bridged) | Picker | First available |
 | **Use a private subnet** (Preferences) | Toggle, with **Randomize** | On for new installs |

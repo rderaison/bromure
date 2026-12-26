@@ -29,7 +29,6 @@ import {
 } from '../transcript/guestCommands';
 import { builtInCommands, discoveryCommand, parseDiscovery, type SlashCommand } from './slash';
 import { toolDisplayName } from '../sessionState';
-import { writeGuestFile } from '../../../core/remote/chunkedWrite';
 import { failureText, heldQueue, type HeldQueue } from './heldQueue';
 import { queuesNatively, resolvedQueued, deliveredExpired, type QueuedRow } from './queue';
 import { interruptKey, screenShowsBusy, SECOND_STOP_MS } from './interrupt';
@@ -55,19 +54,13 @@ export interface ChatSnapshot {
   /** dropped-image data URLs by guest path (thumbnails in your turns). */
   images: Record<string, string>;
   live: boolean;
+  /** A message's files on their way into the workspace, before it goes. */
+  staging: UploadJob[];
 }
 
-export const DROP_DIR = '/home/ubuntu/.bromure/drops';
-export function dropStamp() {
-  const d = new Date(), p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-`
-    + crypto.randomUUID().slice(0, 8).toLowerCase();   // a drop's own names: its failed copy's cleanup can't hit another's
-}
-export function dropSafeName(name: string) {
-  let s = [...name].map(c => /[\p{L}\p{N}._-]/u.test(c) ? c : '_').join('');
-  while (s.includes('..')) s = s.replace('..', '_');
-  return !s || s === '.' ? 'file' : s.slice(0, 120);
-}
+export { DROP_DIR, dropStamp, dropSafeName } from './stageFiles';
+import { DROP_DIR, stageIntoDrops } from './stageFiles';
+import type { UploadJob } from '../../../core/remote/uploadQueue';
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'tiff', 'tif', 'bmp']);
 export function dropImagePaths(text: string): string[] {
   const out: string[] = [];
@@ -126,13 +119,17 @@ async function fetchFixture(s: AgentSession): Promise<string | null> {
 /** Transcript echo matching (EchoKey). */
 function echoKey(s: string) { return unwrapPasted(s).replace(/\r\n?/g, '\n').trim(); }
 
-/** A send stopped before typing: these files couldn't be copied over. */
-export interface NotStaged { notStaged: string[] }
+/** A send stopped before typing: these files couldn't be copied over, or
+ *  the user stopped their copies (`stopped`: nothing to say). */
+export interface NotStaged { notStaged: string[]; stopped?: true; reason?: string }
+
+const notStaged = (failed: string[], stopped?: boolean, reason?: string): NotStaged =>
+  ({ notStaged: failed, ...(stopped ? { stopped: true as const } : {}), ...(reason && !stopped ? { reason } : {}) });
 
 /** The composer's notice for a send stopped by files that couldn't be copied. */
-export function notStagedText(names: string[]): string {
+export function notStagedText(names: string[], reason?: string): string {
   const list = names.map(n => `“${n}”`).join(', ');
-  return `Not sent: ${list} couldn't be copied to the workspace. Send again, or remove ${names.length > 1 ? 'them' : 'it'}.`;
+  return `Not sent: ${list} couldn't be copied to the workspace. ${reason ? reason.replace(/\.?$/, '. ') : ''}Send again, or remove ${names.length > 1 ? 'them' : 'it'}.`;
 }
 
 /** How often an open chat is read while no one can see its window. */
@@ -168,7 +165,7 @@ export class ChatModel {
     this.snap = {
       items: [], working: false, loading: true, loadIssue: null, canLoadEarlier: false, loadingEarlier: false,
       fileSize: 0, heldBytes: 0, sending: false, held: this.queue.rows, slash: builtInCommands(agent), agent,
-      agentName: toolDisplayName(agent), images: {}, live: mode === 'live',
+      agentName: toolDisplayName(agent), images: {}, live: mode === 'live', staging: [],
     };
   }
 
@@ -446,39 +443,32 @@ export class ChatModel {
     if (keep.length !== this.snap.held.length) this.setHeld(keep);
   }
 
-  /** Copy the files into the workspace: their guest paths, and the names
-   *  of those that couldn't be copied. */
-  async stage(files: File[]): Promise<{ paths: string[]; failed: string[] }> {
-    const paths: string[] = [], failed: string[] = [];
-    if (!files.length) return { paths, failed };
+  /** Copy the files into the workspace (stageFiles.ts): their guest paths,
+   *  or the names of those that couldn't be copied. Their chips show above
+   *  the composer meanwhile, with a bar and a stop. */
+  async stage(files: File[]): Promise<{ paths: string[]; failed: string[]; stopped?: boolean; reason?: string }> {
+    if (!files.length) return { paths: [], failed: [] };
     // Every write (and a failed copy's cleanup) goes to the workspace the
     // drop was staged for, even if the session's state changes meanwhile.
     const ws = this.workspaceID;
-    const all = () => ({ paths, failed: files.map(f => f.name) });
-    if (!ws) return all();
-    try { await this.host.guestFileOp(ws, { op: 'mkdir', path: DROP_DIR }); } catch { return all(); }
-    const stamp = dropStamp();
-    for (let n = 0; n < files.length; n++) {
-      const f = files[n];
-      const path = `${DROP_DIR}/${n}_${dropSafeName(stamp + '_' + f.name)}`;
-      let ok = true;
-      try {
-        await writeGuestFile(f.stream(), path, 6 * 1024 * 1024,
-          (op, t) => this.host.guestFileOp(ws, op, t), b64);
-      } catch { ok = false; }
-      if (!ok) failed.push(f.name);
-      else {
-        paths.push(path);
-        if (f.type.startsWith('image/')) {
-          const url = URL.createObjectURL(f);
-          this.set({ images: { ...this.snap.images, [path]: url } });
-        }
-      }
+    if (!ws) return { paths: [], failed: files.map(f => f.name) };
+    let mine: UploadJob[] = [];
+    const r = await stageIntoDrops(this.host, ws, files, 'chat', jobs => {
+      mine = jobs;
+      this.set({ staging: [...this.snap.staging, ...jobs] });
+    });
+    this.set({ staging: this.snap.staging.filter(j => !mine.includes(j)) });
+    if (!r.failed.length && !r.stopped) {
+      files.forEach((f, n) => {
+        if (!f.type.startsWith('image/')) return;
+        this.set({ images: { ...this.snap.images, [r.paths[n]]: URL.createObjectURL(f) } });
+      });
     }
-    // Not sent: the copies that went over aren't left behind.
-    if (failed.length) for (const path of paths) await this.host.guestFileOp(ws, { op: 'remove', path }).catch(() => {});
-    return { paths, failed };
+    return r;
   }
+
+  /** The chips' stop: every copy of the messages on their way. */
+  stopStaging() { for (const j of this.snap.staging) j.stop(); }
 
   /** BeautifiedSessionModel.send: the composer's text (+ staged files) as one
    *  message. A file that couldn't be copied into the workspace stops the
@@ -508,13 +498,13 @@ export class ChatModel {
       this.pending.push({ item: { id, kind: { t: 'userText', text } }, added: Date.now() });
       this.rebuild();
     }
-    const { paths, failed } = await this.stage(files);
-    if (failed.length) {
+    const { paths, failed, stopped, reason } = await this.stage(files);
+    if (failed.length || stopped) {
       this.pending = this.pending.filter(p => p.item.id !== id);
       this.rebuild();
       this.setWorking(false);
       this.set({ sending: false });
-      return { notStaged: failed };
+      return notStaged(failed, stopped, reason);
     }
     if (paths.length) {
       text = text ? text + ' ' + paths.join(' ') : paths.join(' ');
@@ -541,11 +531,11 @@ export class ChatModel {
     this.turn++;
     this.set({ sending: true });
     this.setHeld([...this.queue.rows, { id, text: text0, baseline, sending: true }]);
-    const { paths, failed } = await this.stage(files);
-    if (failed.length) {
+    const { paths, failed, stopped, reason } = await this.stage(files);
+    if (failed.length || stopped) {
       this.set({ sending: false });
       this.dropHeld(id);
-      return { notStaged: failed };
+      return notStaged(failed, stopped, reason);
     }
     const text = paths.length ? (text0 ? text0 + ' ' + paths.join(' ') : paths.join(' ')) : text0;
     this.updateHeld(id, q => ({ ...q, text }));

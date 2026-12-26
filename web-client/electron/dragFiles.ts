@@ -20,10 +20,31 @@ const PREFIX = 'bromure-drag-';
 export const KEEP_AFTER_DRAG_MS = 10 * 60_000;
 
 /** The name a dragged file gets: its last path component, never one that
- *  could leave its folder. */
-export function dragFileName(name: string): string | null {
-  const base = path.basename(String(name).replace(/\\/g, '/'));
-  return base && base !== '.' && base !== '..' && !base.includes('\0') ? base : null;
+ *  could leave its folder, and one the system can store (localFileName). */
+export function dragFileName(name: string, platform: string = process.platform): string | null {
+  const base = path.posix.basename(String(name).replace(/\\/g, '/'));
+  return base && base !== '.' && base !== '..' && !base.includes('\0') ? localFileName(base, platform) : null;
+}
+
+const WIN_RESERVED = /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])$/i;
+
+/** A guest file's name as this system can store it. The guest's Linux takes
+ *  any name; Windows refuses <>:"/\|?* and control characters, drops a
+ *  trailing dot or space, and opens a device for CON, NUL, COM1… (with any
+ *  extension). A colon is worse than refused: NTFS reads "a:b" as the stream
+ *  "b" of a file "a". Each becomes "_", a reserved name gets "_" in front.
+ *  macOS and Linux store the name as it is. */
+export function localFileName(name: string, platform: string = process.platform): string {
+  if (platform !== 'win32') return name;
+  let n = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
+  if (!n) n = '_';
+  if (WIN_RESERVED.test(n.split('.')[0].trimEnd())) n = '_' + n;
+  // A component is at most 255 UTF-16 units: keep the extension.
+  if (n.length > 255) {
+    const dot = n.lastIndexOf('.'), ext = dot > 0 && n.length - dot <= 16 ? n.slice(dot) : '';
+    n = n.slice(0, 255 - ext.length) + ext;
+  }
+  return n;
 }
 
 export class DragFiles {

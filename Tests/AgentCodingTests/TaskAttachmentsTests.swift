@@ -345,7 +345,8 @@ struct TaskAttachmentsTests {
     @Test("staging copies files into the drop folder and says which didn't land")
     func stage() async {
         var writes: [String] = []
-        let staged = await AgentSessionEngine.stage([
+        // (The link's trouble: tried again first, here without the pauses.)
+        let staged = await FolderUpload.$patience.withValue(.init(pauses: [0.001])) { await AgentSessionEngine.stage([
             DroppedFile(name: "a.txt", data: Data("a".utf8), isImage: false),
             DroppedFile(name: "b.txt", data: Data("b".utf8), isImage: false),
         ]) { op, _ in
@@ -354,7 +355,7 @@ struct TaskAttachmentsTests {
                 writes.append(path)
             }
             return [:]
-        }
+        } }
         #expect(staged.paths.count == 1 && staged.paths[0].hasPrefix(GuestDrop.baseDir + "/0_"))
         #expect(staged.paths[0].hasSuffix("_a.txt") && writes == staged.paths)
         #expect(staged.failed == ["b.txt"])

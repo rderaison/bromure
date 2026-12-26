@@ -1390,7 +1390,7 @@ private struct FilesPane: View {
         return FileBrowserModel(
             locations: locations,
             cacheKey: profileID.uuidString,
-            guestOp: { op in try await controller.guestFileOp(profileID, op: op) })
+            guestOp: { op in try await controller.guestFileOp(profileID, op: op, timeout: FolderUpload.seconds(for: op)) })
     }
 }
 

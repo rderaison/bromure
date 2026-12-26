@@ -8,13 +8,15 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { useHostCtx, usePersisted } from '../../app/hostContext';
 import { useRemote } from '../../app/store';
 import { useMenu, Spinner, Button, cx } from '../../ui/kit';
-import { FileExplorerModel, STATUS_BADGE, STATUS_TINT, type FileNode, type DiffLine } from './fileModel';
+import { FileExplorerModel, STATUS_BADGE, STATUS_TINT, offlineIcon, offlineLine, offlineText, type FileNode, type DiffLine } from './fileModel';
 import { collectDropped } from './tar';
 import { Markdown } from './markdown';
 import { SegPicker, SF } from './parts';
 import { copyText, guestPath, joinPath, lastPathComponent, prettyGuestPath } from './util';
 import './machines.css';
 import { electron } from '../../platform';
+import type { UploadJob } from '../../core/remote/uploadQueue';
+import { percent, uploadTooltip, STOP_COPYING } from './uploadText';
 
 const MIN_WIDTH = 200, DEFAULT_WIDTH = 340;
 
@@ -97,11 +99,11 @@ export function FilePane() {
 
   return (
     <aside className="fp" style={{ width: w, flexShrink: 0 }}
-           onDragOver={e => { if (model.canTransfer && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrop(true); } }}
+           onDragOver={e => { if (model.canReceive && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrop(true); } }}
            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDrop(false); }}
            onDrop={async e => {
              e.preventDefault(); setDrop(false);
-             if (!model.canTransfer) return;
+             if (!model.canReceive) return;
              const items = await collectDropped(e.dataTransfer);
              void model.receive(items);
            }}>
@@ -109,7 +111,7 @@ export function FilePane() {
       <Header model={model} />
       <div className="mc-divider" style={{ opacity: 0.5 }} />
       <Content model={model} />
-      {drop && model.canTransfer && <div className="fp-drop" />}
+      {drop && model.canReceive && <div className="fp-drop" />}
     </aside>
   );
 }
@@ -124,6 +126,11 @@ function Header({ model }: { model: FileExplorerModel }) {
       <button className="fp-up" disabled={!model.canGoUp} title="Up to the enclosing folder" onClick={() => model.goUp()}><SF name="arrow.up" size={10} weight={600} /></button>
       <span className="fp-title mc-ellipsis" title={pretty ?? ''}>{title}</span>
       {model.transferText && <span className="fp-transfer mc-ellipsis">{model.transferText}</span>}
+      {model.uploadCount > 0 && (
+        <span className="fp-uploads" title={model.uploadCount === 1 ? 'One copy into this machine' : `${model.uploadCount} copies into this machine`}>
+          <SF name="arrow.up" size={8} weight={700} />{model.uploadCount}
+        </span>
+      )}
       {n > 0 && <span className="fp-count" title={`${n} changed files`}>{n}</span>}
       <span className="mc-spacer" />
       <button className="mc-icon-btn" title={model.changedOnly ? 'Show all files' : 'Show changed files only'}
@@ -198,7 +205,9 @@ function Tree({ model }: { model: FileExplorerModel }) {
     window.addEventListener('mouseup', up, { capture: true, once: true });
     void model.dragOut(path, bridge, () => released).finally(() => window.removeEventListener('mouseup', up, { capture: true }));
   };
-  const row = (key: string, name: string, depth: number, isDir: boolean, path: string, status?: FileNode['status'], containsChanges = false) => (
+  const row = (key: string, name: string, depth: number, isDir: boolean, path: string, status?: FileNode['status'], containsChanges = false, upload?: UploadJob) => upload
+    ? <UploadRow key={key} job={upload} name={name} depth={depth} isDir={isDir} menu={menu} />
+    : (
     <div key={key} className={cx('fp-row', model.selectedPath === path && 'sel')} title={name}
          style={{ paddingLeft: depth * 12 + 4 }}
          onClick={() => (isDir ? model.toggleExpanded(path) : model.select(path))}
@@ -219,19 +228,74 @@ function Tree({ model }: { model: FileExplorerModel }) {
     </div>
   );
   const failedText = 'Git status failed here — changed files aren\'t marked';
+  const off = model.offline;
   return (
     <div className="fp-tree">
+      {off && (
+        <div className="fp-offline" title={offlineText(off)}>
+          <SF name={offlineIcon(off)} size={9} />
+          <span className="mc-ellipsis">{offlineLine(off)}</span>
+        </div>
+      )}
       {model.changedOnly ? <>
-        {model.statuses.size === 0 && <div className="fp-note" style={{ color: model.statusFailed ? 'var(--label-secondary)' : undefined }}>{model.statusFailed ? failedText : 'No changes'}</div>}
+        {off ? <div className="fp-note" style={{ color: 'var(--label-secondary)' }}>{offlineText(off)}</div>
+          : model.statuses.size === 0 && <div className="fp-note" style={{ color: model.statusFailed ? 'var(--label-secondary)' : undefined }}>{model.statusFailed ? failedText : 'No changes'}</div>}
         {[...model.statuses.keys()].sort().map(p => row(p, p, 0, false, p, model.statuses.get(p)))}
       </> : <>
-        {!model.rootNodes.length && !model.loading && <div className="fp-note">Empty folder — drop files here to add some.</div>}
-        {flatten(model.rootNodes, model.expanded).map(({ node, depth }) => row(node.path, node.name, depth, node.isDir, node.path, node.status, node.containsChanges))}
+        {!model.rootNodes.length && !model.loading && <div className="fp-note">{off ? 'Empty folder' : 'Empty folder — drop files here to add some.'}</div>}
+        {flatten(model.rootNodes, model.expanded).map(({ node, depth }) => row(node.path, node.name, depth, node.isDir, node.path, node.status, node.containsChanges, node.upload))}
       </>}
       {model.statusFailed && !(model.changedOnly && model.statuses.size === 0) && <div className="fp-note" style={{ fontSize: 10, color: 'var(--label-secondary)' }}>{failedText}</div>}
+      {model.uploadNote && (
+        <div className="fp-upload-error" style={{ color: 'var(--label-secondary)' }}>
+          <span style={{ flex: 1 }}>{model.uploadNote}</span>
+          <button className="mc-icon-btn" title="Dismiss" onClick={() => model.dismissUploadNote()}><SF name="xmark" size={8} weight={700} /></button>
+        </div>
+      )}
     </div>
   );
 }
+
+/** A copy's row: its own subscriber, so a progress step redraws it alone.
+ *  A bar under the icon and "42 %" at the end (a stop button there on
+ *  hover), a clock while it waits its turn, a "connection lost" sign while
+ *  the link is down; a failure stays, with its reason, until dismissed. */
+const UploadRow = React.memo(function UploadRow({ job, name, depth, isDir, menu }: {
+  job: UploadJob; name: string; depth: number; isDir: boolean; menu: ReturnType<typeof useMenu>;
+}) {
+  const s = useSyncExternalStore(job.subscribe, job.snapshot);
+  const failed = s.phase === 'failed';
+  const pct = percent(s);
+  const tip = uploadTooltip(job, s);
+  const ctxMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    menu(e, failed ? [{ label: 'Dismiss', action: () => job.dismiss() }] : [{ label: STOP_COPYING, action: () => job.stop() }]);
+  };
+  return <>
+    <div className={cx('fp-row', 'fp-up-row', failed && 'failed')} title={tip} style={{ paddingLeft: depth * 12 + 4 }}
+         onContextMenu={ctxMenu} data-upload={s.phase}>
+      <span style={{ width: 10 }} />
+      <span className="fp-up-icon">
+        <SF name={isDir ? 'folder' : 'doc.text'} size={10}
+            color={isDir ? 'color-mix(in srgb, var(--accent) 80%, transparent)' : 'var(--label-secondary)'} />
+        {!failed && <span className="fp-up-bar"><span style={{ width: `${pct}%` }} /></span>}
+      </span>
+      <span className="mc-ellipsis" style={{ flex: 1, color: 'var(--label-secondary)' }}>{name}</span>
+      {failed ? <>
+        <SF name="exclamationmark.triangle.fill" size={9} color="var(--red)" />
+        <button className="mc-icon-btn fp-up-x" title="Dismiss" onClick={() => job.dismiss()}><SF name="xmark" size={8} weight={700} /></button>
+      </> : <span className="fp-up-end">
+        {s.phase === 'queued' ? <SF name="clock" size={9} className="mc-tertiary" />
+          : s.phase === 'waiting' ? <SF name="wifi.exclamationmark" size={10} color="var(--orange)" />
+          : <span className="fp-up-pct">{s.phase === 'finishing' ? '…' : `${pct} %`}</span>}
+        <button className="mc-icon-btn fp-up-stop" title={STOP_COPYING} onClick={() => job.stop()}>
+          <SF name="xmark.circle.fill" size={11} />
+        </button>
+      </span>}
+    </div>
+    {failed && <div className="fp-upload-error" style={{ paddingLeft: depth * 12 + 30 }}>{s.error}</div>}
+  </>;
+});
 
 function Detail({ model }: { model: FileExplorerModel }) {
   const d = model.detail;
@@ -283,4 +347,3 @@ function DiffLines({ lines }: { lines: DiffLine[] }) {
     </div>
   );
 }
-

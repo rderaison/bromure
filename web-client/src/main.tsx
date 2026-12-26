@@ -21,6 +21,8 @@ if (shot?.startsWith('inbox')) {
   import('./features/stage/chat/ChatShots').then(({ ChatShot }) => root.render(<ChatShot which={shot} />));
 } else if (shot?.startsWith('mod-')) {
   import('./features/stage/chat/ModShots').then(({ ModShot }) => root.render(<ModShot which={shot} />));
+} else if (shot?.startsWith('files-off')) {
+  import('./features/machines/FilesShot').then(({ FilesShot }) => root.render(<FilesShot which={shot} />));
 } else if (shot === 'editor') {
   import('./features/editor/ShotFixture').then(({ ShotFixture }) => root.render(<ShotFixture />));
 } else if (shot && import.meta.env.VITE_BOARD_SHOTS) {

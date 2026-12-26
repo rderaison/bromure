@@ -274,4 +274,11 @@ final class LinuxMachines {
         guard let m = shared?.attached[profileID] else { return nil }
         return try await m.hostExec(command, timeout: timeout)
     }
+
+    /// `op` on the attached machine `profileID`; nil when it isn't one.
+    // @port-skip linux-only: the attached-machine branch of ACAppDelegate.guestFileOp, for the daemon actor
+    static func fileOp(profileID: UUID, op: [String: Any], timeout: Int) async throws -> [String: Any]? {
+        guard let m = shared?.attached[profileID] else { return nil }
+        return try await m.hostFileOp(op, timeout: timeout)
+    }
 }

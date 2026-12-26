@@ -293,7 +293,41 @@ extension ACAppDelegate {
     /// itself failed; returns the raw response dict otherwise.
     func guestFileOp(profileID: Profile.ID, op: [String: Any],
                      timeout: Int = 30) async throws -> [String: Any] {
-        try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
+        if let m = attachedMachines[profileID] { return try await m.hostFileOp(op, timeout: timeout) }
+        // A copy under way: memory saver must not turn the VM off in it.
+        // Only a staged upload's pieces are followed by more (it ends with a
+        // rename, or a remove when it failed or was stopped).
+        let kind = op["op"] as? String ?? "", path = (op["archive"] ?? op["path"]) as? String ?? "", saver = MemorySaverMonitor.shared
+        let copying = ["write", "untar", "rename", "remove"].contains(kind)
+        if copying { saver.beginCopy(profileID, path) }
+        defer { if copying { saver.endCopy(profileID, path, more: kind == "write" && (op["staged"] as? Bool == true || op["offset"] != nil)) } }
+        do {
+            return try await guestJSONRequest(profileID: profileID, request: ["file": op, "timeout": timeout])
+        } catch let e as GuestExecError where e.isDown {
+            guard GuestExecError.answeredOff(op, suspended: e.isSuspended),
+                  let r = try await offlineFileOp(profileID: profileID, op: op) else { throw e }
+            return r
+        }
+    }
+
+    /// `list` and `read` for a workspace that is off or suspended, from its home image
+    /// and its shared folders (OfflineFiles). nil: no home image
+    /// to read.
+    private func offlineFileOp(profileID: Profile.ID, op: [String: Any]) async throws -> [String: Any]? {
+        guard let profile = profiles.first(where: { $0.id == profileID }),
+              profile.homeModel == .ext4 else { return nil }
+        let image = store.homeImageURL(for: profile).path
+        guard FileManager.default.fileExists(atPath: image) else { return nil }
+        let shares = SessionDisk.sharedFolders(profile.folderPaths).map {
+            OfflineFiles.Share(name: $0.mountName, path: $0.url.path)
+        }
+        do {
+            return try await Task.detached(priority: .userInitiated) {
+                try OfflineFiles.reply(op, image: image, shares: shares)
+            }.value
+        } catch {
+            throw GuestExecError.commandFailed(exitCode: 1, stderr: error.localizedDescription)
+        }
     }
 
     /// One JSON request on the guest's vsock shell channel (a file op, a
@@ -304,7 +338,7 @@ extension ACAppDelegate {
             let conn = try await shellConnection(profileID)
             let fd = conn.fileDescriptor
             let outcome = await Task.detached(priority: .userInitiated) {
-                ACAutomationServer.exchangeJSON(fd: fd, request: request)
+                autoreleasepool { ACAutomationServer.exchangeJSON(fd: fd, request: request) }
             }.value
             withExtendedLifetime(conn) {}   // fd must outlive the exchange
             switch outcome {

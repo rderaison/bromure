@@ -92,11 +92,23 @@ func FileOp(spec map[string]any) map[string]any {
 		if err != nil {
 			return fail("the data isn't base64")
 		}
+		app, _ := spec["append"].(bool)
+		at, placed := number(spec["offset"])
+		if app && placed {
+			// A piece of an upload at its place in the file (as
+			// bromure-agentd.py): sent again, it lands on itself. Never
+			// creates the file.
+			return writePiece(path, int64(at), data, fail)
+		}
 		how := os.O_TRUNC
-		if b, _ := spec["append"].(bool); b {
+		if app {
 			how = os.O_APPEND
 		}
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|how, 0o644)
+		mode := os.FileMode(0o644)
+		if b, _ := spec["staged"].(bool); b && !app {
+			mode = 0o600 // an upload's staging file: owner-only while it fills
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|how, mode)
 		if err != nil {
 			return fail(errText(err))
 		}
@@ -105,6 +117,29 @@ func FileOp(spec map[string]any) map[string]any {
 			err = cerr
 		}
 		if err != nil {
+			return fail(errText(err))
+		}
+		if app {
+			return map[string]any{"exit_code": 0}
+		}
+		return map[string]any{"exit_code": 0, "size": len(data)}
+	case "space":
+		free, err := freeSpace(path)
+		if err != nil {
+			return fail(errText(err))
+		}
+		return map[string]any{"free": free, "exit_code": 0}
+	case "rename":
+		// An upload's last step: the complete temp file replaces `dest`.
+		vd, _ := spec["dest"].(string)
+		if !strings.HasPrefix(vd, "/") {
+			return fail("dest must be absolute")
+		}
+		dest, err := vpath.Default().ToReal(vd)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if err := putInPlace(path, dest); err != nil {
 			return fail(errText(err))
 		}
 		return map[string]any{"exit_code": 0}
@@ -146,6 +181,47 @@ func FileOp(spec map[string]any) map[string]any {
 		return map[string]any{"exit_code": 0}
 	}
 	return fail("unknown file op " + op)
+}
+
+func writePiece(path string, at int64, data []byte, fail func(string) map[string]any) map[string]any {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return fail(errText(err))
+	}
+	st, err := f.Stat()
+	if err == nil && (at < 0 || st.Size() < at) {
+		f.Close()
+		return fail(fmt.Sprintf("a piece of the file is missing before byte %d", at))
+	}
+	if err == nil {
+		_, err = f.WriteAt(data, at)
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fail(errText(err))
+	}
+	return map[string]any{"exit_code": 0, "size": at + int64(len(data))}
+}
+
+// putInPlace moves the complete file tmp onto dest. A link is written
+// through; an existing file keeps its mode, a new one gets a plain file's.
+func putInPlace(tmp, dest string) error {
+	if real, err := filepath.EvalSymlinks(dest); err == nil {
+		dest = real
+	}
+	mode := os.FileMode(0o644)
+	if st, err := os.Stat(dest); err == nil {
+		if st.IsDir() {
+			return fmt.Errorf("%s is a folder", filepath.Base(dest))
+		}
+		mode = st.Mode().Perm()
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dest)
 }
 
 // Untar extracts archive into dest, refusing what bsdtar refuses by
@@ -264,6 +340,10 @@ func errText(err error) string {
 	if errors.As(err, &pe) {
 		// Never leak the real (Windows) path: name the operation and why.
 		return pe.Op + ": " + pe.Err.Error()
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Op + ": " + le.Err.Error()
 	}
 	return err.Error()
 }

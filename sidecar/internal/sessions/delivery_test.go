@@ -460,10 +460,41 @@ func TestOldListingLeavesANewTabAlone(t *testing.T) {
 	if s := e.sessions[0]; s.WindowIndex == nil || s.EndedAt != nil {
 		t.Fatalf("ended by an old listing: %+v", s)
 	}
-	e.listedAt = time.Now()
+	e.listedAt = time.Now().Add(time.Millisecond) // past the change, on a coarse clock too
 	e.reconcileLocked(nil, nil)
 	if s := e.sessions[0]; s.WindowIndex != nil || s.EndedAt == nil {
 		t.Fatalf("still live: %+v", s)
+	}
+}
+
+// A change in the very tick a listing began (Windows' clock moves in ~0.5 ms
+// steps) is left for the next listing: a tab opened in that tick isn't ended,
+// and one closed in it isn't brought back by a listing that still shows it.
+func TestChangeInTheListingsTick(t *testing.T) {
+	e, _, id := rig(t)
+	e.sessions[0].WindowIndex = nil
+	e.change(id, func(s *Session) { s.WindowIndex, s.LaunchingSince = ptr(4), Now() })
+	e.listedAt = e.touched[id]
+	e.reconcileLocked(nil, nil)
+	if s := e.sessions[0]; s.WindowIndex == nil || s.EndedAt != nil {
+		t.Fatalf("opened in the listing's tick, ended: %+v", s)
+	}
+
+	e, _, id = rig(t)
+	old := []Window{{Index: 1, SessionID: id, Alive: true}}
+	e.change(id, func(s *Session) { s.WindowIndex, s.EndedAt = nil, Now() }) // as closeTab
+	e.listedAt = e.touched[id]
+	e.reconcileLocked(old, nil)
+	if s := e.sessions[0]; s.WindowIndex != nil || s.EndedAt == nil {
+		t.Fatalf("closed in the listing's tick, brought back: %+v", s)
+	}
+	e.listedAt = e.listedAt.Add(time.Millisecond)
+	e.reconcileLocked(nil, nil)
+	if s := e.sessions[0]; s.WindowIndex != nil || s.EndedAt == nil {
+		t.Fatalf("closed, not ended after the next listing: %+v", s)
+	}
+	if _, left := e.touched[id]; left {
+		t.Fatal("the change is still waiting after a later listing")
 	}
 }
 

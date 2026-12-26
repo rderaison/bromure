@@ -292,5 +292,44 @@ class Interactive(Case):
         self.assertIn(str(len(line) * n).encode(), out)
 
 
+
+class Loopback(Case):
+    def test_the_host_hears_when_the_server_ends_its_answer(self):
+        self.m._loopback_log = lambda *a: None
+        host, guest = socket.socketpair()
+        ours, server = socket.socketpair()
+        self.m._loopback_connect = lambda port: (ours, "127.0.0.1")
+        done = []
+
+        class Guest:
+            """A vsock as Linux closes it: with a recv() waiting, close()
+            alone tells the other end nothing."""
+            def shutdown(self, how):
+                if how == socket.SHUT_RDWR:
+                    done.append("shutdown")
+                guest.shutdown(how)
+
+            def close(self):
+                done.append("close")
+
+            def __getattr__(self, name):
+                return getattr(guest, name)
+
+        t = threading.Thread(target=self.m._loopback_handle, args=(Guest(),), daemon=True)
+        t.start()
+        host.sendall(b"8000\nGET / HTTP/1.0\r\n\r\n")
+        self.assertTrue(server.recv(100).startswith(b"GET / "))
+        server.sendall(b"HTTP/1.0 200 OK\r\n\r\nhi")
+        server.close()
+        host.settimeout(5)
+        got = b""
+        while chunk := host.recv(100):
+            got += chunk
+        self.assertTrue(got.endswith(b"hi"))
+        t.join(5)
+        self.assertEqual(done, ["shutdown", "close"])
+        host.close(); guest.close(); ours.close()
+
+
 if __name__ == "__main__":
     unittest.main()

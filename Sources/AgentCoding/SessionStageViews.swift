@@ -28,9 +28,7 @@ extension DroppedFile {
                 return DroppedFile(name: url.lastPathComponent, data: Data(), isImage: false, folder: url)
             }
             #endif
-            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= maxBytes else { return nil }
-            let isImg = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
-            return DroppedFile(name: url.lastPathComponent, data: data, isImage: isImg)
+            return from(url)
         }
         if p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
             // The drag's own format (public.jpeg…), not whatever "an image"
@@ -47,6 +45,20 @@ extension DroppedFile {
                                data: data, isImage: true)
         }
         return nil
+    }
+
+    /// A file of this computer: its bytes, or — a big one — where it is.
+    /// nil when it can't be read.
+    static func from(_ url: URL) -> DroppedFile? {
+        let isImg = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        // A picture keeps its bytes for its thumbnail, within reason.
+        guard size <= (isImg ? 4 * inlineBytes : inlineBytes) else {
+            return DroppedFile(name: url.lastPathComponent, data: Data(), isImage: false, file: url)
+        }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        return DroppedFile(name: url.lastPathComponent, data: data, isImage: isImg)
     }
 
     /// A name for image data dropped without a file: the name the drag
@@ -217,9 +229,8 @@ extension DroppedFile {
         var files: [DroppedFile] = []
         for tok in pathCandidates(in: text, offered: offered) {
             guard out.contains(tok), let url = hostFileURL(tok, offered: offered),
-                  let data = try? Data(contentsOf: url, options: .mappedIfSafe), data.count <= maxBytes else { continue }
-            let isImg = UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) ?? false
-            files.append(DroppedFile(name: url.lastPathComponent, data: data, isImage: isImg))
+                  let f = from(url) else { continue }
+            files.append(f)
             out = Self.removing(tok, from: out)
         }
         guard !files.isEmpty else { return (text, []) }
@@ -258,9 +269,29 @@ struct ComposerNotice: View {
     }
 }
 
+/// How much of a file is copied. nil: under way, no telling how far.
+struct UploadBar: View {
+    let fraction: Double?
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.14))
+                Capsule().fill(Color.accentColor.opacity(fraction == nil ? 0.45 : 1))
+                    .frame(width: fraction.map { $0 > 0 ? max(g.size.height, g.size.width * $0) : 0 } ?? g.size.width)
+                    .animation(.easeOut(duration: 0.25), value: fraction)
+            }
+        }
+        .accessibilityElement()
+        .accessibilityLabel(NSLocalizedString("Copied", comment: "accessibility: how much of an upload is done"))
+        .accessibilityValue(fraction.map { "\(Int($0 * 100)) %" } ?? "")
+    }
+}
+
 /// The files staged for the next send, as thumbnails with a remove badge.
 struct PendingAttachmentChips: View {
     let files: [DroppedFile]
+    /// 0…1 of each file on its way; nil: not being sent.
+    var progress: [Int: Double]? = nil
     let onRemove: (Int) -> Void
 
     var body: some View {
@@ -308,6 +339,11 @@ struct PendingAttachmentChips: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.15)))
+                .overlay(alignment: .bottom) {
+                    if let progress {
+                        UploadBar(fraction: progress[index] ?? 0).frame(height: 4).padding(6)
+                    }
+                }
             Button { onRemove(index) } label: {
                 Image(systemName: "xmark.circle.fill")
                     .font(.system(size: 14))
@@ -316,7 +352,8 @@ struct PendingAttachmentChips: View {
             }
             .buttonStyle(.plain)
             .padding(3)
-            .help(NSLocalizedString("Remove attachment", comment: "chip"))
+            .help(progress == nil ? NSLocalizedString("Remove attachment", comment: "chip")
+                                  : NSLocalizedString("Stop Copying", comment: "file upload"))
         }
     }
 }

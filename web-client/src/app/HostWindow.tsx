@@ -23,6 +23,7 @@ import { BoardsEventBridge } from '../features/boards';
 import { IntegrationBridge } from './IntegrationBridge';
 import { InboxBridge } from '../features/inbox';
 import { FilePane, MachinesEventBridge } from '../features/machines';
+import { BaseImageNotice } from '../features/machines/BaseImageUpdates';
 import { GuestLinksHost } from '../features/guestlinks/GuestLinks';
 import './hostWindow.css';
 
@@ -59,6 +60,7 @@ function HostWindowBody() {
   return (
     <div className="hw">
       <Toolbar />
+      <ErrorBoundary name="base-image"><BaseImageNotice /></ErrorBoundary>
       <div className="hw-main">
         {(
           <aside className="hw-sidebar" style={{ width: sidebarCollapsed ? SIDEBAR_RAIL : width }}>

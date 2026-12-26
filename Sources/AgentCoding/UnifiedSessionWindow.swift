@@ -987,7 +987,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             guard let delegate = self?.acDelegate else {
                 throw GuestExecError.vmNotRunning
             }
-            return try await delegate.guestFileOp(profileID: id, op: op)
+            return try await delegate.guestFileOp(profileID: id, op: op, timeout: FolderUpload.seconds(for: op))
         }
 
         updateEmptyState()
@@ -1855,8 +1855,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.sessionStageDidChange()
             },
             turnHistory: { [weak self] id in
-                guard let host = self?.acDelegate, let session = host.sessionRecord(id),
-                      host.workspaceUp(session.profileID) != nil else { return nil }
+                guard let host = self?.acDelegate, let session = host.sessionRecord(id), host.canTeleport(session) else { return nil }
                 return { [weak host] in host?.openTurnHistory(sessionID: id) }
             },
             delete: { [weak self] id in
@@ -1869,8 +1868,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 self?.confirmDeleteSession(id)
             },
             teleport: { [weak self] id in
-                guard let host = self?.acDelegate, let session = host.sessionRecord(id),
-                      host.workspaceUp(session.profileID) != nil else { return nil }
+                guard let host = self?.acDelegate, let session = host.sessionRecord(id), host.canTeleport(session) else { return nil }
                 return { [weak host] in host?.showTeleport(from: id) }
             },
             newWorktree: { [weak self] id, req in
@@ -2586,8 +2584,10 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         var body: [String: Any] = ["profile": machine.id.uuidString, "tool": req.tool.rawValue, "cwd": req.cwd]
         if let c = req.cloneURL, !c.isEmpty { body["cloneURL"] = c }
         if let m = req.openingMessage, !m.isEmpty { body["message"] = m }
-        let wire = req.attachments.filter { $0.folder == nil }.map(\.wireDictionary)
-        if !wire.isEmpty { body["attachments"] = wire }
+        // Folders and big files don't travel in the request: copied into the
+        // machine first (below), their paths in the message.
+        let ahead = FolderUpload.goAhead(req.attachments, message: req.openingMessage)
+        if !ahead, !req.attachments.isEmpty { body["attachments"] = req.attachments.map(\.wireDictionary) }
         // Send clicked again while the machine starts it: one session.
         let key = SessionStartCoalescer.machineKey(req, machine: machine.id, room: room)
         Task { @MainActor [weak self, weak machine] in
@@ -2613,6 +2613,19 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                 guard let machine else {
                     SessionStartCoalescer.shared.finish(key, token: token, reply: nil)
                     return
+                }
+                if ahead {
+                    do {
+                        let paths = try await FolderUpload.landAhead(req.attachments) { [weak machine] op in
+                            guard let machine else { throw GuestExecError.vmOff }
+                            return try await machine.hostFileOp(op, timeout: FolderUpload.seconds(for: op))
+                        }
+                        body["message"] = ([req.openingMessage ?? ""] + paths).filter { !$0.isEmpty }.joined(separator: " ")
+                    } catch {
+                        SessionStartCoalescer.shared.finish(key, token: token, reply: nil)
+                        self?.machineStartFailed(machine, tool: req.tool, error: error.localizedDescription)
+                        return
+                    }
                 }
                 let r = await machine.control("POST", "/agent-sessions/start", body, timeout: 60,
                                               total: SessionStartCoalescer.machineStartBudget)

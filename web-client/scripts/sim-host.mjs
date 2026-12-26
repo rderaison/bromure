@@ -6,7 +6,21 @@
 // /vms/<id>/exec — with made-up data only: about 30 live sessions, 8 of them
 // working, 2,300 archived. Never a real host.
 //
-//   node scripts/sim-host.mjs [--port 2420] [--live 30] [--working 8] [--archived 2300]
+//   node scripts/sim-host.mjs [--port 2420] [--live 30] [--working 8] [--archived 2300] [--off] [--sink]
+//
+// --sink: the first workspace's file service takes uploads and throws the
+// bytes away, keeping only each file's size: placed writes (`append` +
+// `offset`, `size` in the answers), `rename`, `remove`, `mkdir`, `space`
+// (2 TB free), as the new guest agent. Its Files pane lists what was copied.
+// GET /sink says what came; POST /sink {"lose": n} makes the next n writes
+// lose their answer (applied, then a 502), POST /sink {"slowMs": n} holds
+// each write that long.
+//
+// --off: the last workspace ("Research") is off (Memory saver), and its
+// files are read from its disk (POST /vms/<id>/file `list` / `read` with
+// "offline": true, OfflineFiles.swift); /exec on it fails as on a real host.
+// Its home holds names Windows can't store (a colon, a trailing dot, CON,
+// two names differing only by case) to try saving and dragging them out.
 //
 // Driven over http://127.0.0.1:<port+1>:
 //   POST /mode {"churn":bool,"grow":bool}  one state change a second; the
@@ -80,8 +94,74 @@ for (let i = 0; i < ARCHIVED; i++) {
     ...(rnd() < 0.2 ? { worktree: { branch: `wt/${pick(WORDS).replace(' ', '-')}-${i}`, base: 'main' } } : {}),
   });
 }
+const OFF = process.argv.includes('--off');
+const offWS = OFF ? workspaces[workspaces.length - 1] : null;
+if (offWS) { offWS.state = 'off'; tabsOf.set(offWS.id, [{ index: 1, active: true, cwd: '/home/user', title: 'bash', process: 'bash' }]); }
+const OFF_FILES = {
+  '/home/user': [['src', true], ['.git', true], ['README.md', false], ['notes:v2.txt', false], ['draft.', false],
+                 ['CON', false], ['con.txt', false], ['Readme.MD', false], ['a<b>|?*.md', false]],
+  '/home/user/src': [['main.py', false]],
+};
+const offText = name => `# ${name}\n\nRead from the disk of a VM that's off (sim-host --off).\n`;
+const SINK = process.argv.includes('--sink');
+const sinkWS = SINK ? workspaces.find(w => w.state === 'running') ?? workspaces[0] : null;
+const SINK_HOME = '/home/user';
+/** guest path → size; the bytes themselves are thrown away. */
+const sinkFiles = new Map();
+const sinkDirs = new Set([SINK_HOME, '/tmp', '/home/ubuntu/.bromure/drops']);
+const sink = { writes: 0, bytes: 0, resent: 0, lose: 0, slowMs: 0, maxPiece: 0, ops: {} };
+if (sinkWS) { sinkWS.state = 'running'; tabsOf.set(sinkWS.id, [{ index: 1, active: true, cwd: SINK_HOME, title: 'bash', process: 'bash' }]); }
+
+/** The new guest agent's file service, without the bytes. */
+function sinkOp(op) {
+  sink.ops[op.op] = (sink.ops[op.op] ?? 0) + 1;
+  const parent = p => p.slice(0, p.lastIndexOf('/')) || '/';
+  switch (op.op) {
+    case 'write': {
+      // base64 length → bytes, without decoding 8 MB to throw it away.
+      const d = String(op.data ?? ''), pad = d.endsWith('==') ? 2 : d.endsWith('=') ? 1 : 0;
+      const n = d.length / 4 * 3 - pad;
+      sink.writes++; sink.bytes += n; sink.maxPiece = Math.max(sink.maxPiece, n);
+      if (!sinkDirs.has(parent(op.path))) return [409, { error: `[Errno 2] No such file or directory: '${op.path}'` }];
+      if (!op.append) { sinkFiles.set(op.path, n); return [200, { ok: true, size: n }]; }
+      const cur = sinkFiles.get(op.path);
+      if (cur == null) return [409, { error: `[Errno 2] No such file or directory: '${op.path}'` }];
+      if (typeof op.offset === 'number') {
+        if (op.offset > cur) return [409, { error: `[Errno 22] Invalid argument: offset ${op.offset} is past the end (${cur})` }];
+        if (op.offset < cur) sink.resent++;
+        const size = Math.max(cur, op.offset + n);
+        sinkFiles.set(op.path, size);
+        return [200, { ok: true, size }];
+      }
+      sinkFiles.set(op.path, cur + n);
+      return [200, { ok: true }];
+    }
+    case 'rename': {
+      const cur = sinkFiles.get(op.path);
+      if (cur == null) return [409, { error: `[Errno 2] No such file or directory: '${op.path}'` }];
+      sinkFiles.delete(op.path); sinkFiles.set(op.dest, cur);
+      return [200, { ok: true }];
+    }
+    case 'remove': sinkFiles.delete(op.path); return [200, { ok: true }];
+    case 'mkdir': sinkDirs.add(op.path); return [200, { ok: true }];
+    case 'space': return [200, { free: 2e12 }];
+    default: return [409, { error: `unknown file op: ${op.op}` }];
+  }
+}
+/** The Files pane's listing (FileExplorerModel.listCommand) of the sink's folders. */
+function sinkListing(command) {
+  const dirs = [...command.matchAll(/printf '\\002%s\\001' '([^']*)'/g)].map(m => m[1]);
+  let out = '\x03';
+  for (const d of dirs) {
+    out += '\x02' + d + '\x01';
+    for (const sub of sinkDirs) if (sub !== d && sub.slice(0, sub.lastIndexOf('/')) === d) out += 'd' + sub.slice(d.length + 1) + '\0';
+    for (const f of sinkFiles.keys()) if (f.slice(0, f.lastIndexOf('/')) === d) out += 'f' + f.slice(d.length + 1) + '\0';
+  }
+  return Buffer.from(out + '\x03', 'utf8').toString('base64');
+}
+
 const vms = workspaces.map((w, i) => ({
-  id: w.id, name: w.name, shortId: w.id.slice(0, 8).toLowerCase(), state: 'running', ip: `192.168.64.${10 + i}`,
+  id: w.id, name: w.name, shortId: w.id.slice(0, 8).toLowerCase(), state: w.state, ip: `192.168.64.${10 + i}`,
   uptimeSeconds: 3600 * (5 + i), tabs: tabsOf.get(w.id), cpu: 12, load: 0.4,
   memUsedKB: 4e6, memTotalKB: 16e6, diskUsedKB: 30e6, diskTotalKB: 100e6, listeningPorts: [],
 }));
@@ -172,6 +252,41 @@ function route(method, url, body, reply, stream) {
   const p = url.split('?')[0];
   if (method === 'GET' && p === '/state') return reply(200, state());
   if (method === 'GET' && p === '/state/subscribe') return stream();
+  const off = offWS && p.toUpperCase().startsWith(`/VMS/${offWS.id.toUpperCase()}/`);
+  if (off && p.endsWith('/exec')) return reply(409, { error: `VM not running: ${offWS.name}` });
+  if (off && method === 'POST' && p.endsWith('/file')) {
+    let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
+    const op = b.op ?? {};
+    if (op.op === 'list') {
+      const e = OFF_FILES[op.path];
+      if (!e) return reply(404, { error: `No such folder: ${op.path}` });
+      return reply(200, { offline: true, entries: e.map(([name, dir]) => ({ name, dir, link: false, size: dir ? 0 : offText(name).length, mtime: NOW / 1000 })) });
+    }
+    if (op.op === 'read') {
+      const name = String(op.path).split('/').pop();
+      const data = Buffer.from(offText(name)), at = op.offset ?? 0;
+      return reply(200, { offline: true, data: data.subarray(at, at + (op.length ?? data.length)).toString('base64'), size: data.length, eof: at + (op.length ?? data.length) >= data.length });
+    }
+    return reply(409, { error: `VM not running: ${offWS.name}` });
+  }
+  const toSink = sinkWS && p.toUpperCase().startsWith(`/VMS/${sinkWS.id.toUpperCase()}/`);
+  if (toSink && method === 'POST' && p.endsWith('/file')) {
+    let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
+    const op = b.op ?? {};
+    const [status, answer] = sinkOp(op);
+    const send = () => {
+      // Applied, but the answer is lost on the way: the client must send it again.
+      if (op.op === 'write' && sink.lose > 0) { sink.lose--; return reply(502, { error: 'bad gateway (sim-host --sink lost this answer)' }); }
+      reply(status, answer);
+    };
+    if (op.op === 'write' && sink.slowMs) setTimeout(send, sink.slowMs); else send();
+    return;
+  }
+  if (toSink && method === 'POST' && p.endsWith('/exec')) {
+    let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
+    const cmd = String(b.command ?? '');
+    if (cmd.includes("printf '\\002%s\\001'") && cmd.includes('find -L')) return reply(200, { exitCode: 0, stdout: sinkListing(cmd), stderr: '' });
+  }
   if (method === 'POST' && /^\/vms\/[^/]+\/exec$/.test(p)) {
     let b = {}; try { b = JSON.parse(body || '{}'); } catch {}
     if (b.interactive) return reply(404, { error: 'no terminals here' });
@@ -261,18 +376,27 @@ net.createServer(sock => {
 
   // One control request per exec channel: read the HTTP request, answer it.
   function channelData(ch, d) {
-    ch.inbuf = Buffer.concat([ch.inbuf, d]);
+    // Kept as pieces, joined once the body is all there: an 8 MB upload
+    // piece arrives in 32 KB packets.
+    (ch.parts ??= []).push(d); ch.total = (ch.total ?? 0) + d.length;
     ch.consumed += d.length;
     if (ch.consumed > 1 << 20) { send(new W().byte(M.WINDOW_ADJUST).u32(ch.peer).u32(ch.consumed).done()); ch.consumed = 0; }
     if (ch.handled) return;
-    const he = ch.inbuf.indexOf('\r\n\r\n');
-    if (he < 0) return;
-    const head = ch.inbuf.subarray(0, he).toString('utf8').split('\r\n');
+    if (ch.he == null) {
+      const head = Buffer.concat(ch.parts); ch.parts = [head];
+      const he = head.indexOf('\r\n\r\n');
+      if (he < 0) return;
+      ch.he = he;
+    }
+    const he = ch.he;
+    const first = ch.parts[0];
+    const head = first.subarray(0, he).toString('utf8').split('\r\n');
     const [method, url] = head[0].split(' ');
     const headers = Object.fromEntries(head.slice(1).map(l => { const i = l.indexOf(':'); return [l.slice(0, i).trim().toLowerCase(), l.slice(i + 1).trim()]; }));
     const len = +(headers['content-length'] ?? 0);
-    if (ch.inbuf.length < he + 4 + len) return;
+    if (ch.total < he + 4 + len) return;
     ch.handled = true;
+    ch.inbuf = Buffer.concat(ch.parts); ch.parts = null;
     const body = ch.inbuf.subarray(he + 4, he + 4 + len).toString('utf8');
     const gz = headers['x-bromure-gzip'] === '1';
     const reply = (status, obj) => {
@@ -387,6 +511,8 @@ http.createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     if (req.method === 'POST' && req.url === '/mode') { mode = { ...mode, ...JSON.parse(b || '{}') }; log('mode', mode); return res.end(JSON.stringify(mode)); }
     if (req.url === '/stats') { const o = Object.fromEntries(stats); stats.clear(); return res.end(JSON.stringify(o)); }
+    if (req.url === '/sink' && req.method === 'POST') { Object.assign(sink, JSON.parse(b || '{}')); return res.end(JSON.stringify(sink)); }
+    if (req.url === '/sink') return res.end(JSON.stringify({ ...sink, workspace: sinkWS?.id, files: Object.fromEntries(sinkFiles) }));
     if (req.url === '/chat') {
       const idle = sessions[WORKING];
       return res.end(JSON.stringify({ working: { id: chat.id, title: chat.title }, idle: { id: idle.id, title: idle.title }, transcript }));

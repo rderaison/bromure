@@ -40,8 +40,9 @@ function header(name: string, size: number, type: '0' | '5', mtime: number): Uin
 
 /** A .tgz of the entries (paths relative to the archive root, "./x/y"), as a
  *  stream: each member's File is read lazily while the archive is consumed,
- *  so neither the files nor the archive are ever held whole in memory. */
-export function tarGzStream(entries: TarEntry[]): ReadableStream<Uint8Array> {
+ *  so neither the files nor the archive are ever held whole in memory.
+ *  `onRead`: the archive's bytes before compression, as they're read. */
+export function tarGzStream(entries: TarEntry[], onRead?: (n: number) => void): ReadableStream<Uint8Array> {
   const parts: BlobPart[] = [];
   for (const e of entries) {
     const rel = safeRelativePath(e.path);
@@ -55,7 +56,11 @@ export function tarGzStream(entries: TarEntry[]): ReadableStream<Uint8Array> {
     if (pad) parts.push(new Uint8Array(pad));
   }
   parts.push(new Uint8Array(1024));
-  return new Blob(parts).stream().pipeThrough(new CompressionStream('gzip'));
+  const raw = new Blob(parts).stream();
+  const counted: ReadableStream<any> = onRead
+    ? raw.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({ transform(c, out) { onRead(c.length); out.enqueue(c); } }))
+    : raw;
+  return counted.pipeThrough(new CompressionStream('gzip'));
 }
 
 /** Walk dropped items: files and whole folders (FileSystemEntry API). */

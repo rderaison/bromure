@@ -46,3 +46,14 @@ func Printf(format string, a ...any) {
 		file.WriteString(line)
 	}
 }
+
+// ResetForTest closes the log file, so the next line opens it in the data
+// folder set then (Windows can't delete a test's folder with it open).
+func ResetForTest() {
+	mu.Lock()
+	defer mu.Unlock()
+	if file != nil {
+		file.Close()
+	}
+	file, opened = nil, false
+}

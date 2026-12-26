@@ -35,6 +35,31 @@ final class MemorySaverMonitor {
         lastReason[id] = why
     }
 
+    /// Files on their way into each workspace, by the guest path being
+    /// filled: the requests running now, and until when a next one is
+    /// expected.
+    private var copies: [Profile.ID: [String: (running: Int, until: Date)]] = [:]
+    /// How long the next piece may take to get here: over a slow link that's
+    /// longer than the idle limit, and so are a dropped link's retries.
+    static let nextPiece: TimeInterval = 5 * 60
+
+    /// A piece of `path` is being written (or a folder unpacked) in `id`;
+    /// `endCopy` says it's done. `more`: another may follow it.
+    func beginCopy(_ id: Profile.ID, _ path: String) {
+        copies[id, default: [:]][path, default: (0, .distantPast)].running += 1
+        noteBusy(id, "a file is being copied")
+    }
+    func endCopy(_ id: Profile.ID, _ path: String, more: Bool) {
+        guard var c = copies[id]?[path] else { return }
+        c.running -= 1
+        c.until = more ? Date().addingTimeInterval(Self.nextPiece) : .distantPast
+        copies[id]?[path] = c.running > 0 || more ? c : nil
+        noteBusy(id, "a file is being copied")
+    }
+    func isCopying(_ id: Profile.ID, now: Date = Date()) -> Bool {
+        copies[id]?.values.contains { $0.running > 0 || $0.until > now } ?? false
+    }
+
     /// The guest's CPU, as each vitals report brings it.
     func noteCPU(_ id: Profile.ID, _ cpu: Double) {
         if cpu >= MemorySaver.busyCPUPercent { noteBusy(id, "CPU \(MemorySaver.whole(cpu)) %") }
@@ -54,6 +79,7 @@ final class MemorySaverMonitor {
         for id in Array(lastBusy.keys) where app.runningSessions[id] == nil {
             lastBusy[id] = nil; lastReason[id] = nil
         }
+        for id in Array(copies.keys) where app.runningSessions[id] == nil { copies[id] = nil }
         for id in Array(lastNet.keys) where app.runningSessions[id] == nil { lastNet[id] = nil }
         RemoteViewers.shared.keep(only: Set(app.runningSessions.keys))
         for (id, s) in app.runningSessions {
@@ -74,7 +100,7 @@ final class MemorySaverMonitor {
                typed > (lastBusy[id] ?? .distantPast) {
                 lastBusy[id] = typed; lastReason[id] = "typing in a terminal"
             }
-            if let why = MemorySaver.busyReason(snapshot(id, s, app)) {
+            if let why = busyNow(id, s, app) {
                 noteBusy(id, why)
                 // Traffic is measured afresh once it's quiet: a rate averaged
                 // over a busy stretch would hide what runs now. The clock's
@@ -118,6 +144,10 @@ final class MemorySaverMonitor {
         }
     }
 
+    private func busyNow(_ id: Profile.ID, _ s: RunningSession, _ app: ACAppDelegate) -> String? {
+        isCopying(id) ? "a file is being copied" : MemorySaver.busyReason(snapshot(id, s, app))
+    }
+
     private func snapshot(_ id: Profile.ID, _ s: RunningSession, _ app: ACAppDelegate) -> MemorySaver.Snapshot {
         let live = Set(s.tabs.map(\.index))
         return MemorySaver.Snapshot(
@@ -148,7 +178,7 @@ final class MemorySaverMonitor {
         // From here to the stop nothing awaits.
         guard let app, let s = app.runningSessions[id], watches(id, s) else { return }
         // Last look: a message may have started a turn since the probe.
-        if let why = MemorySaver.busyReason(snapshot(id, s, app)) { noteBusy(id, why); return }
+        if let why = busyNow(id, s, app) { noteBusy(id, why); return }
         if let typed = TerminalAttaches.shared.lastInput(id.uuidString),
            Date().timeIntervalSince(typed) < MemorySaver.idleAfter {
             noteBusy(id, "typing in a terminal"); return

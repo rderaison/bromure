@@ -178,7 +178,7 @@ final class Ext4Device {
     let writable: Bool
 
     init(path: String, writable: Bool) throws {
-        let flags = writable ? O_RDWR : O_RDONLY
+        let flags = (writable ? O_RDWR : O_RDONLY) | O_CLOEXEC
         let f = open(path, flags)
         guard f >= 0 else { throw Ext4Error.open("\(path): \(String(cString: strerror(errno)))") }
         self.fd = f
@@ -445,6 +445,31 @@ final class Ext4Volume {
         var out = [UInt8](); out.reserveCapacity(Int(size))
         try forEachBlock(inode, size: size) { out.append(contentsOf: $0) }
         return out
+    }
+
+    /// Up to `count` bytes of a regular file from `offset`; holes are zeros.
+    func readData(_ inode: Ext4Inode, from offset: UInt64, count: Int) throws -> [UInt8] {
+        guard inode.size <= UInt64(Int.max), count > 0, offset < inode.size else { return [] }
+        if inode.isInline {
+            // Past the 60 bytes in the inode, it's in an attribute not read here.
+            guard inode.size <= 60 else { throw Ext4Error.unsupported("inline data") }
+            return Array(inode.iBlock.prefix(Int(inode.size)).dropFirst(Int(offset)).prefix(count))
+        }
+        let bs = blockSize, start = Int(offset)
+        let end = start + min(count, Int(inode.size) - start)
+        let first = start / bs, last = (end - 1) / bs + 1
+        let map = try blockMap(inode, from: first, upTo: last)
+        var out = [UInt8](); out.reserveCapacity((last - first) * bs)
+        for lbn in first..<last {
+            if let phys = map[lbn], phys != 0 {
+                let block = try readBlock(phys)
+                guard block.count == bs else { throw Ext4Error.io("block \(phys) is cut short") }
+                out += block
+            } else {
+                out += [UInt8](repeating: 0, count: bs)
+            }
+        }
+        return Array(out[(start - first * bs)..<(end - first * bs)])
     }
 
     /// A whole file written to `handle` (the browser's Extract): only the

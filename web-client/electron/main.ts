@@ -17,7 +17,7 @@ import { closeGracefully } from './sockClose';
 import { documents, heldEvents, resumeTable } from './tcpEvents';
 import { acceptedFlow, type AcceptedFlow } from './acceptedFlow';
 import { SaveStreams } from './saveStreams';
-import { DragFiles } from './dragFiles';
+import { DragFiles, localFileName } from './dragFiles';
 import { check as checkUpdate, downloadVerified as downloadUpdate, feedURL, FIRST_CHECK_MS, CHECK_EVERY_MS, type Fetch, type Release } from './updater';
 import { sweepDownloads, SWEEP_AFTER_MS } from './updater';
 
@@ -212,7 +212,9 @@ function createWindow(hash = '') {
 }
 
 /** ONSCREEN runs: each line appended to BROMURE_SHOT_CTL is a command —
- *  hide, minimize, show, quit, or `js <code>` (its result goes to stdout). */
+ *  hide, minimize, show, quit, `files <selector> <path>`, `metrics`,
+ *  `capture <png>`, or
+ *  `js <code>` (its result goes to stdout). */
 function followShotControl(w: BrowserWindow) {
   const file = process.env.BROMURE_SHOT_CTL;
   if (!file) return;
@@ -243,6 +245,29 @@ function followShotControl(w: BrowserWindow) {
           fs.writeFileSync(out, JSON.stringify(profile));
           console.log('ctl', JSON.stringify('profiled'));
         } catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd.startsWith('files ')) {
+        // `files <selector> <path>`: a file of this computer's in the page's
+        // <input type=file> (as if picked), for upload tests: a File backed
+        // by the disk, read as the app reads a dropped one.
+        const [, selector, ...rest] = cmd.split(' ');
+        const dbg = w.webContents.debugger;
+        try {
+          if (!dbg.isAttached()) dbg.attach('1.3');
+          const { root } = await dbg.sendCommand('DOM.getDocument', { depth: 0 });
+          const { nodeId } = await dbg.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector });
+          await dbg.sendCommand('DOM.setFileInputFiles', { nodeId, files: [rest.join(' ')] });
+          console.log('ctl', JSON.stringify('files set'));
+        } catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd.startsWith('capture ')) {
+        // `capture <png>`: the window as it is now.
+        try { fs.writeFileSync(cmd.slice(8), (await w.webContents.capturePage()).toPNG()); console.log('ctl', JSON.stringify('captured')); }
+        catch (e) { console.log('ctl', JSON.stringify(String(e))); }
+      }
+      else if (cmd === 'metrics') {
+        // Each process's memory (KB), for upload tests.
+        console.log('ctl', JSON.stringify(app.getAppMetrics().map(m => ({ type: m.type, pid: m.pid, kb: m.memory.workingSetSize, peakKb: m.memory.peakWorkingSetSize, cpu: m.cpu.percentCPUUsage }))));
       }
       else if (cmd.startsWith('js ')) {
         const r = await w.webContents.executeJavaScript(cmd.slice(3)).catch(e => String(e));
@@ -344,7 +369,9 @@ const saves = new SaveStreams();
 ipcMain.handle('save:open', async (e, name: string) => {
   const w = BrowserWindow.fromWebContents(e.sender)!;
   const owner = docs.of(e.sender.id);
-  const r = await dialog.showSaveDialog(w, { defaultPath: path.basename(String(name)) });
+  // The guest's name, as this system can store it: Windows' dialog would
+  // refuse "a:b" or CON (dragFiles.localFileName).
+  const r = await dialog.showSaveDialog(w, { defaultPath: localFileName(path.posix.basename(String(name).replace(/\\/g, '/')) || 'file') });
   if (r.canceled || !r.filePath || !docs.isCurrent(e.sender.id, owner)) return null;
   ownSockets(e.sender);
   return saves.open(owner, r.filePath);
@@ -476,7 +503,7 @@ ipcMain.on('win', (e, action: string) => {
 ipcMain.on('set-title', (e, t: string) => BrowserWindow.fromWebContents(e.sender)?.setTitle(t));
 ipcMain.handle('save-file', async (e, name: string, data: Uint8Array) => {
   const w = BrowserWindow.fromWebContents(e.sender)!;
-  const r = await dialog.showSaveDialog(w, { defaultPath: name });
+  const r = await dialog.showSaveDialog(w, { defaultPath: localFileName(path.posix.basename(String(name).replace(/\\/g, '/')) || 'file') });
   if (r.canceled || !r.filePath) return false;
   fs.writeFileSync(r.filePath, Buffer.from(data));
   return true;

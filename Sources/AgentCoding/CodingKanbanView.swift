@@ -3837,8 +3837,13 @@ struct TaskEditorSheet: View {
     }
 
     private func add(_ dropped: [DroppedFile]) {
-        let folders = dropped.filter { $0.folder != nil || $0.packedFolder }.map(\.name)
-        add((dropped.filter { $0.folder == nil && !$0.packedFolder }, folders))
+        // A task keeps its files' bytes: a big one is read (mapped) here.
+        var files: [DroppedFile] = [], refused: [String] = []
+        for f in dropped {
+            if f.folder == nil, !f.packedFolder, let whole = f.inlined(upTo: TaskAttachment.maxBytes) { files.append(whole) }
+            else { refused.append(f.name) }
+        }
+        add((files, refused))
     }
 
     // MARK: Dependencies

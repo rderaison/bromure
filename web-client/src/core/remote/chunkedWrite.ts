@@ -1,7 +1,13 @@
+import { blobSource, streamSource, writePieces, renameRetrying, removeRetrying, PieceSizer, UploadStopped,
+         type ByteSource, type GuestFileOp, type RetryIO } from './upload';
+
+const checkStopped = (signal?: AbortSignal) => { if (signal?.aborted) throw new UploadStopped(); };
+
 // Copy a byte stream into a guest file in bounded pieces (the guest file
 // service takes one `write` per request: the first creates/truncates, the
-// rest append). Only one piece is held at a time, so a dropped file or folder
-// archive of any size never sits whole in renderer memory.
+// rest are placed at their offset, upload.ts). Only one piece is held at a
+// time, so a dropped file or folder archive of any size never sits whole in
+// renderer memory.
 
 /** Send `stream` as pieces of at most `chunk` bytes; `send(bytes, append)` is
  *  called once per piece, in order, and at least once (an empty source still
@@ -41,43 +47,51 @@ export async function writeStreamChunked(
   }
 }
 
-/** A guest file-service call (`POST /vms/<id>/file`). */
-export type GuestFileOp = (op: Record<string, unknown>, timeoutSec?: number) => Promise<unknown>;
+export type { GuestFileOp } from './upload';
 
-/** Copy `stream` into the guest file `path` (writeStreamChunked). If the copy
- *  fails part-way — the source became unreadable, a write was refused — the
- *  partial file it created is removed before the error propagates: a dropped
- *  folder's half-written /tmp archive or a temp file never stays behind.
- *  A copy that failed before its first write touched nothing, so nothing is
- *  removed.
+/** What a copy reads: a File (read a slice at a time), a stream (a folder's
+ *  archive), or a ByteSource. */
+export type CopySource = Blob | ReadableStream<Uint8Array> | ByteSource;
+const sourceOf = (s: CopySource): ByteSource =>
+  s instanceof ReadableStream ? streamSource(s) : s instanceof Blob ? blobSource(s) : s;
+
+/** How the pieces go: their size (fixed, or the PieceSizer's 1–6 MB, the
+ *  default), the stop, and the wait shown during link trouble (upload.ts). */
+export interface CopyIO extends RetryIO { chunk?: number | PieceSizer }
+
+/** Copy `src` into the guest file `path` (writePieces). If the copy fails
+ *  part-way — the source became unreadable, a write was refused, the link
+ *  stayed down, the user stopped it — the partial file it created is
+ *  removed before the error propagates: a dropped folder's half-written
+ *  /tmp archive or a temp file never stays behind. A copy that failed
+ *  before its first write touched nothing, so nothing is removed.
  *
  *  `path` MUST be this copy's own: a fresh, unique name nothing else writes
  *  (a temp or archive name with a UUID). The cleanup deletes whatever is at
  *  `path`, so on a shared name it would delete another, concurrent copy's
  *  finished file (CWE-362). To land a file on a name others may use, go
  *  through replaceGuestFile. */
-export async function writeGuestFile(stream: ReadableStream<Uint8Array>, path: string, chunk: number,
-                                     fileOp: GuestFileOp, encode: (b: Uint8Array) => string,
-                                     progress?: (sent: number) => void, staged = false): Promise<number> {
+export async function writeGuestFile(src: CopySource, path: string, chunk: number | undefined,
+                                     fileOp: GuestFileOp, encode: (b: Uint8Array) => string | Promise<string>,
+                                     progress?: (sent: number) => void, staged = false, io: CopyIO = {}): Promise<number> {
   let created = false;
   try {
-    return await writeDirect(stream, path, chunk, fileOp, encode, progress, () => { created = true; }, staged);
+    return await writeDirect(src, path, chunk, fileOp, encode, progress, () => { created = true; }, staged, io);
   } catch (e) {
-    if (created) await fileOp({ op: 'remove', path }).catch(() => {});
+    // The stop's own wait is over: only the link's matters now.
+    if (created) await removeRetrying(fileOp, path, { sleep: io.sleep }).catch(() => {});
     throw e;
   }
 }
 
-/** The chunked writes alone — no cleanup: for a path this copy doesn't own. */
-function writeDirect(stream: ReadableStream<Uint8Array>, path: string, chunk: number,
-                     fileOp: GuestFileOp, encode: (b: Uint8Array) => string,
-                     progress?: (sent: number) => void, wrote?: () => void,
-                     staged = false): Promise<number> {
-  return writeStreamChunked(stream, chunk, async (bytes, append) => {
-    // `staged`: an upload's staging file, created owner-only (CWE-200).
-    await fileOp({ op: 'write', path, data: encode(bytes), append, ...(staged && !append ? { staged: true } : {}) }, 60);
-    wrote?.();
-  }, progress);
+/** The pieces alone — no cleanup: for a path this copy doesn't own. */
+function writeDirect(src: CopySource, path: string, chunk: number | undefined,
+                     fileOp: GuestFileOp, encode: (b: Uint8Array) => string | Promise<string>,
+                     progress?: (sent: number) => void, created?: () => void,
+                     staged = false, io: CopyIO = {}): Promise<number> {
+  return writePieces(sourceOf(src), path, {
+    ...io, chunk: io.chunk ?? chunk, fileOp, encode, progress, created, staged,
+  });
 }
 
 /** The guest agent's answer when it predates an op (bromure-agentd.py). */
@@ -116,9 +130,9 @@ const GUEST_ERROR_DUMP = /^commandFailed\(exitCode: -?\d+, stderr: "/;
  *  A guest too old for `rename` is refused (GuestTooOld) with `dest` never
  *  touched; a destination whose DIRECTORY we may not write gets a direct
  *  write — see below. */
-export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, dest: string, chunk: number,
-                                       fileOp: GuestFileOp, encode: (b: Uint8Array) => string,
-                                       progress?: (sent: number) => void): Promise<number> {
+export async function replaceGuestFile(open: () => CopySource, dest: string, chunk: number | undefined,
+                                       fileOp: GuestFileOp, encode: (b: Uint8Array) => string | Promise<string>,
+                                       progress?: (sent: number) => void, io: CopyIO = {}): Promise<number> {
   const cut = dest.lastIndexOf('/');
   // Fixed length, whatever the destination's name: a name near the 255-byte
   // component limit is valid, and must not become an invalid temp name.
@@ -134,7 +148,7 @@ export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, d
       const r = await fileOp(o, timeoutSec);
       if (o.op === 'write') tmpCreated = true;
       return r;
-    }, encode, progress, true);
+    }, encode, progress, true, io);
   } catch (e) {
     // Writing a file does not require write access to its directory, but
     // CREATING a sibling of it does. A group-writable file in someone else's
@@ -147,6 +161,7 @@ export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, d
     // path that file is `dest` itself, so the user's existing file would be
     // deleted rather than left alone.
     if (tmpCreated || !permissionDenied(e)) throw e;
+    checkStopped(io.signal);
     console.warn(
       `[upload] ${dest}: cannot create a temp file in its directory (${
         String((e as any)?.message ?? e)}), so writing straight to it. ` +
@@ -154,13 +169,17 @@ export async function replaceGuestFile(open: () => ReadableStream<Uint8Array>, d
     );
     // Straight onto `dest`, and NOT through writeGuestFile: its clean-up on a
     // failed copy removes the file it wrote, which here is the user's own.
-    return writeDirect(open(), dest, chunk, fileOp, encode, progress);
+    return writeDirect(open(), dest, chunk, fileOp, encode, progress, undefined, false, io);
   }
   try {
-    await fileOp({ op: 'rename', path: tmp, dest });
+    // A stop that came with the last piece: it doesn't land.
+    checkStopped(io.signal);
+    // Asked again when its answer is lost. Not stopped any more once asked:
+    // a stop then would only leave the .part behind.
+    await renameRetrying(fileOp, tmp, dest, { sleep: io.sleep, waiting: io.waiting });
     return sent;
   } catch (e) {
-    await fileOp({ op: 'remove', path: tmp }).catch(() => {});
+    await removeRetrying(fileOp, tmp, { sleep: io.sleep }).catch(() => {});
     if (!unknownOp(e)) throw e;
   }
   throw new GuestTooOld(dest);

@@ -1758,11 +1758,30 @@ def _file_op(spec):
                 with os.fdopen(fd, "wb") as f:
                     os.fchmod(f.fileno(), 0o600)
                     f.write(data)
-                return {"exit_code": 0}
+                return {"exit_code": 0, "size": len(data)}
             # Opened without truncating, then truncated through the same
             # descriptor: an open(O_TRUNC) already strips set-id bits, before
             # they could be read for `_restore_setid`.
             append = bool(spec.get("append"))
+            if append and spec.get("offset") is not None:
+                # A piece of an upload, with its place in the file: written
+                # there, so a piece sent again (its answer was lost) lands on
+                # itself instead of being appended twice. The file is never
+                # created here: a piece arriving after the copy was given up
+                # must not bring it back. `size` in the answer is how a client
+                # knows it may send a piece again.
+                offset = int(spec["offset"])
+                fd = os.open(path, os.O_WRONLY | os.O_CLOEXEC)
+                with os.fdopen(fd, "wb") as f:
+                    kept = _setid_snapshot(fd)
+                    if offset < 0 or os.fstat(fd).st_size < offset:
+                        return {"error": "a piece of the file is missing before byte %d" % offset,
+                                "exit_code": 1}
+                    f.seek(offset)
+                    f.write(data)
+                    f.flush()
+                    _restore_setid(fd, kept, path)
+                return {"exit_code": 0, "size": offset + len(data)}
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC
                          | (os.O_APPEND if append else 0), 0o666)
             with os.fdopen(fd, "wb") as f:
@@ -1772,7 +1791,11 @@ def _file_op(spec):
                 f.write(data)
                 f.flush()
                 _restore_setid(fd, kept, path)
-            return {"exit_code": 0}
+            return {"exit_code": 0} if append else {"exit_code": 0, "size": len(data)}
+        if op == "space":
+            # The room left where `path` (a folder) is, for this user.
+            st = os.statvfs(path)
+            return {"free": st.f_bavail * st.f_frsize, "exit_code": 0}
         if op == "mkdir":
             os.makedirs(path, exist_ok=True)
             return {"exit_code": 0}
@@ -3887,6 +3910,13 @@ def _loopback_handle(vs):
     t.start()
     _loopback_pipe(tcp, vs, label="resp[%d]" % port)
     t.join(timeout=1)
+    # Closing alone does nothing while the other thread waits in recv(): the
+    # host never heard the end, and a page that ends with its connection
+    # (HTTP/1.0, no Content-Length) went on loading.
+    try:
+        vs.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
     try:
         vs.close()
     except OSError:

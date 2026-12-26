@@ -12,6 +12,18 @@ enum GuestExecError: LocalizedError {
     /// The machine is there, but every connection to it stayed in use.
     case busy
     case commandFailed(exitCode: Int, stderr: String)
+    var isSuspended: Bool { if case .vmSuspended = self { true } else { false } }
+    /// Off or suspended: no guest until it's started.
+    var isDown: Bool { if case .vmOff = self { true } else { isSuspended } }
+
+    /// A file op the host answers for a workspace that is off, from its
+    /// disk (OfflineFiles). Suspended, only for who asks for the disk
+    /// (`"offline": true`, the files pane, which says so): what the guest
+    /// wrote last may still be in its memory.
+    static func answeredOff(_ op: [String: Any], suspended: Bool = false) -> Bool {
+        ["list", "read"].contains(op["op"] as? String ?? "") && op["path"] is String
+            && (!suspended || op["offline"] as? Bool == true)
+    }
     var errorDescription: String? {
         switch self {
         case .vmNotRunning: "The VM isn't running"

@@ -4,6 +4,7 @@
 // UI calls. Everything rides one SSH connection; every request is its own
 // exec channel.
 
+import { presenceHeaders } from './presence';
 import { SSHConnection, type SSHChannel, type ConnectOptions, type HostKeyInfo, type ClientKey } from '../ssh/client';
 export type { HostKeyInfo } from '../ssh/client';
 import { mergeState } from './statePatch';
@@ -44,6 +45,9 @@ export interface HostCallbacks {
 type Listener = () => void;
 
 export const seg = (s: string) => encodeURIComponent(s);
+
+/** A side SSH connection: `fwd` guest forwards, `bulk` uploads. */
+export type Lane = 'fwd' | 'bulk';
 
 export class RemoteHost {
   status: LinkStatus = 'connecting';
@@ -116,15 +120,17 @@ export class RemoteHost {
     this.streamGen++;
     this.conn?.close();
     this.conn = null;
-    this.fwdConn?.close();
-    this.fwdConn = null;
+    for (const side of Object.values(this.side)) { side.conn?.close(); side.conn = null; }
     this.setStatus('closed');
   }
 
   // ── guest forwards (the Linux desktop app's network tunnel) ────────────
 
-  private fwdConn: SSHConnection | null = null;
-  private fwdConnecting: Promise<SSHConnection> | null = null;
+  /** The side connections, opened when first needed: `fwd` for guest
+   *  forwards, `bulk` for uploads. */
+  private side: Record<Lane, { conn: SSHConnection | null; connecting: Promise<SSHConnection> | null }> = {
+    fwd: { conn: null, connecting: null }, bulk: { conn: null, connecting: null },
+  };
 
   /** A raw stream to a guest on the remote's workspace subnet — the server's
    *  `bromure-fatclient/1 forward <ip> <port>` (TCP) or `forward-udp <ip>`
@@ -135,15 +141,16 @@ export class RemoteHost {
     if (!/^forward (\d{1,3}\.){3}\d{1,3} \d{1,5}$|^forward-udp (\d{1,3}\.){3}\d{1,3}$/.test(verb)) {
       throw new Error('bad forward: ' + verb);
     }
-    const conn = await this.ensureForwardConnection();
+    const conn = await this.ensureSideConnection('fwd');
     return conn.exec('bromure-fatclient/1 ' + verb);
   }
 
-  private async ensureForwardConnection(): Promise<SSHConnection> {
-    if (this.fwdConn?.isOpen) return this.fwdConn;
-    if (this.fwdConnecting) return this.fwdConnecting;
+  private async ensureSideConnection(lane: Lane): Promise<SSHConnection> {
+    const side = this.side[lane];
+    if (side.conn?.isOpen) return side.conn;
+    if (side.connecting) return side.connecting;
     if (this.stopped) throw new Error('disconnected');
-    this.fwdConnecting = (async () => {
+    side.connecting = (async () => {
       // The main connection has pinned the host key and enrolled this
       // device's key: this one only checks the pin (no prompts, no password).
       await this.ensureConnection();
@@ -157,11 +164,11 @@ export class RemoteHost {
         verifyHostKey: async info => !!pin && info.fingerprint === pin,
       });
       if (this.stopped) { conn.close(); throw new Error('disconnected'); }
-      this.fwdConn = conn;
-      conn.onClose = () => { if (this.fwdConn === conn) this.fwdConn = null; };
+      side.conn = conn;
+      conn.onClose = () => { if (side.conn === conn) side.conn = null; };
       return conn;
     })();
-    try { return await this.fwdConnecting; } finally { this.fwdConnecting = null; }
+    try { return await side.connecting; } finally { side.connecting = null; }
   }
 
   private async ensureConnection(): Promise<SSHConnection> {
@@ -254,10 +261,11 @@ export class RemoteHost {
   /** One control request. Resolves with the parsed JSON; rejects on a
    *  transport failure or (unless `allowError`) a non-2xx status. */
   async request<T = any>(method: string, path: string, body?: unknown,
-                         opts: Omit<RequestOptions, 'body'> & { allowError?: boolean; statusInto?: { status?: number } } = {}): Promise<T> {
-    const conn = await this.ensureConnection();
+                         opts: Omit<RequestOptions, 'body'> & { allowError?: boolean; statusInto?: { status?: number }; lane?: Lane } = {}): Promise<T> {
+    const { statusInto, lane, ...ropts } = opts;
+    const connect = () => lane ? this.ensureSideConnection(lane) : this.ensureConnection();
+    const conn = await connect();
     const t0 = performance.now();
-    const { statusInto, ...ropts } = opts;
     let r: ControlResponse;
     try { r = await controlRequest(conn, method, path, { ...ropts, body }); }
     catch (e) {
@@ -265,7 +273,7 @@ export class RemoteHost {
       // answer is asked once more on a new one. Nothing that changes state
       // is ever sent twice.
       if (method !== 'GET' || !lostConnection(e) || this.stopped) throw e;
-      r = await controlRequest(await this.ensureConnection(), method, path, { ...ropts, body });
+      r = await controlRequest(await connect(), method, path, { ...ropts, body });
     }
     if (statusInto) statusInto.status = r.status;
     if (method === 'GET' && (path === '/state' || path === '/health')) {
@@ -298,8 +306,10 @@ export class RemoteHost {
     return r.stdout ?? '';
   }
 
-  async guestFileOp(workspaceID: string, op: Record<string, unknown>, timeout = 30): Promise<any> {
-    return this.request('POST', `/vms/${seg(workspaceID)}/file`, { op, timeout }, { timeoutMs: (timeout + 15) * 1000 });
+  /** `lane: 'bulk'`: on the uploads' own connection, so a chat or a pane
+   *  never waits behind megabytes (an upload's writes). */
+  async guestFileOp(workspaceID: string, op: Record<string, unknown>, timeout = 30, lane?: Lane): Promise<any> {
+    return this.request('POST', `/vms/${seg(workspaceID)}/file`, { op, timeout }, { timeoutMs: (timeout + 15) * 1000, lane });
   }
 
   // ── state feed ─────────────────────────────────────────────────────────
@@ -322,7 +332,9 @@ export class RemoteHost {
   private async pollOnce() {
     const pushes = this.pushes;
     try {
-      const s = await this.request<RemoteState>('GET', '/state');
+      // Stamped: the server then knows a client that can answer its
+      // questions is here (presence.ts).
+      const s = await this.request<RemoteState>('GET', '/state', undefined, { headers: presenceHeaders() });
       // A push that came in meanwhile is newer: this one would bring back
       // what it removed (an answered prompt).
       if (pushes === this.pushes) this.applyState(s);
@@ -348,7 +360,7 @@ export class RemoteHost {
     while (!this.stopped && gen === this.streamGen) {
       let connected = false;
       try {
-        const ch = await this.openStream('GET', '/state/subscribe', {}, { 'X-Bromure-State-Delta': '1', 'X-Bromure-Sync': '2' });
+        const ch = await this.openStream('GET', '/state/subscribe', {}, { 'X-Bromure-State-Delta': '1', 'X-Bromure-Sync': '2', ...presenceHeaders() });
         if (this.stopped || gen !== this.streamGen) { ch.close(); return; }
         connected = true;
         await new Promise<void>(resolve => {

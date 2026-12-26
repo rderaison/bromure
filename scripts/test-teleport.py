@@ -9,7 +9,12 @@ import unittest
 helper = Path(__file__).resolve().parents[1] / "Sources/AgentCoding/Resources/vm-setup/teleport.py"
 
 
+shell = helper.with_name("teleport-export.sh")
+
+
 class Transfer(unittest.TestCase):
+    shell = False
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -32,6 +37,10 @@ class Transfer(unittest.TestCase):
                                        env=dict(os.environ, HOME=str(self.root)))
 
     def invoke(self, mode, arg):
+        if mode == "export" and self.shell:
+            script = shell.read_text() + "\nteleport_export '%s' '%s'" % (self.package, arg)
+            return subprocess.check_output(["/bin/bash", "--noprofile", "--norc", "-c", script],
+                                           env=dict(os.environ, HOME=str(self.root)), stderr=subprocess.PIPE).decode().strip()
         return subprocess.check_output([sys.executable, "-c", helper.read_text(), mode, self.package, arg],
                                        env=dict(os.environ, HOME=str(self.home)), stderr=subprocess.PIPE).decode().strip()
 
@@ -77,6 +86,26 @@ class Transfer(unittest.TestCase):
             self.assertEqual(self.git(*args), self.git(*args, at=dest))
         self.assertEqual((dest / "new file").read_bytes(), (self.source / "new file").read_bytes())
 
+    def test_remotes(self):
+        for name, url in {"origin": "https://me:secret@github.com/o/r.git", "ssh": "ssh://git:secret@host:22/o/r",
+                          "scp": "git@github.com:o/r.git", "query": "https://host/r?token=secret",
+                          "local": "/srv/r", "run": "ext::sh -c true", "at": "https://a@b:secret@host/r"}.items():
+            self.git("remote", "add", name, url)
+        _, digest = self.invoke("export", self.source).split()
+        self.assertNotIn(b"secret", self.package.read_bytes())
+        dest = self.home / self.invoke("install", digest)
+        kept = dict(x.split("\t")[0:2] for x in self.git("remote", "-v", at=dest).decode().splitlines())
+        kept = {k: v.split(" ")[0] for k, v in kept.items()}
+        at = {"at": "https://host/r"} if "at" in kept else {}
+        self.assertEqual(kept, {"origin": "https://github.com/o/r.git", "ssh": "ssh://git@host:22/o/r",
+                                "scp": "git@github.com:o/r.git", **at})
+
+    def test_refused(self):
+        self.git("checkout", "-q", "--detach")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke("export", self.source)
+        self.assertFalse(self.package.exists())
+
     def test_new_session(self):
         self.git("symbolic-ref", "HEAD", "refs/heads/empty")
         (self.source / "test").write_bytes(b"not staged")
@@ -97,6 +126,33 @@ class Transfer(unittest.TestCase):
         sub.mkdir()
         with self.assertRaises(subprocess.CalledProcessError):
             self.invoke("export", sub)
+
+
+class FromAMachine(Transfer):
+    """Exported on an attached Mac or PC."""
+    shell = True
+
+    def test_an_odd_folder(self):
+        odd = self.root / 'a "b" \\ c:d'
+        self.source.rename(odd)
+        self.source = odd
+        (odd / "test").write_text("changed")
+        (odd / "old").write_text("x")
+        self.git("add", "old")
+        _, digest = self.invoke("export", odd).split()
+        dest = self.home / self.invoke("install", digest)
+        self.assertEqual(self.git("status", "--porcelain"), self.git("status", "--porcelain", at=dest))
+
+    def test_nothing_else_unpacked(self):
+        import hashlib, io, tarfile
+        for name, kind in (("../evil", tarfile.REGTYPE), ("staged", tarfile.SYMTYPE)):
+            with tarfile.open(self.package, "w") as t:
+                i = tarfile.TarInfo(name)
+                i.type, i.linkname = kind, "/etc/passwd" if kind == tarfile.SYMTYPE else ""
+                t.addfile(i, io.BytesIO())
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.invoke("install", hashlib.sha256(self.package.read_bytes()).hexdigest())
+        self.assertEqual(list(self.home.glob("teleport-*")), [])
 
 
 if __name__ == "__main__":
