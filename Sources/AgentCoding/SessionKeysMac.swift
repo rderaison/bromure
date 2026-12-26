@@ -10,7 +10,13 @@ enum SessionKeysMac {
 
     static func look(_ model: SessionKeysModel) async {
         guard UserDefaults.standard.bool(forKey: setting) else { return }
-        model.nearby = await Task.detached(priority: .userInitiated) { offers(ConfigScan.scan()) }.value
+        await fill(model) { offers(ConfigScan.scan()) }
+    }
+
+    /// Only for a panel that's open: they hold real keys.
+    static func fill(_ model: SessionKeysModel, _ found: @escaping @Sendable () -> [SessionKeysModel.Offer]) async {
+        let list = await Task.detached(priority: .userInitiated, operation: found).value
+        if model.shown != nil { model.nearby = list }
     }
 
     /// Only what one click can add: no sign-in, no agent's key, no file.

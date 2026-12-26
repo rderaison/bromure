@@ -5253,3 +5253,4 @@
 "Replace" = "置き換える";
 "No" = "いいえ";
 "api.example.com" = "api.example.com";
+"Twilio needs both: paste the SID and its secret together." = "Twilio には両方必要です。SID とシークレットを一緒にペーストしてください。";

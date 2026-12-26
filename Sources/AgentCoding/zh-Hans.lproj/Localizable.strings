@@ -5253,3 +5253,4 @@
 "Replace" = "替换";
 "No" = "否";
 "api.example.com" = "api.example.com";
+"Twilio needs both: paste the SID and its secret together." = "Twilio 需要两者：请将 SID 和其密钥一起粘贴。";

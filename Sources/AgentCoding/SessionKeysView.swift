@@ -257,6 +257,7 @@ struct SessionKeysPanel: View {
         case .agentKey: return NSLocalizedString("An agent’s own key goes in Preferences, under Models.", comment: "keys panel")
         case .privateKey: return NSLocalizedString("Import SSH keys in All Settings.", comment: "keys panel")
         case .awsSecretMissing: return NSLocalizedString("AWS needs both: paste the access key and its secret together.", comment: "keys panel")
+        case .twilioHalf: return NSLocalizedString("Twilio needs both: paste the SID and its secret together.", comment: "keys panel")
         case .nothing: return NSLocalizedString("No key found in that.", comment: "keys panel")
         }
     }

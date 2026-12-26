@@ -4868,3 +4868,4 @@
 "Replace" = "Replace";
 "No" = "No";
 "api.example.com" = "api.example.com";
+"Twilio needs both: paste the SID and its secret together." = "Twilio needs both: paste the SID and its secret together.";

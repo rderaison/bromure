@@ -15,7 +15,7 @@ struct PastedKeys: Equatable {
         var variable: String
         static func == (a: Self, b: Self) -> Bool { a.secret == b.secret && a.variable == b.variable }
     }
-    enum Note: Equatable { case standIn, agentKey, privateKey, awsSecretMissing, nothing }
+    enum Note: Equatable { case standIn, agentKey, privateKey, awsSecretMissing, twilioHalf, nothing }
 
     /// As `POST /profiles/{id}/keys` takes them.
     var keys: [[String: AnyHashable]] = []
@@ -76,6 +76,7 @@ struct PastedKeys: Equatable {
         if aws["id"] != nil, aws["secret"] != nil { aws["kind"] = "aws"; put(aws) }
         else if !aws.isEmpty { note = .awsSecretMissing }
         if twilio["id"] != nil, twilio["secret"] != nil { twilio["kind"] = "twilio"; put(twilio) }
+        else if !twilio.isEmpty { note = .twilioHalf }
     }
 
     /// GH_TOKEN and GITHUB_TOKEN are one key.
@@ -171,7 +172,11 @@ final class SessionKeysModel {
     private(set) var states: [UUID: State] = [:]
     /// The workspace whose panel is open.
     var shown: UUID? {
-        didSet { if shown != oldValue { forget() } }
+        didSet {
+            guard shown != oldValue else { return }
+            forget()
+            if shown == nil { nearby = [] }   // they hold this Mac's keys
+        }
     }
     private(set) var notice: Notice?
     private(set) var unknown: [PastedKeys.Unknown] = []

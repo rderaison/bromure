@@ -25,6 +25,7 @@ struct SessionKeysTests {
         #expect(PastedKeys("brm_abcdefabcdefabcdef").note == .standIn)
         #expect(PastedKeys("sk-ant-api03-abcdefabcdefabcdef").note == .agentKey)
         #expect(PastedKeys("AKIAIOSFODNN7EXAMPLE").note == .awsSecretMissing)
+        #expect(PastedKeys("TWILIO_AUTH_TOKEN=0123456789abcdef").note == .twilioHalf)
         #expect(PastedKeys("-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----").note == .privateKey)
         for t in ["", "   ", "hello there, how are you", "short"] { #expect(PastedKeys(t).note == .nothing) }
         let u = PastedKeys("c2VjcmV0LXZhbHVl=")
@@ -223,11 +224,15 @@ struct SessionKeysTests {
         h.p.digitalOceanToken = "other"
         let m = SessionKeysModel { _, b in h.answer(b) }
         await m.load(id)
-        m.nearby = offers
+        await SessionKeysMac.fill(m) { offers }
+        #expect(m.nearby.isEmpty, "a scan that ends after the panel closed leaves nothing")
         m.shown = id
+        await SessionKeysMac.fill(m) { offers }
         #expect(m.offers(id).map(\.kind) == ["git", "manual"])
         await m.take(m.offers(id)[1], for: id)
         #expect(h.p.manualTokens.first?.realValue == "npm_x" && m.offers(id).map(\.kind) == ["git"])
+        m.shown = nil
+        #expect(m.nearby.isEmpty)
         // As a server gets it.
         for b in h.bodies { #expect(JSONSerialization.isValidJSONObject(b)) }
     }
