@@ -5200,10 +5200,10 @@
 "You can close this, but keep Bromure open." = "Vous pouvez fermer cette fenêtre, mais laissez Bromure ouvert.";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "« %@ » n’a pas répondu. La session y a peut-être démarré : vérifiez avant de réessayer.";
 "VM off: files read from its disk" = "VM éteinte : fichiers lus sur son disque";
-"Changed files aren't marked, and nothing can be added, until the VM is on." = "Les fichiers modifiés ne sont pas signalés et rien ne peut être ajouté tant que la VM est éteinte.";
+"Changed files aren't marked until the VM is on. Dropping a file here starts it." = "Les fichiers modifiés ne sont pas signalés tant que la VM est éteinte. Déposer un fichier ici la démarre.";
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "La VM n'a pas été arrêtée proprement : ses dernières écritures peuvent manquer.";
 "VM suspended: files read from its disk" = "VM suspendue : fichiers lus sur son disque";
-"What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "Ce que la VM a écrit juste avant peut manquer. Les fichiers modifiés ne sont pas signalés et rien ne peut être ajouté tant qu'elle n'est pas allumée.";
+"What the VM wrote just before may be missing. Changed files aren't marked until it's on. Dropping a file here starts it." = "Ce que la VM a écrit juste avant peut manquer. Les fichiers modifiés ne sont pas signalés tant qu'elle n'est pas allumée. Déposer un fichier ici la démarre.";
 "Not enough room for “%@”: it needs %@, and the machine has %@ free." = "Pas assez de place pour « %@ » : il faut %@, et la machine a %@ de libre.";
 "Waiting its turn" = "En attente de son tour";
 "Connection lost: it goes on when the link is back" = "Connexion perdue : la copie reprendra à son retour";

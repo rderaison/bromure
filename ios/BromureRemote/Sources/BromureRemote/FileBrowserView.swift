@@ -245,7 +245,8 @@ final class FileBrowserModel {
             Task { await reload() }
             return
         }
-        guard let guestOp else { return }
+        // (A workspace that's off is started for them.)
+        guard let guestOp = guestOp.map(FolderUpload.waking) else { return }
         var taken = Set(entries.map(\.name)).union(uploads.map(\.name))
         for src in urls {
             var leaf = src.lastPathComponent

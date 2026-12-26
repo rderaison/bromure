@@ -219,6 +219,30 @@ struct LargeUploadTests {
         #expect(!seen.main)
     }
 
+    @Test("a copy starts a workspace that's off, with its first answered request only")
+    func wakes() async throws {
+        let (u, _) = try source(3 << 20)
+        final class Seen: @unchecked Sendable { var ops: [(String, Bool)] = [], fail = 1 }
+        let seen = Seen(), g = Guest()
+        try await FolderUpload.$patience.withValue(Self.quick) {
+            try await FolderUpload.write(u, to: "/d/f", label: "f", op: FolderUpload.waking { op in
+                seen.ops.append((op["op"] as! String, op["wake"] as? Bool == true))
+                if seen.fail > 0 { seen.fail -= 1; throw GuestExecError.connectionFailed }
+                return try await g.op(op)
+            }, progress: nil)
+        }
+        #expect(seen.ops.map(\.1) == [true, true] + Array(repeating: false, count: seen.ops.count - 2))
+        // Nothing is started only to clean up in.
+        let h = Seen()
+        await #expect(throws: GuestExecError.self) {
+            try await FolderUpload.write(u, to: "/d/f", label: "f", op: FolderUpload.waking { op in
+                h.ops.append((op["op"] as! String, op["wake"] as? Bool == true)); throw GuestExecError.vmOff
+            }, progress: nil)
+        }
+        #expect(h.ops.map(\.0) == ["write", "remove"] && h.ops.map(\.1) == [true, false])
+        #expect(FolderUpload.seconds(for: ["op": "mkdir", "wake": true]) > 300)
+    }
+
     @Test("pieces follow the link")
     func pace() {
         var p = FolderUpload.Pace()

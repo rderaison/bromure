@@ -5203,10 +5203,10 @@
 "You can close this, but keep Bromure open." = "可以關閉此視窗，但請保持 Bromure 開啟。";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "「%@」沒有回應。工作階段可能已在那裡啟動：請先確認再重試。";
 "VM off: files read from its disk" = "虛擬機已關閉：檔案讀取自其磁碟";
-"Changed files aren't marked, and nothing can be added, until the VM is on." = "虛擬機開啟之前，不會標記已更改的檔案，也無法加入檔案。";
+"Changed files aren't marked until the VM is on. Dropping a file here starts it." = "虛擬機開啟之前，不會標記已更改的檔案。將檔案拖放到此處會啟動虛擬機。";
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "虛擬機未正常關閉：最後寫入的內容可能遺失。";
 "VM suspended: files read from its disk" = "虛擬機已暫停：檔案讀取自其磁碟";
-"What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "虛擬機暫停前剛寫入的內容可能遺失。在其開啟之前，不會標記已更改的檔案，也無法加入檔案。";
+"What the VM wrote just before may be missing. Changed files aren't marked until it's on. Dropping a file here starts it." = "虛擬機暫停前剛寫入的內容可能遺失。在其開啟之前，不會標記已更改的檔案。將檔案拖放到此處會啟動虛擬機。";
 "Not enough room for “%@”: it needs %@, and the machine has %@ free." = "「%@」的空間不足：需要 %@，而機器可用空間為 %@。";
 "Waiting its turn" = "正在排隊";
 "Connection lost: it goes on when the link is back" = "連線已中斷：恢復後將繼續";

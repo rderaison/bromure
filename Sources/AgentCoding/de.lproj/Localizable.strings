@@ -5200,10 +5200,10 @@
 "You can close this, but keep Bromure open." = "Du kannst dieses Fenster schließen, aber lass Bromure geöffnet.";
 "“%@” didn’t answer. The session may have started there: check before trying again." = "„%@“ hat nicht geantwortet. Die Sitzung wurde dort vielleicht schon gestartet: Sieh nach, bevor du es erneut versuchst.";
 "VM off: files read from its disk" = "VM aus: Dateien von ihrer Festplatte gelesen";
-"Changed files aren't marked, and nothing can be added, until the VM is on." = "Geänderte Dateien werden erst markiert, und Dateien lassen sich erst hinzufügen, wenn die VM läuft.";
+"Changed files aren't marked until the VM is on. Dropping a file here starts it." = "Geänderte Dateien werden erst markiert, wenn die VM läuft. Eine hier abgelegte Datei startet sie.";
 "The VM wasn't shut down cleanly: what it wrote last may be missing." = "Die VM wurde nicht sauber heruntergefahren: Was sie zuletzt geschrieben hat, fehlt möglicherweise.";
 "VM suspended: files read from its disk" = "VM angehalten: Dateien von ihrer Festplatte gelesen";
-"What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on." = "Was die VM kurz zuvor geschrieben hat, fehlt möglicherweise. Geänderte Dateien werden erst markiert, und Dateien lassen sich erst hinzufügen, wenn sie läuft.";
+"What the VM wrote just before may be missing. Changed files aren't marked until it's on. Dropping a file here starts it." = "Was die VM kurz zuvor geschrieben hat, fehlt möglicherweise. Geänderte Dateien werden erst markiert, wenn sie läuft. Eine hier abgelegte Datei startet sie.";
 "Not enough room for “%@”: it needs %@, and the machine has %@ free." = "Nicht genug Platz für „%@“: Benötigt werden %@, auf der Maschine sind %@ frei.";
 "Waiting its turn" = "Wartet, bis es an der Reihe ist";
 "Connection lost: it goes on when the link is back" = "Verbindung verloren: Es geht weiter, sobald sie wieder steht";

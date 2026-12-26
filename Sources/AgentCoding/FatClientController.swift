@@ -2287,20 +2287,22 @@ final class RemoteHostController {
 
     /// Files too big to travel in a start's or a resume's own request (the
     /// server takes 16 MB), copied into the machine before it: their guest
-    /// paths, for the message. nil: they fit. The machine must be on —
-    /// `BigFilesNeedMachine` says so when it isn't.
+    /// paths, for the message. nil: they fit. A workspace that's
+    /// off is started for it.
     private func copiedAhead(_ files: [DroppedFile], message: String?, into id: Profile.ID) async throws -> [String]? {
         guard FolderUpload.goAhead(files, message: message) else { return nil }
-        do { try checkGuestReachable(id) } catch {
-            // Off: a folder may still fit the request, packed (which says
+        let token = beginOutgoing()
+        defer { endOutgoing(token) }
+        do {
+            return try await FolderUpload.landAhead(files) {
+                try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0))
+            }
+        } catch GuestExecError.commandFailed(_, let said) where said.hasPrefix("VM not running") {
+            // Off, on a server that doesn't start it for a copy (an older
+            // one): a folder may still fit the request, packed (which says
             // so when it doesn't).
             guard FolderUpload.goAhead(files.filter { $0.folder == nil }, message: message) else { return nil }
             throw BigFilesNeedMachine()
-        }
-        let token = beginOutgoing()
-        defer { endOutgoing(token) }
-        return try await FolderUpload.landAhead(files) {
-            try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0))
         }
     }
     struct BigFilesNeedMachine: LocalizedError {
@@ -3498,8 +3500,9 @@ final class RemoteHostController {
     /// data plane (upload/download/list/delete as base64 JSON over the tunnel).
     func guestFileOp(_ id: Profile.ID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
         // Off or suspended, the server reads its files from its disk (OfflineFiles).
+        // A copy's first request starts it.
         do { try checkGuestReachable(id) } catch let e as GuestExecError
-            where e.isDown && GuestExecError.answeredOff(op, suspended: e.isSuspended) {}
+            where e.isDown && (op["wake"] as? Bool == true || GuestExecError.answeredOff(op, suspended: e.isSuspended)) {}
         let host = self.host
         let path = "/vms/\(seg(id))/file"
         let resp = try await Task.detached(priority: .userInitiated) {

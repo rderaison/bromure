@@ -294,6 +294,7 @@ extension ACAppDelegate {
     func guestFileOp(profileID: Profile.ID, op: [String: Any],
                      timeout: Int = 30) async throws -> [String: Any] {
         if let m = attachedMachines[profileID] { return try await m.hostFileOp(op, timeout: timeout) }
+        try await agentSessionEngine.ensureUp(for: op, in: profileID)
         // A copy under way: memory saver must not turn the VM off in it.
         let copy = MemorySaver.Copies.target(op), saver = MemorySaverMonitor.shared
         if let copy {

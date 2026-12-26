@@ -39,10 +39,29 @@ enum FolderUpload {
     /// not how long an answer usually takes. A piece on a slow uplink, an
     /// archive of many gigabytes to unpack.
     static func seconds(for op: [String: Any]) -> Int {
+        // The machine may have to start first (AgentSessionEngine.ensureUp).
+        if op["wake"] as? Bool == true { return 600 }
         switch op["op"] as? String {
         case "write": return 180
         case "untar", "rename", "remove": return 3600
         default: return 30
+        }
+    }
+
+    /// `op` for one copy: its first request asks the host to start the
+    /// workspace when it's off or suspended ("wake"), as a message does.
+    /// Only until one is answered: a workspace the user stops in the middle
+    /// of a copy stays stopped, and nothing is started to clean up in.
+    static func waking(_ op: @escaping FileOp) -> FileOp {
+        final class First: @unchecked Sendable { var done = false }
+        let first = First()
+        return { spec in
+            guard !first.done, spec["op"] as? String != "remove" else { return try await op(spec) }
+            var spec = spec
+            spec["wake"] = true
+            let r = try await op(spec)
+            first.done = true
+            return r
         }
     }
 
@@ -115,6 +134,7 @@ enum FolderUpload {
     /// Files that go ahead of a session's start or resume, whose own request
     /// they don't fit: into the drop folder, their guest paths back.
     static func landAhead(_ files: [DroppedFile], op: @escaping FileOp) async throws -> [String] {
+        let op = waking(op)
         _ = try await op(["op": "mkdir", "path": GuestDrop.baseDir])
         let stamp = GuestDrop.stamp()
         var paths: [String] = []

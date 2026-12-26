@@ -8,9 +8,15 @@ extension Daemon {
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onGuestFileOp h=d7c0b2d40da72235 @d3ebbda2
     func guestFileRoute(_ rec: VMRecord, _ body: JSONValue) async -> ControlResponse {
         let op = body["op"]?.foundationObject as? [String: Any] ?? [:]
-        // Off, its files can still be read (guestFileOp).
-        guard live[rec.id] != nil || GuestExecError.answeredOff(op), let pid = UUID(uuidString: rec.id) else {
+        // Off, its files can still be read (guestFileOp), and a file copied
+        // in starts it.
+        let wake = op["wake"] as? Bool == true
+        guard (wake && !rec.managed) || live[rec.id] != nil || GuestExecError.answeredOff(op), let pid = UUID(uuidString: rec.id) else {
             return ControlResponse(409, ["error": .string("VM not running: \(rec.name)")])
+        }
+        // (Not a cluster's machine: its cluster starts it.)
+        if wake, !rec.managed, let why = await Self.startForCopy(pid) {
+            return ControlResponse(409, ["error": .string(why)])
         }
         let timeout = body["timeout"]?.intValue(in: 0...1_000_000) ?? 30
         do {
@@ -23,6 +29,18 @@ extension Daemon {
         } catch {
             return ControlResponse(409, ["error": .string(String(describing: error))])
         }
+    }
+
+    /// Workspace `id` up for a file on its way in; why not, else nil.
+    // @port-skip linux-only: AgentSessionEngine.ensureUp(for:in:) from the daemon's actor
+    @MainActor
+    private static func startForCopy(_ id: UUID) async -> String? {
+        // (No engine: the daemon is just starting, or stopping.)
+        guard let engine = SessionStores.shared?.engine, await engine.ensureUp(id, remotely: true) else {
+            return LinuxSessionHost.shared?.unattendedLaunchRefusal(id)
+                ?? AgentSessionEngine.DidNotStart().localizedDescription
+        }
+        return nil
     }
 
     /// `POST /vms/<id>/reboot {"mode": soft|hard}`: the VM stopped (a clean
