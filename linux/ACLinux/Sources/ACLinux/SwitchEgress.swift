@@ -133,7 +133,8 @@ final class SwitchEgressFirewall: @unchecked Sendable {
 
     /// A workspace's live policy change (a save, an expiry): every port of
     /// that workspace takes it, re-deciding open flows on their next packet.
-    // @port-skip linux-only: setEgressPolicy / setInterceptDisabled for every port of a workspace
+    // partial: for every port of a workspace, with its policy (setEgressPolicy) in one step
+    // @port UbuntuSandboxVM.applyInterceptDisabled(_: Bool) h=74ea0bab960c443d @8edc428ed
     func update(_ g: Governance) {
         lock.withLock {
             let macs = governance.filter { $0.value.profileID == g.profileID }.map(\.key)

@@ -1802,26 +1802,6 @@
       "reason": "no browser VM on a Linux server's switch: agents reach the client's browser over browser-mcp (BrowserMCPBridge), and nothing on the switch listens on :9223 (LinuxSwitchHasNoCDPForwarder test); a Linux browser VM would bring the gate with it"
     },
     {
-      "id": "UbuntuImageManager.static cloneFile(_: URL, to: URL)",
-      "reason": "APFS clonefile: the Linux amend copies with cp --reflink=auto --sparse=always (InterimBake), a download's disk is moved into place"
-    },
-    {
-      "id": "UbuntuImageManager.var stockDiskURL",
-      "reason": "the stock.img checkpoint isn't on Linux yet (ImageInstall.download: each install downloads and runs every step)"
-    },
-    {
-      "id": "UbuntuImageManager.var stockStateURL",
-      "reason": "the stock.img checkpoint isn't on Linux yet (ImageInstall.download: each install downloads and runs every step)"
-    },
-    {
-      "id": "UbuntuImageManager.loadStockState()",
-      "reason": "the stock.img checkpoint isn't on Linux yet (ImageInstall.download: each install downloads and runs every step)"
-    },
-    {
-      "id": "UbuntuImageManager.static stockMissingSteps(stock: BaseImageState?, imageUUID: String, steps: [PostinstallStep])",
-      "reason": "the stock.img checkpoint isn't on Linux yet (ImageInstall.download: each install downloads and runs every step)"
-    },
-    {
       "id": "UbuntuImageManager.var provisionerKernelURL",
       "reason": "no published provisioner for amd64: the Linux postinstall boot is the Alpine netboot (InterimBake)"
     },
@@ -2412,10 +2392,6 @@
     {
       "id": "UbuntuSandboxVM.static var anyLive",
       "reason": "AppKit-only: the exception handler's gate (BromureApplication)"
-    },
-    {
-      "id": "UbuntuSandboxVM.applyInterceptDisabled(_: Bool)",
-      "reason": "no transparent interception on Linux: the guest's proxy is always cooperative"
     },
     {
       "id": "UbuntuSandboxVM.prepare() / case .bridged:",

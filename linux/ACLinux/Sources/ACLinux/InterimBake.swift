@@ -78,13 +78,20 @@ public enum InterimBake {
             public var disk: String
             public var imageUUID: String
             public var version: String
+            /// The catalog steps the disk already has (a copy of the stock
+            /// image, ImageStock): recorded with the bake's own.
+            public var appliedSteps: [String]
             // @port-skip linux-only: see Options.downloaded
-            public init(disk: String, imageUUID: String, version: String) {
+            public init(disk: String, imageUUID: String, version: String, appliedSteps: [String] = []) {
                 self.disk = disk
                 self.imageUUID = imageUUID
                 self.version = version
+                self.appliedSteps = appliedSteps
             }
         }
+        /// The image, once live, is also the stock one the next download
+        /// starts from (ImageStock): a download without a customize script.
+        var keepsAsStock = false
         /// The image an amend starts from, when not the output dir's own
         /// (a multi-user daemon's first amend of the shared image: its copy
         /// goes to the user's image dir). nil: the output dir's.
@@ -289,11 +296,11 @@ public enum InterimBake {
             // The steps run in the image's own postinstall boot (below).
             progress(steps.isEmpty ? "Finalizing image…"
                      : "Installing recommended packages (\(steps.count) step(s), ~2-5 min)…")
-            applied = steps
+            applied = d.appliedSteps.isEmpty ? steps : Self.amendedSteps(prior: d.appliedSteps, adding: steps)
             #else
             progress(steps.isEmpty ? "Finalizing image…"
                      : "Installing recommended packages (\(steps.count) step(s), ~2-5 min)…")
-            applied = steps
+            applied = d.appliedSteps.isEmpty ? steps : Self.amendedSteps(prior: d.appliedSteps, adding: steps)
             #endif
         } else if o.amend {
             try? fm.removeItem(atPath: partial)
@@ -447,10 +454,10 @@ public enum InterimBake {
             .write(toFile: work + "/out/cmdline", atomically: true, encoding: .utf8)
         try (newStamp + "\n").write(toFile: work + "/out/base.version", atomically: true, encoding: .utf8)
         // Which catalog steps the image has, as macOS records a local build.
-        try ImageState.encoded(BaseImageState(imageUUID: o.downloaded?.imageUUID
-                                                  ?? (o.amend ? ImageState.load(imageDir: source)?.imageUUID : nil),
-                                              version: newStamp, appliedStepUUIDs: applied))
-            .write(to: URL(fileURLWithPath: work + "/out/image-state.json"))
+        let state = BaseImageState(imageUUID: o.downloaded?.imageUUID
+                                       ?? (o.amend ? ImageState.load(imageDir: source)?.imageUUID : nil),
+                                   version: newStamp, appliedStepUUIDs: applied)
+        try ImageState.encoded(state).write(to: URL(fileURLWithPath: work + "/out/image-state.json"))
         discardPromotion(imageDir: o.outputDir)
         for f in promotedFiles {
             try fm.moveItem(atPath: work + "/out/" + f, toPath: o.outputDir + "/" + f + ".new")
@@ -461,8 +468,16 @@ public enum InterimBake {
         // is incomplete (never rolled forward).
         guard let identity = diskIdentity(partial) else { throw MachineError.io("stat \(partial)", errno) }
         try identity.write(toFile: o.outputDir + "/" + promotionMarker, atomically: true, encoding: .utf8)
+        #if !os(Windows)
+        // An amend of the image the stock one is another name of.
+        let stockFollows = o.amend && source == o.outputDir && ImageStock.isLiveImage(o.outputDir)
+        #endif
         guard chmod(partial, 0o644) == 0, rename(partial, finalImage) == 0 else { throw MachineError.io("rename \(partial)", errno) }
         promoted = true
+        #if !os(Windows)
+        if o.keepsAsStock { ImageStock.linkLiveImage(state: state, in: o.outputDir) }
+        else if stockFollows { ImageStock.followAmend(state: state, in: o.outputDir) }
+        #endif
         // From here the new disk is live: the rest rolls forward (here, or
         // at the next bake's or daemon's start: finishPromotion).
         if let left = finishPromotion(imageDir: o.outputDir) {
@@ -627,7 +642,7 @@ public enum InterimBake {
     /// execution order; line 1 is the description postinstall.sh echoes),
     /// exactly as UbuntuImageManager.runPostinstall writes them. Returns
     /// the steps' uuids, in order; none staged for none.
-    // partial: the staging half; the run is runInstaller's postinstall.sh (no customize script on Linux yet)
+    // partial: the staging half; the run is runInstaller's postinstall.sh (the customize half: stageCustomize)
     // @port UbuntuImageManager.runPostinstall(steps: [PostinstallStep], targetDisk: URL, environmentOverride: InstallerEnvironment?, customize: Bool, progress: @escaping(String)->Void, output: @escaping(String)->Void) h=200f100bc32062a1 @84e171b8
     static func stagePostinstall(_ steps: [PostinstallStep], to dir: String) throws -> [String] {
         guard !steps.isEmpty else { return [] }

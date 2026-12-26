@@ -533,8 +533,11 @@ struct Image: AsyncParsableCommand {
         @Flag(name: .customLong("download-only"),
               help: ArgumentHelp("Fail when the download fails instead of falling back to a local bake.", visibility: .hidden))
         var downloadOnly = false
+        @Flag(name: .long,
+              help: "Re-download the image and reinstall the agents even when the saved copy of the published image is current.")
+        var fresh = false
 
-        // partial: no --fresh (no stock.img checkpoint: each install downloads); the fallback is the Firecracker bake
+        // partial: the fallback is the Firecracker bake
         // @port Init.run() h=191c594ea3f5e72b @1d74379cb
         func run() async throws {
             _ = acl_unblock_term_signals()
@@ -545,7 +548,7 @@ struct Image: AsyncParsableCommand {
             let store = ImageCatalogStore(distribution: .agentCodingAmd64(imageVersion: o.imageVersion),
                                           supportDir: URL(fileURLWithPath: o.outputDir))
             do {
-                let r = try await ImageInstall.download(o, store: store, steps: !bake.noAgentCLIs, progress: progress,
+                let r = try await ImageInstall.download(o, store: store, steps: !bake.noAgentCLIs, fresh: fresh, progress: progress,
                                                         output: { bar.output($0) })
                 bar.finish(ok: true)
                 print(Self.report(r, o))

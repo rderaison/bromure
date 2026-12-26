@@ -138,7 +138,7 @@ extension Daemon {
 
     /// The credential half: the policies, the plan and swap map, and the
     /// guest's files, as the launch stages them, with the map merged.
-    // partial: no PII model download, fusion, or 1Password error prompt (not on Linux yet)
+    // partial: the detectors' models are fetched by applyWorkspacePolicies (onWorkspacePolicies), Fusion by applyLiveRefresh, 1Password followed by MitmProxy.installKube (an error is logged: no alert on a server)
     // @port ACAppDelegate.pushLiveCredentials(for: Profile, terminalDefaults: TerminalAppDefaults, sandbox: UbuntuSandboxVM?) h=8a577941c2a48ad7 @a6207770d
     // @port SessionDisk.refreshMetadataShare(profile: Profile, tokenPlan: SessionTokenPlan?) h=5b64b7f1093111b6 @e81ff085
     // @port UbuntuSandboxVM.applyEgressPolicy(_: EgressPolicy?) h=871ee8ef54b551a8 @132bb730

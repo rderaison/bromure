@@ -41,6 +41,21 @@ server nobody watches, such a request now takes 2 minutes to fail; as on
 macOS, `consent.timeoutSeconds` in the daemon's defaults shortens that (10
 at least).
 
+### Installing the image again no longer downloads it again
+
+`bromure-ac image install` (and `bromure-image-install`) keeps the published
+image with the recommended packages, without your customize script, as
+`stock.img` beside `base.img`. While the catalog still names that image, the
+next install starts from it: no download and no agent installs, only packages
+published since and the customize script, so revising a script takes one
+short boot. The agents then stay at the versions they were installed with:
+`image install --fresh` downloads and reinstalls everything.
+
+Without a customize script `stock.img` is a hard link of `base.img` and takes
+no space. With one it's a second image, sharing its blocks on btrfs or XFS;
+elsewhere it takes the image's size again (several GB), and it isn't kept
+when there's no room for it.
+
 ### Coding tasks: attached files, hand-ins, Cancel
 
 A task takes files (20 at most), kept in `task-attachments` beside the

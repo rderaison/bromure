@@ -3,6 +3,9 @@
 # for this server, /var/lib/bromure-ac-image, read-only for every user: the
 # prebuilt amd64 image downloaded when it's published, else baked here
 # under Firecracker (needs /dev/kvm and the network, a few minutes).
+# The downloaded image is kept (stock.img): while it's the published one, a
+# rerun starts from it and only adds new packages and the customize script;
+# --fresh downloads it and reinstalls the agents all the same.
 # --build-local skips the download; -v (--verbose) shows the installer's
 # console as it works. Run as root; rerun to update it.
 set -e
