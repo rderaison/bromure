@@ -35,11 +35,10 @@ extension LinuxSessionHost {
     // @port ACAppDelegate.wireSandboxCallbacks(_: UbuntuSandboxVM) / sandbox.onWorktreeError h=18304aa58f2237ae @d3ebbda2
     // partial: macOS shows it in the server's own pane; here the log has it
     // @port ACAppDelegate.wireSandboxCallbacks(_: UbuntuSandboxVM) / sandbox.onDockerError h=5c356319b3ddb936 @d3ebbda2
-    func readGuestErrors() {
+    func readGuestErrors(_ slices: [UUID: GuestOutboxSlice]? = nil) {
         let fm = FileManager.default
-        for id in Self.running.withLockedValue({ $0 }) {
-            let outbox = stateDir + "/vms/" + id.uuidString.lowercased() + "/outbox/"
-            let names = ((try? fm.contentsOfDirectory(atPath: outbox)) ?? []).sorted()
+        for (id, slice) in slices ?? outboxSlices() {
+            let outbox = slice.outbox, names = slice.names.sorted()
             var handled = 0
             for name in names where Self.isOneShot(name, stem: "worktree-error") || Self.isOneShot(name, stem: "docker-error") {
                 guard handled < Self.maxOneShotsPerTick else { break }

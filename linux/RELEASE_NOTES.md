@@ -125,6 +125,13 @@ the conversation (Claude's), or the user's first request, read from the
 server's copy of its transcript every 30 seconds, as on macOS. A name you gave
 a session, or one its agent showed, is never replaced.
 
+### A guest can't flood the server through its outbox
+
+The server looks at a bounded number of the files a workspace leaves for it
+(status reports, pages to open, errors) at a time, as on macOS. A workspace
+that piles up thousands no longer slows the server down, and can't hide a real
+sign-in page or status behind them.
+
 ### Workspaces a power cut took down are offered back
 
 Workspaces that were running when the server went down without stopping them

@@ -113,15 +113,10 @@ extension LinuxSessionHost: ProxySignInHost {
     /// from bromure-open): at most 8 a tick, 8 KiB each, http(s) only,
     /// consumed as read, a flood shed (macOS: UbuntuSandboxVM's outbox poll).
     // @port-skip linux-only: the url-*.txt half of UbuntuSandboxVM.startOutboxPolling, on the host
-    func readGuestURLs() {
+    func readGuestURLs(_ slices: [UUID: GuestOutboxSlice]? = nil) {
         let fm = FileManager.default
-        for id in Self.running.withLockedValue({ $0 }) {
-            let outbox = stateDir + "/vms/" + id.uuidString.lowercased() + "/outbox/"
-            let paths = HomeSeed.outboxFolders(outbox, SessionDisk.outboxURLRelayFolder).flatMap { dir in
-                ((try? fm.contentsOfDirectory(atPath: dir)) ?? [])
-                    .filter { $0.hasPrefix("url-") && $0.hasSuffix(".txt") }.map { (name: $0, path: dir + $0) }
-            }.sorted { $0.name < $1.name }.map(\.path)
-            let (batch, shed) = Self.urlBatch(paths)
+        for (id, slice) in slices ?? outboxSlices() {
+            let (batch, shed) = Self.urlBatch(slice.urlFiles)
             for path in shed { try? fm.removeItem(atPath: path) }
             if !shed.isEmpty {
                 FileHandle.standardError.write(Data(
@@ -142,7 +137,8 @@ extension LinuxSessionHost: ProxySignInHost {
     /// for the next tick, unless more than 64 are queued -- a flood, whose
     /// excess goes unopened so the backlog drains (macOS's outbox poll).
     // @port-skip linux-only: readGuestURLs's tick (macOS: the outbox poll's maxURLsPerTick and urlBacklogHighWater)
-    nonisolated static func urlBatch(_ paths: [String], perTick: Int = 8, highWater: Int = 64) -> (open: [String], shed: [String]) {
+    nonisolated static func urlBatch(_ paths: [String], perTick: Int = 8,
+                                     highWater: Int = OutboxDirCursor.urlBacklogHighWater) -> (open: [String], shed: [String]) {
         let open = Array(paths.prefix(perTick))
         return (open, paths.count > highWater ? Array(paths.dropFirst(perTick)) : [])
     }

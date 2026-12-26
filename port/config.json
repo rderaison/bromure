@@ -235,6 +235,7 @@
     "Sources/AgentCoding/P2P/TurnTCP.swift",
     "Sources/AgentCoding/P2P/TurnUDP.swift",
     "Sources/AgentCoding/P2P/WSRelay.swift",
+    "Sources/AgentCoding/OutboxDirCursor.swift",
     "Sources/AgentCoding/PendingPromptBroker.swift",
     "Sources/AgentCoding/PlanStreamHub.swift",
     "Sources/AgentCoding/PlanStreamProtocol.swift",
@@ -2458,19 +2459,7 @@
     },
     {
       "id": "UbuntuSandboxVM.static listing(_: URL, max: Int)",
-      "reason": "not ported: the bounded outbox directory cursor; the daemon's 500 ms loop reads the outbox's few files whole"
-    },
-    {
-      "id": "UbuntuSandboxVM.DirCursor.deinit",
-      "reason": "not ported: see UbuntuSandboxVM.static listing(_: URL, max: Int)"
-    },
-    {
-      "id": "UbuntuSandboxVM.DirCursor.next(_: URL, examine: Int, keep: Int, match: (String)->Bool)",
-      "reason": "not ported: see UbuntuSandboxVM.static listing(_: URL, max: Int)"
-    },
-    {
-      "id": "UbuntuSandboxVM.DirCursor.reset()",
-      "reason": "not ported: see UbuntuSandboxVM.static listing(_: URL, max: Int)"
+      "reason": "forwards to OutboxDirCursor.next (shared), which the daemon's outbox poll reads through (GuestOutboxCursors); macOS uses it for the boot cleanup, which Linux does by emptying the outbox (HomeSeed.prepareOutboxDirectory)"
     },
     {
       "id": "UbuntuSandboxVM.isCurrent(_: VZVirtualMachine)",

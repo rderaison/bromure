@@ -941,11 +941,11 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// the guest (and in the relay, a sandboxed agent) can fill either with
     /// files, and listing them whole each tick made the host's work and
     /// memory grow with the backlog (CWE-400).
-    nonisolated static let maxOutboxEntriesPerTick = 2048
-    nonisolated static let maxRelayNamesPerTick = 4096
+    nonisolated static let maxOutboxEntriesPerTick = OutboxDirCursor.maxOutboxEntriesPerTick
+    nonisolated static let maxRelayNamesPerTick = OutboxDirCursor.maxRelayNamesPerTick
     /// url-*.txt kept from the relay per tick (names that aren't one are
     /// skipped while reading, so they can't fill this).
-    nonisolated static let maxRelayEntriesPerTick = 256
+    nonisolated static let maxRelayEntriesPerTick = OutboxDirCursor.maxRelayEntriesPerTick
     /// What the host takes from the outbox's agent/ folder: a hook's tab
     /// status or tool-call log, nothing named like the outbox's own signals.
     nonisolated static func isAgentHookFile(_ name: String) -> Bool { AgentToolLog.isAgentHookFile(name) }
@@ -953,48 +953,11 @@ public final class UbuntuSandboxVM: NSObject, VZVirtualMachineDelegate, @uncheck
     /// per-tick cap they're removed unopened, so the backlog drains with
     /// bounded work instead of delaying a real sign-in URL forever. Fewer
     /// wait for the next tick, as before.
-    nonisolated static let urlBacklogHighWater = 64
+    nonisolated static let urlBacklogHighWater = OutboxDirCursor.urlBacklogHighWater
 
-    /// A folder read a bounded slice at a time, each slice where the last
-    /// one stopped: a huge folder is never materialized, and every name in it
-    /// comes up in turn (a listing restarted at the top each tick kept
-    /// returning the same first names, and a flood of them hid the rest).
-    /// At the end it closes, so the next slice reopens: new files, and the
-    /// folder as it is now. Not thread-safe: one owner, one queue.
-    final class DirCursor {
-        private var dir: UnsafeMutablePointer<DIR>?
-        deinit { if let dir { closedir(dir) } }
-
-        /// Up to `keep` names that pass `match`, looking at `examine` names
-        /// at most (no "." or ".."); nil when the folder can't be opened.
-        func next(_ url: URL, examine: Int, keep: Int, match: (String) -> Bool = { _ in true }) -> [String]? {
-            if dir == nil { dir = opendir(url.path) }
-            guard let d = dir else { return nil }
-            var names: [String] = []
-            var seen = 0
-            while seen < examine, names.count < keep {
-                guard let ent = readdir(d) else {
-                    closedir(d)
-                    dir = nil
-                    break
-                }
-                let name = withUnsafePointer(to: ent.pointee.d_name) {
-                    $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) }
-                }
-                if name == "." || name == ".." { continue }
-                seen += 1
-                if match(name) { names.append(name) }
-            }
-            return names
-        }
-
-        /// Close now: the next slice starts over (the folder is gone, or
-        /// isn't one any more).
-        func reset() {
-            if let dir { closedir(dir) }
-            dir = nil
-        }
-    }
+    /// A folder read a bounded slice at a time (OutboxDirCursor, shared with
+    /// the Linux daemon).
+    typealias DirCursor = OutboxDirCursor
 
     /// At most `max` names of `dir`, read with readdir so the rest of a huge
     /// directory is never materialized; nil when it can't be opened.

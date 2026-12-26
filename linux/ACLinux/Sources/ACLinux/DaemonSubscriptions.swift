@@ -85,7 +85,6 @@ extension Daemon {
     /// `/state`'s `subscriptions`: per agent, when its sign-in was stored,
     /// the re-auth flag and the login's health (never token data), and the
     /// workspaces whose own sign-in shadows the shared one.
-    // partial: no per-launch auth notes (launchAuth) on Linux
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSubscriptionStatus h=5c8157cbeab23b4c @d7bd69f51
     // partial: health is merged into /state's subscriptions per provider (store.health(for:))
     // @port ACAppDelegate.localSubscriptionHealth(_: ModelProvider, profileID: UUID?) h=39da4f81646131ac @d7bd69f51

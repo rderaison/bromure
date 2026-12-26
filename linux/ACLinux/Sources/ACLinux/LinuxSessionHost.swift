@@ -211,6 +211,8 @@ final class LinuxSessionHost: AgentSessionHost {
     /// Each running workspace's tool-call logs, by file (the outbox's and
     /// agent/'s same-named logs keep their own offsets).
     private var toolLogs: [UUID: [String: AgentToolLog]] = [:]
+    /// Where the outbox poll is in each running guest's outbox.
+    var outboxCursors: [UUID: GuestOutboxCursors] = [:]
 
     /// The guest's hook reports, `agent-status-<window>.txt` in the outbox or
     /// its hooks' folder (one-shot: read, then removed): line 1 the signal, line 2 the hook's
@@ -218,15 +220,11 @@ final class LinuxSessionHost: AgentSessionHost {
     /// shared server). macOS: UbuntuSandboxVM's outbox poll + onAgentStatus.
     // @port UbuntuSandboxVM.static isAgentHookFile(_: String) h=e13963421f41cba6 @132bb730
     // @port ACAppDelegate.wireSandboxCallbacks(_: UbuntuSandboxVM) / sandbox.onAgentStatus h=45c2330337ef41e3 @3cef39a20
-    func readAgentStatus() {
+    func readAgentStatus(_ slices: [UUID: GuestOutboxSlice]? = nil) {
         guard let store = SessionStores.shared?.sessions else { return }
         let fm = FileManager.default
-        for id in Self.running.withLockedValue({ $0 }) {
-            let outbox = stateDir + "/vms/" + id.uuidString.lowercased() + "/outbox/"
-            let files = HomeSeed.outboxFolders(outbox, SessionDisk.outboxAgentFolder).flatMap { dir in
-                ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).map { (dir, $0) }
-            }
-            for (dir, name) in files where name.hasPrefix("agent-status-") && name.hasSuffix(".txt") {
+        for (id, slice) in slices ?? outboxSlices() {
+            for (dir, name) in slice.hookFiles where name.hasPrefix("agent-status-") && name.hasSuffix(".txt") {
                 let raw = GuestOutbox.read(dir + name)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 try? fm.removeItem(atPath: dir + name)
                 // A hand-in's own file (agent-status-<win>-handin-<nonce>.txt) too.
@@ -258,26 +256,20 @@ final class LinuxSessionHost: AgentSessionHost {
     /// (AgentToolLog). macOS: UbuntuSandboxVM's outbox poll + onAgentToolCall.
     // partial: passes SessionStores.sessions.hostLaunchedWindows to PolicySteering.noteAgent inline
     // @port ACAppDelegate.hostAgentWindows(profileID: UUID) h=d73139a6d6491a11 @a32a5505
-    func readAgentToolCalls() {
-        let fm = FileManager.default
+    func readAgentToolCalls(_ slices: [UUID: GuestOutboxSlice]? = nil) {
         let running = Self.running.withLockedValue { $0 }
         for id in toolLogs.keys where !running.contains(id) { toolLogs[id] = nil }
-        for id in running {
-            let outbox = stateDir + "/vms/" + id.uuidString.lowercased() + "/outbox/"
+        for (id, slice) in slices ?? outboxSlices() {
             var logs = toolLogs[id] ?? [:]
-            for dir in HomeSeed.outboxFolders(outbox, SessionDisk.outboxAgentFolder) {
-                let inAgent = dir != outbox
-                for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? []
-                where name.hasPrefix("agent-tool-") && name.hasSuffix(".jsonl") {
-                    let window = Int(name.dropFirst("agent-tool-".count).dropLast(".jsonl".count))
-                    let key = inAgent ? SessionDisk.outboxAgentFolder + "/" + name : name
-                    var log = logs[key] ?? AgentToolLog()
-                    for line in log.read(URL(fileURLWithPath: dir + name)) {
-                        Self.agentToolCall(line, window: window, profileID: id,
-                                           hostWindows: SessionStores.shared?.sessions.hostLaunchedWindows(profileID: id) ?? [])
-                    }
-                    logs[key] = log
+            for (dir, name) in slice.hookFiles where name.hasPrefix("agent-tool-") && name.hasSuffix(".jsonl") {
+                let window = Int(name.dropFirst("agent-tool-".count).dropLast(".jsonl".count))
+                let key = dir != slice.outbox ? SessionDisk.outboxAgentFolder + "/" + name : name
+                var log = logs[key] ?? AgentToolLog()
+                for line in log.read(URL(fileURLWithPath: dir + name)) {
+                    Self.agentToolCall(line, window: window, profileID: id,
+                                       hostWindows: SessionStores.shared?.sessions.hostLaunchedWindows(profileID: id) ?? [])
                 }
+                logs[key] = log
             }
             toolLogs[id] = logs
         }
