@@ -111,6 +111,8 @@ struct MobileSessionScreen: View {
     @State private var confirmDelete = false
     @State private var worktreeSheet = false
     @State private var teleporting: AgentSession?
+    /// The keys panel's "Restart Now" asks first: it stops what runs there.
+    @State private var restarting: UUID?
     /// The session's machine settings (the workspace editor).
     @State private var machineSettings = false
     /// The software keyboard is up: the navigation bar and the status strip
@@ -141,6 +143,12 @@ struct MobileSessionScreen: View {
         .modifier(SoftwareKeyboardWatch(up: $keyboardUp))
         .toolbar {
             if let s = session {
+                if controller.hostOffer.machines[s.profileID] == nil {
+                    ToolbarItem(placement: .primaryAction) {
+                        SessionKeysPill(model: controller.keys, id: s.profileID,
+                                        onSettings: { _ in machineSettings = true }, onRestart: { restarting = $0 })
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) { menu(s) }
             }
         }
@@ -188,6 +196,12 @@ struct MobileSessionScreen: View {
                 if !t.isEmpty { controller.sessionCommand(sessionID, "rename", body: ["title": t]) }
             }
             Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Restart this workspace?", isPresented: Binding(get: { restarting != nil }, set: { if !$0 { restarting = nil } }),
+                            titleVisibility: .visible, presenting: restarting) { id in
+            Button("Restart") { controller.restartWorkspace(id) }
+        } message: { _ in
+            Text("Its agents stop and pick up their conversations again.")
         }
         .confirmationDialog("End this session?", isPresented: $confirmEnd, titleVisibility: .visible) {
             Button("End session", role: .destructive) { controller.sessionCommand(sessionID, "close") }

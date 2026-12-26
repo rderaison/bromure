@@ -476,6 +476,8 @@ struct BromureAC: ParsableCommand {
                     let wh = env.split(separator: "x").compactMap { Double($0) }
                     if wh.count == 2 { size = NSSize(width: wh[0], height: wh[1]) }
                 }
+            case "keys", "keys-restart", "keys-unknown", "keys-replace", "keys-empty":
+                (view, size) = SessionKeysPanel.shot(which)
             case "policy-drawer", "policy-drawer-openshell":
                 // The Sandbox drawer over a stand-in stage, with demo blocks
                 // in an in-memory timeline (never the user's own).

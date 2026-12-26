@@ -954,6 +954,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onToggleBrowser: { [weak self] in self?.toggleBrowserPane(nil) },
             onTogglePolicyDrawer: { [weak self] in self?.togglePolicyDrawer(nil) },
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
+            keys: keys,
+            onKeySettings: { [weak self] id in
+                guard let d = self?.acDelegate, let p = d.profile(for: id) else { return }
+                d.openEditorWindow(editing: p, category: .credentials)
+            },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showVMDashboard(id) },
             onDeleteCheckpoints: { [weak self] id in self?.acDelegate?.deleteAllCheckpoints(id, from: self) },
@@ -1032,6 +1037,18 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// ⌃⌘E / the toolbar's sidebar.right button.
     @objc func toggleFilePane(_ sender: Any?) {
         setFilePaneOpen(!filePaneOpen, animated: true)
+    }
+
+    // MARK: Keys panel
+
+    private(set) lazy var keys = SessionKeysModel { [weak self] id, body in
+        self?.acDelegate?.sessionKeys(id.uuidString, body: body)
+    }
+
+    /// ⌃⌘K / the toolbar's keys pill.
+    @objc func toggleKeysPanel(_ sender: Any?) {
+        guard listModel.selectedRoomID == nil, !(listModel.sessionsFirst && listModel.newSessionSelected) else { return }
+        keys.toggle(listModel.stageProfileID)
     }
 
     // MARK: Sandbox drawer
@@ -6254,6 +6271,9 @@ struct UnifiedToolbarBar: View {
     let onToggleBrowser: () -> Void
     var onTogglePolicyDrawer: () -> Void = {}
     let onToggleBeautified: (Profile.ID) -> Void
+    /// The keys panel's (SessionKeysView).
+    let keys: SessionKeysModel
+    let onKeySettings: (Profile.ID) -> Void
     /// Sessions-first: the Linux pill — a session's terminal tab, and from
     /// that tab the session again.
     var onToggleLinux: () -> Void = {}
@@ -6321,6 +6341,7 @@ struct UnifiedToolbarBar: View {
                                 onDetails: onDetails.map { f in { f(row.id) } },
                                 running: false,
                                 onDeleteCheckpoints: onDeleteCheckpoints.map { f in { f(row.id) } })
+                    keysPill(row.id)
                 }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: false) {}
@@ -6365,6 +6386,7 @@ struct UnifiedToolbarBar: View {
                             onDetails: onDetails.map { f in { f(entry.id) } },
                             ip: entry.model.ipAddress,
                             onDeleteCheckpoints: onDeleteCheckpoints.map { f in { f(entry.id) } })
+                keysPill(entry.id)
                 PolicyDrawerButton(list: model, profileID: entry.id) { onTogglePolicyDrawer() }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
@@ -6375,6 +6397,13 @@ struct UnifiedToolbarBar: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+
+    /// An attached Mac or PC keeps its own keys.
+    @ViewBuilder private func keysPill(_ id: Profile.ID) -> some View {
+        if !model.machineIDs.contains(id) {
+            SessionKeysPill(model: keys, id: id, onSettings: onKeySettings, onRestart: onReboot)
+        }
     }
 }
 

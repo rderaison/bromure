@@ -246,6 +246,8 @@ final class ACAutomationServer {
 
     // Profile management (CLI `profiles …`).
     var onDescribeProfile: ((_ idOrName: String) -> [String: Any]?)?
+    /// `/profiles/{id}/keys`: SessionKeysHost. Called on the server thread.
+    var onProfileKeys: ((_ idOrName: String, _ method: String, _ sub: [String], _ body: [String: Any]) -> (status: Int, body: [String: Any]))?
     /// `/profiles/{id}/proposals[/{proposal}/approve|reject]`: the OpenShell
     /// policy advisor's pending proposals. Called on the server thread.
     var onProfileProposals: ((_ idOrName: String, _ method: String, _ sub: [String],
@@ -2273,6 +2275,7 @@ final class ACAutomationServer {
             case "proposals": handler = onProfileProposals
             case "policy": handler = onProfilePolicyRevisions
             case "openshell-allow", "sandbox-path": handler = onProfileSandboxDecision
+            case "keys" where sub.count == 1: handler = onProfileKeys
             default: handler = nil
             }
             guard let handler else {

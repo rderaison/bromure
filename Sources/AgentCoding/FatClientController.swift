@@ -3070,6 +3070,16 @@ final class RemoteHostController {
     }
 #endif
 
+    /// The keys panel (SessionKeysView), over GET and POST /profiles/{id}/keys.
+    @ObservationIgnored private(set) lazy var keys = SessionKeysModel { [weak self] id, body in
+        guard let self else { return nil }
+        let host = self.host, path = "/profiles/\(self.seg(id))/keys"
+        let resp = try? await Task.detached(priority: .userInitiated) {
+            try RemoteTransport.client(for: host).request(body == nil ? "GET" : "POST", path, body: body)
+        }.value
+        return resp.map { ($0.status, $0.json) }
+    }
+
     func fetchProfileDoc(_ id: Profile.ID) async throws -> [String: Any] {
         let host = self.host
         let path = "/profiles/\(seg(id))?full=1"
@@ -3204,7 +3214,7 @@ final class RemoteHostController {
             throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "save failed (HTTP \(resp.status))")
         }
-        DispatchQueue.main.async { [weak self] in self?.pollOnce() }
+        DispatchQueue.main.async { [weak self] in self?.pollOnce(); self?.keys.changed(id) }
         return resp.json
     }
 
@@ -4252,6 +4262,7 @@ struct RemoteToolbarBar: View {
     let onToggleFilePane: () -> Void
     let onToggleTunnel: () -> Void
     let onToggleBeautified: (Profile.ID) -> Void
+    let onKeySettings: (Profile.ID) -> Void
     /// Sessions-first (a server with the home): the Linux pill — a session's
     /// terminal tab, and from that tab the session again.
     var onToggleLinux: () -> Void = {}
@@ -4315,6 +4326,7 @@ struct RemoteToolbarBar: View {
                             onReboot: {}, onTrace: {}, onDetach: {},
                             onDetails: onDetails.map { f in { f(row.id) } },
                             running: false)
+                keysPill(row.id)
             }
             // A room spans machines: nothing machine-specific in its bar.
             if model.selectedRoomID != nil, entry != nil {
@@ -4348,6 +4360,7 @@ struct RemoteToolbarBar: View {
                             onDetach: { onDetach(entry.id) },
                             onDetails: onDetails.map { f in { f(entry.id) } },
                             ip: entry.model.ipAddress)
+                keysPill(entry.id)
                 PolicyDrawerButton(list: model, profileID: entry.id, machine: controller.securityMirrorKey) {
                     onTogglePolicyDrawer()
                 }
@@ -4358,6 +4371,12 @@ struct RemoteToolbarBar: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder private func keysPill(_ id: Profile.ID) -> some View {
+        if !model.machineIDs.contains(id) {
+            SessionKeysPill(model: controller.keys, id: id, onSettings: onKeySettings, onRestart: onReboot)
+        }
     }
 }
 
@@ -5061,6 +5080,7 @@ final class RemoteHostWindow: NSWindow {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "b": toggleBrowser(for: nil); return true
             case "e": toggleFilePane(); return true
+            case "k": toggleKeysPanel(nil); return true
             default: break
             }
         }
@@ -5379,6 +5399,7 @@ final class RemoteHostWindow: NSWindow {
                 c.setTunnelEnabled(c.tunnelState == "off" || c.tunnelState == "failed")
             },
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
+            onKeySettings: { [weak self] id in self?.openWorkspaceSettings(id, category: .credentials) },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showMachineDashboard(id) },
             onTogglePolicyDrawer: { [weak self] in self?.togglePolicyDrawer() },
@@ -5405,6 +5426,13 @@ final class RemoteHostWindow: NSWindow {
     private var policyDrawerHost: NSView?
     private var policyDrawerTrailing: NSLayoutConstraint?
     private lazy var policyBackend = RemotePolicyDrawerBackend(controller: controller)
+
+    /// ⌃⌘K / the toolbar's keys pill.
+    @objc func toggleKeysPanel(_ sender: Any?) {
+        let list = controller.listModel
+        guard list.selectedRoomID == nil, !(list.sessionsFirst && list.newSessionSelected) else { return }
+        controller.keys.toggle(list.stageProfileID)
+    }
 
     func togglePolicyDrawer() {
         let list = controller.listModel

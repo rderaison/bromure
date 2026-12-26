@@ -355,6 +355,11 @@ func makeMainMenu(delegate: ACAppDelegate) -> NSMenu {
                                  keyEquivalent: "n")
     networkItem.keyEquivalentModifierMask = [.command, .control]
     viewMenu.addItem(networkItem)
+    let keysItem = NSMenuItem(title: L("Show Keys"),
+                              action: #selector(UnifiedSessionWindow.toggleKeysPanel(_:)),
+                              keyEquivalent: "k")
+    keysItem.keyEquivalentModifierMask = [.command, .control]
+    viewMenu.addItem(keysItem)
     viewMenu.addItem(NSMenuItem.separator())
     let fullScreenItem = NSMenuItem(title: L("Enter Full Screen"),
                                     action: #selector(NSWindow.toggleFullScreen(_:)),

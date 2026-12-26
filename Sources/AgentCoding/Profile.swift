@@ -2279,6 +2279,12 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     mutating func adoptAppEdits(from stored: Profile, opened: Profile) {
         if comments == opened.comments { comments = stored.comments }
         if squelch.enabled == opened.squelch.enabled { squelch.enabled = stored.squelch.enabled }
+        // Keys the panel added or removed (SessionKeysHost).
+        func keep<T: Equatable>(_ f: WritableKeyPath<Profile, T>) {
+            if self[keyPath: f] == opened[keyPath: f] { self[keyPath: f] = stored[keyPath: f] }
+        }
+        keep(\.gitHTTPSCredentials); keep(\.manualTokens); keep(\.dockerRegistries); keep(\.httpDatabases); keep(\.kubeconfigs)
+        keep(\.awsCredentials); keep(\.digitalOceanToken); keep(\.linearToken); keep(\.twilioCredential)
         // An MCP server's OAuth state the launch refreshed while the editor
         // was open (`keepRefreshedMCPOAuth`): the editor's copy still holds
         // the refresh token a rotating server has spent. Left as opened, the

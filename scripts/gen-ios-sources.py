@@ -134,6 +134,8 @@ SHARED = [
     "Teleport.swift",            # a session's branch to another workspace: what the host says of it
     "TeleportCrossing.swift",    # …and one on its way to another server
     "TeleportView.swift",        # …and its window
+    "SessionKeys.swift",         # the keys panel: its model and what a paste holds (the work is the host's)
+    "SessionKeysView.swift",
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
     "ActivitySummary.swift",    # what a run of activity amounts to (TranscriptActivity's model)

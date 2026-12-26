@@ -9,6 +9,7 @@ extension ACAppDelegate: ProfileEditHost {
     func profilesDidChange(saved profile: Profile?, editing: Profile?) {
         refreshSidebar()
         guard let profile else { return }
+        unifiedWindow?.keys.changed(profile.id)
         reconcileBootLaunchAgent()   // a saved bootAtStartup change may flip the plist
         // The privateMode toggle and enrollment-gated streaming flag both flow
         // off `profiles`; resync the running session toolbars now so a flip from

@@ -1171,6 +1171,10 @@ extension ACAppDelegate {
             }) else { return (404, ["error": "Profile not found"]) }
             return Self.policyRevisionsRoute(directory: dir, method: method, sub: sub)
         }
+        server.onProfileKeys = { [weak self] key, method, _, body in
+            guard method == "GET" || method == "POST" else { return (405, ["error": "GET or POST only"]) }
+            return DispatchQueue.main.sync { self?.sessionKeys(key, body: method == "POST" ? body : nil) } ?? (503, ["ok": false, "error": "unavailable"])
+        }
         server.onProfileProposals = { [weak self] key, method, sub, body in
             guard let pid = DispatchQueue.main.sync(execute: { self?.profileByNameOrID(key)?.id }) else {
                 return (404, ["error": "Profile not found"])

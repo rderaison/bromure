@@ -146,6 +146,8 @@
 		B47EFB48B64411BF181D2140 /* ScheduledAutomationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E590B560083591BE3F710B3 /* ScheduledAutomationViews.swift */; };
 		332BE05FECAFCE5409388316 /* ScheduledAutomations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E45A1E3E8B91F9A0B83BA8A /* ScheduledAutomations.swift */; };
 		BD33908D899EE348000A382B /* SessionChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D304E6E6A08F80D46FF6DCFF /* SessionChatModels.swift */; };
+		EAFC9804DE31CED4D1B2F12F /* SessionKeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = D721D0355F68D3A7F9F5C0E8 /* SessionKeys.swift */; };
+		048F987B38BF8D6D703EAB8B /* SessionKeysView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53E897EBF950C2F4AD0E714D /* SessionKeysView.swift */; };
 		B8BCF82DBF631DEFA8A1849A /* SessionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45F1F9D11A980D236BD970D /* SessionModels.swift */; };
 		A1E2B7CDF5EC45DC6FAD2A38 /* SessionScreenOps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0C1C9FFD6691626B40C675 /* SessionScreenOps.swift */; };
 		465BC25D7D2C8913821F4960 /* SessionStageViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 507FB4D8B393F7A6B19CD1A8 /* SessionStageViews.swift */; };
@@ -357,6 +359,8 @@
 		9E590B560083591BE3F710B3 /* ScheduledAutomationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScheduledAutomationViews.swift"; path = "Sources/BromureRemote/_shared/ScheduledAutomationViews.swift"; sourceTree = "<group>"; };
 		6E45A1E3E8B91F9A0B83BA8A /* ScheduledAutomations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ScheduledAutomations.swift"; path = "Sources/BromureRemote/_shared/ScheduledAutomations.swift"; sourceTree = "<group>"; };
 		D304E6E6A08F80D46FF6DCFF /* SessionChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionChatModels.swift"; path = "Sources/BromureRemote/_shared/SessionChatModels.swift"; sourceTree = "<group>"; };
+		D721D0355F68D3A7F9F5C0E8 /* SessionKeys.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionKeys.swift"; path = "Sources/BromureRemote/_shared/SessionKeys.swift"; sourceTree = "<group>"; };
+		53E897EBF950C2F4AD0E714D /* SessionKeysView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionKeysView.swift"; path = "Sources/BromureRemote/_shared/SessionKeysView.swift"; sourceTree = "<group>"; };
 		C45F1F9D11A980D236BD970D /* SessionModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionModels.swift"; path = "Sources/BromureRemote/_shared/SessionModels.swift"; sourceTree = "<group>"; };
 		8B0C1C9FFD6691626B40C675 /* SessionScreenOps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionScreenOps.swift"; path = "Sources/BromureRemote/_shared/SessionScreenOps.swift"; sourceTree = "<group>"; };
 		507FB4D8B393F7A6B19CD1A8 /* SessionStageViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SessionStageViews.swift"; path = "Sources/BromureRemote/_shared/SessionStageViews.swift"; sourceTree = "<group>"; };
@@ -592,6 +596,8 @@
 				9E590B560083591BE3F710B3 /* ScheduledAutomationViews.swift */,
 				6E45A1E3E8B91F9A0B83BA8A /* ScheduledAutomations.swift */,
 				D304E6E6A08F80D46FF6DCFF /* SessionChatModels.swift */,
+				D721D0355F68D3A7F9F5C0E8 /* SessionKeys.swift */,
+				53E897EBF950C2F4AD0E714D /* SessionKeysView.swift */,
 				C45F1F9D11A980D236BD970D /* SessionModels.swift */,
 				8B0C1C9FFD6691626B40C675 /* SessionScreenOps.swift */,
 				507FB4D8B393F7A6B19CD1A8 /* SessionStageViews.swift */,
@@ -881,6 +887,8 @@
 				B47EFB48B64411BF181D2140 /* ScheduledAutomationViews.swift in Sources */,
 				332BE05FECAFCE5409388316 /* ScheduledAutomations.swift in Sources */,
 				BD33908D899EE348000A382B /* SessionChatModels.swift in Sources */,
+				EAFC9804DE31CED4D1B2F12F /* SessionKeys.swift in Sources */,
+				048F987B38BF8D6D703EAB8B /* SessionKeysView.swift in Sources */,
 				B8BCF82DBF631DEFA8A1849A /* SessionModels.swift in Sources */,
 				A1E2B7CDF5EC45DC6FAD2A38 /* SessionScreenOps.swift in Sources */,
 				465BC25D7D2C8913821F4960 /* SessionStageViews.swift in Sources */,
