@@ -232,6 +232,10 @@ public actor Daemon {
         var sentry: VsockFDListener?
         /// The fd store entries holding this VM's network end and listener.
         let storedNet: String
+        /// The workspace as this VM booted with it: a key that's only read
+        /// at boot (SSH, AWS, Kubernetes) and changed since needs a restart
+        /// (SessionKeysHost). An adopted VM's is the workspace at adoption.
+        var booted: Profile?
     }
 
     public nonisolated let config: DaemonConfig
@@ -2441,6 +2445,7 @@ public actor Daemon {
         let shell = await GuestShell(cid: rec.cid, connections: vsock.connections)
         var l = Live(machine: FirecrackerMachine(config: qc), port: port, shell: shell, config: qc,
                      vsock: vsock, browser: browser, storedNet: storeName)
+        l.booted = raw   // the workspace this boot read
         l.mitm = serveProxy(rec, udsPath: qc.firecrackerVsockPath, stored: nil)
         startTraceSession(rec)
         if rec.kube == nil { l.mcp = await serveMCP(rec, udsPath: qc.firecrackerVsockPath, stored: [:]) }
@@ -2737,6 +2742,8 @@ public actor Daemon {
                 }
                 var l = Live(machine: machine, port: port, shell: shell, config: qc, vsock: vsock, browser: browser,
                              storedNet: storeName)
+                // (What it booted with died with the previous daemon.)
+                l.booted = rec.managed ? nil : existingProfile(for: rec)
                 // Its console from here on (an older daemon appended across boots).
                 if let serial = qc.serialLog, let size = (try? FileManager.default.attributesOfItem(atPath: serial))?[.size] as? UInt64 {
                     serialLogStart[rec.id] = size

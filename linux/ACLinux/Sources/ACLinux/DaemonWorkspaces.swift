@@ -8,7 +8,7 @@ extension Daemon {
     /// `?storage=1`: its disk sizes; else the compact describe), a workspace's
     /// firewall (`POST …/firewall`, `…/firewall-edit`), and `POST
     /// /agent-sessions/folders`; nil for any other path.
-    // @port ACAutomationServer.handleProfileRoute(fd: Int32, method: String, path: String, bodyJSON: [String:Any]) h=59e55ae73cdc6185 @f127f8ab
+    // @port ACAutomationServer.handleProfileRoute(fd: Int32, method: String, path: String, bodyJSON: [String:Any]) h=3e8fa6729c00cfaa @146b48773
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case ("GET", "/squelch"): h=7683b90b12a0dc9b @f127f8ab
     // @port ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (let m, let p) where p.hasPrefix("/profiles/"): h=da0189f989a394c5 @f127f8ab
     // @port ACAutomationServer.handleProfileRoute(fd: Int32, method: String, path: String, bodyJSON: [String:Any]) / case "GET": h=2480df5b415bae78 @f127f8ab
@@ -70,6 +70,10 @@ extension Daemon {
                 r = ProfileSubRoutes.policyRevisionsRoute(directory: profileStore.profileDirectory(for: prof), method: method, sub: sub)
             case "ssh-keys":
                 return await sshKeysRoute(prof, method: method, sub: sub, body: body)
+            case "keys":
+                // The keys panel; "keys" with anything after it is unknown.
+                guard sub.count == 1 else { return .error(404, "Unknown profile resource") }
+                return await sessionKeys(prof, method: method, body: body)
             case "proposals", "openshell-allow", "sandbox-path":
                 r = await Self.advisorSubRoute(prof.id, method: method, sub: sub,
                                                body: body.foundationObject as? [String: Any] ?? [:])
