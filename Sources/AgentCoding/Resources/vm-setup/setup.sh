@@ -973,10 +973,58 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/sh /usr/local/lib/bromure/early-root.sh
 EOY
+cat > /usr/local/lib/bromure/end-sessions.sh <<'EOS'
+#!/bin/sh
+# Managed by Bromure (bromure-agentd's _END_SESSIONS_CONTENT, setup.sh): at
+# shutdown, the agents and terminals end before the home is unmounted.
+# They live in the guest agent's cgroup and outlive it on purpose
+# (KillMode=process, for its upgrades). Left to systemd's last step, one
+# that ignores SIGTERM held it for 90 s: the host cut the VM off first,
+# with the home still mounted and its last writes in memory only.
+CG=/sys/fs/cgroup/system.slice/bromure-agentd.service
+case "$(systemctl is-system-running 2>/dev/null)" in
+    initializing|starting|running|degraded|maintenance) exit 0 ;;
+esac
+# The guest agent first, or it reports every session as closed.
+i=0
+while [ $i -lt 20 ]; do
+    case "$(systemctl show -p MainPID --value bromure-agentd.service 2>/dev/null)" in ''|0) break ;; esac
+    sleep 0.1; i=$((i + 1))
+done
+alive() { grep -q '^populated 1' "$CG/cgroup.events" 2>/dev/null; }
+alive || exit 0
+for p in $(find "$CG" -name cgroup.procs -exec cat {} + 2>/dev/null); do
+    kill -TERM "$p" 2>/dev/null; kill -CONT "$p" 2>/dev/null
+done
+i=0
+while [ $i -lt 30 ] && alive; do sleep 0.1; i=$((i + 1)); done
+if alive; then
+    echo "bromure: ending what ignored SIGTERM"
+    echo 1 > "$CG/cgroup.kill"
+    i=0
+    while [ $i -lt 10 ] && alive; do sleep 0.1; i=$((i + 1)); done
+fi
+exit 0
+EOS
+chmod 0755 /usr/local/lib/bromure/end-sessions.sh
+cat > /etc/systemd/system/bromure-sessions.service <<'EON'
+[Unit]
+Description=Bromure sessions (ended at shutdown, before the home is unmounted)
+DefaultDependencies=no
+After=home-ubuntu.mount mnt-bromure\x2doutbox.mount mnt-bromure\x2dshare\x2d1.mount mnt-bromure\x2dshare\x2d2.mount mnt-bromure\x2dshare\x2d3.mount mnt-bromure\x2dshare\x2d4.mount mnt-bromure\x2dshare\x2d5.mount mnt-bromure\x2dshare\x2d6.mount mnt-bromure\x2dshare\x2d7.mount mnt-bromure\x2dshare\x2d8.mount
+Conflicts=shutdown.target
+Before=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=/bin/sh /usr/local/lib/bromure/end-sessions.sh
+TimeoutStopSec=8
+EON
 cat > /etc/systemd/system/bromure-boot-gate.service <<'EOG'
 [Unit]
 Description=Bromure boot gate (local file systems mounted, /tmp emptied)
 DefaultDependencies=no
+Wants=bromure-sessions.service
 After=local-fs.target systemd-tmpfiles-setup.service bromure-early.service
 Conflicts=shutdown.target
 Before=shutdown.target

@@ -161,6 +161,8 @@ struct AgentdUnitTests {
             ("_MODULES_LOAD_CONTENT", "cat > /etc/modules-load.d/bromure.conf", "EOL"),
             ("_EARLY_ROOT_CONTENT", "cat > /usr/local/lib/bromure/early-root.sh", "EOE"),
             ("_EARLY_UNIT_CONTENT", "cat > /etc/systemd/system/bromure-early.service", "EOY"),
+            ("_END_SESSIONS_CONTENT", "cat > /usr/local/lib/bromure/end-sessions.sh", "EOS"),
+            ("_SESSIONS_UNIT_CONTENT", "cat > /etc/systemd/system/bromure-sessions.service", "EON"),
             ("_GATE_UNIT_CONTENT", "cat > /etc/systemd/system/bromure-boot-gate.service", "EOG"),
             ("_META_MOUNT_UNIT_CONTENT", "cat > '/etc/systemd/system/mnt-bromure\\x2dmeta.mount'", "EOM"),
         ] {
@@ -183,6 +185,16 @@ struct AgentdUnitTests {
         let mount = try Self.agentdConstant("_META_MOUNT_UNIT_CONTENT")
         #expect(mount.contains("DefaultDependencies=no\n") && mount.contains("What=bromure-meta\nWhere=/mnt/bromure-meta\nType=virtiofs\nOptions=ro\n"))
         #expect(try Self.agentdConstant("_MODULES_LOAD_CONTENT").contains("\nvmw_vsock_virtio_transport\n"))
+    }
+
+    /// Stopped before the mounts its sessions work in, and after nothing
+    /// that boots: the gate wants it, no unit waits for it.
+    @Test func theSessionsEndBeforeTheHomeIsUnmounted() throws {
+        let unit = try Self.agentdConstant("_SESSIONS_UNIT_CONTENT")
+        #expect(unit.contains("After=home-ubuntu.mount mnt-bromure\\x2doutbox.mount mnt-bromure\\x2dshare\\x2d1.mount "))
+        #expect(unit.contains("RemainAfterExit=yes\nExecStop=/bin/sh /usr/local/lib/bromure/end-sessions.sh\n"))
+        #expect(!unit.contains("ExecStart="))
+        #expect(try Self.agentdConstant("_GATE_UNIT_CONTENT").contains("Wants=bromure-sessions.service\n"))
     }
 
     /// Root's early script mounts the home only in the plain case, after
