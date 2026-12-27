@@ -65,5 +65,47 @@ extension DaemonGlobalSuites {
             #expect(FileManager.default.fileExists(atPath: dir + "/state/vms/" + rec.id + "/disk.raw"))
             await d.shutdown()
         }
+
+        /// Cleared from a client while the question is up: the question is
+        /// withdrawn at once (macOS: compromiseQuestionDismissers), and the
+        /// start says the mark was cleared, not that it was cancelled.
+        @Test func clearingTheMarkWithdrawsTheQuestion() async throws {
+            let (d, rec, p, dir) = try await Self.marked()
+            defer { try? FileManager.default.removeItem(atPath: dir); try? FileManager.default.removeItem(at: ProfileStore().profileDirectory(for: p)) }
+            // The broker's behaviour: cancelled, it answers the fallback.
+            Daemon.wipeAnswerForTesting.withLockedValue { $0 = { _ in
+                for _ in 0..<600 where !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+                return Task.isCancelled ? 1 : 0
+            } }
+            defer { Daemon.wipeAnswerForTesting.withLockedValue { $0 = nil } }
+            let start = Task { await d.start(rec) }
+            for _ in 0..<200 where await d.compromiseQuestions[p.id] == nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(await d.compromiseQuestions[p.id] != nil, "the question is up")
+            #expect(await d.resolveCompromise(rec.id, action: "clear").status == 200)
+            let r = await start.value
+            #expect(r.status == 409 && r.body["cancelled"] == nil)
+            #expect((r.body["error"]?.stringValue ?? "").contains("wasn't wiped"))
+            #expect(await d.compromiseQuestions.isEmpty)
+            #expect(await !d.launchQuestions.isUp(p.id), "the next start isn't held")
+            #expect(FileManager.default.fileExists(atPath: dir + "/state/vms/" + rec.id + "/disk.raw"))
+            await d.shutdown()
+        }
+
+        /// Wiped from a client while the question is up, then "Wipe and
+        /// Launch": the disk is erased all the same, so it goes on to boot.
+        @Test func aWipeMeanwhileStillBoots() async throws {
+            let (d, rec, p, dir) = try await Self.marked()
+            defer { try? FileManager.default.removeItem(atPath: dir); try? FileManager.default.removeItem(at: ProfileStore().profileDirectory(for: p)) }
+            Daemon.wipeAnswerForTesting.withLockedValue { $0 = { _ in
+                _ = await d.resolveCompromise(rec.id, action: "wipe")
+                return 0
+            } }
+            defer { Daemon.wipeAnswerForTesting.withLockedValue { $0 = nil } }
+            let profile = p
+            #expect(await d.resolveCompromisePrompt(rec, profile, unattended: false) == nil, "nothing stops the boot")
+            #expect(!Daemon.isCompromised(p, store: ProfileStore()))
+            #expect(!FileManager.default.fileExists(atPath: dir + "/state/vms/" + rec.id + "/disk.raw"))
+            await d.shutdown()
+        }
     }
 }

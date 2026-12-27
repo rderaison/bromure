@@ -96,6 +96,18 @@ enum VMCheckpoints {
         for c in all where !keep.contains(c.createdAt) { unlink(c.path) }
     }
 
+    /// Delete every checkpoint in `dir` (a home's, once it has grown), saying
+    /// so in the log; one that can't be deleted is named and left.
+    // @port-skip linux-only: ProfileStore.purgeCheckpointsInBackground, synchronous (as prune)
+    static func purge(_ dir: String, why: String) {
+        let all = list(dir)
+        guard !all.isEmpty else { return }
+        let failed = all.filter { unlink($0.path) != 0 && errno != ENOENT }
+        FileHandle.standardError.write(Data(
+            ("bromure-ac daemon: \(all.count - failed.count) checkpoints deleted from \(dir) (\(why))"
+             + (failed.isEmpty ? "" : "; couldn't delete \(failed.map(\.id).joined(separator: ", "))") + "\n").utf8))
+    }
+
     /// Put checkpoint `id` back over `image` (macOS: revertImage): a clone of
     /// it beside the image, renamed over it. nil, or the error.
     // @port-skip linux-only: ProfileStore.revertImage with the daemon's cloner

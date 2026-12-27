@@ -332,6 +332,9 @@ public actor Daemon {
     /// The workspaces with a launch question up (the base-image drift
     /// offer, DaemonBaseImageDrift.swift): one per workspace at a time.
     var launchQuestions = Daemon.LaunchQuestionGate()
+    /// An open "Wipe and Launch" question, per workspace (macOS:
+    /// compromiseQuestionDismissers): a clear takes it out and cancels it.
+    var compromiseQuestions: [Profile.ID: Task<Int, Never>] = [:]
     /// The agent watchdog's 5 s egress sampler (DaemonWatchdog.swift).
     var watchdogSampler: Task<Void, Never>?
     /// Questions holding each VM paused (DaemonWatchdog.swift), by VM id; a
@@ -2878,8 +2881,10 @@ public actor Daemon {
     /// of its own (`setting`): the default, free-space scaled or set, only
     /// sizes a new home; a home made 8 GB on a full disk would otherwise grow
     /// at whichever boot found more room. Returns what it did, for the log:
-    /// a grow that doesn't happen says why.
-    // partial: no ProfileStore change notice, and no home checkpoints to purge after a grow
+    /// a grow that doesn't happen says why. The checkpoints of the smaller
+    /// home go once it has grown (one from before undoes the resize); not
+    /// while a saved state defers the grow: they're the only rollback points.
+    // partial: no ProfileStore change notice; the checkpoints are deleted here, not in the background (the VM is off, and no revert runs meanwhile)
     // @port SessionDisk.growHomeImageIfNeeded() h=d288b72a68027d0d @7d72a296
     // @port SessionDisk.var homeGrowsToTarget h=393f1a47a22c3815 @e81ff085
     static func growHomeImageIfNeeded(atPath path: String, target: UInt64, setting: Int?,
@@ -2901,6 +2906,8 @@ public actor Daemon {
         guard ftruncate(fd, off_t(target)) == 0 else { throw MachineError.io("ftruncate \(path)", errno) }
         var now = stat()
         _ = fstat(fd, &now)
+        VMCheckpoints.purge(VMCheckpoints.directory((path as NSString).deletingLastPathComponent, .home),
+                            why: "home grown to \(gib(target))")
         return "home image grown \(gib(size)) → \(gib(UInt64(now.st_size))) (target \(gib(target)))"
     }
 

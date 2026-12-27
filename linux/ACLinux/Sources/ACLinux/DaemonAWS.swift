@@ -303,12 +303,17 @@ extension Daemon {
     }
 
     /// The workspace's own SSH key (agent/id_ed25519.raw: seed + public),
-    /// for the host's agent; none when it has no key or it's malformed.
-    // partial: no imported keys (the per-workspace ssh-agent process) or host-agent keys
+    /// for the host's agent; none when it has no key or it's malformed (its
+    /// imported and host-agent keys: DaemonSSHKeys.swift).
     // @port ACAppDelegate.loadAgentKeys(for: Profile) h=a3b0ee4331e58485 @d2db8346
     static func loadAgentKeys(for profile: Profile, store: ProfileStore) -> [AgentKey] {
         let raw = store.profileDirectory(for: profile).appendingPathComponent("agent/id_ed25519.raw")
-        guard let data = FileManager.default.contents(atPath: raw.path) else { return [] }
+        guard let data = FileManager.default.contents(atPath: raw.path) else {
+            if profile.sshPublicKey != nil {
+                FileHandle.standardError.write(Data("[mitm] profile '\(profile.name)' has an SSH public key on file but no agent/id_ed25519.raw — regenerate its SSH key\n".utf8))
+            }
+            return []
+        }
         guard data.count == 64 else {
             FileHandle.standardError.write(Data("[mitm] profile '\(profile.name)' agent/id_ed25519.raw is malformed (\(data.count) bytes, expected 64) — regenerate\n".utf8))
             return []

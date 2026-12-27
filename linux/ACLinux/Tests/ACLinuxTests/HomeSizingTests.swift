@@ -50,6 +50,30 @@ struct HomeSizingTests {
         #expect(st.st_size == 16 << 30)
     }
 
+    /// The smaller home's checkpoints go once it has grown, as macOS's do:
+    /// not before (a restore defers the grow), and never the system disk's.
+    @Test func aGrowDropsTheSmallerHomesCheckpoints() throws {
+        let dir = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let path = dir + "/home.img"
+        try Daemon.ensureHomeImage(atPath: path, bytes: 8 << 30, floor: 0)
+        let home = VMCheckpoints.directory(dir, .home), disk = VMCheckpoints.directory(dir, .disk)
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        for f in [home + "/100.img", home + "/200.img", home + "/notes.txt", disk + "/100.img"] {
+            try Data("x".utf8).write(to: URL(fileURLWithPath: f))
+        }
+        _ = try Daemon.homeImageNoteForLaunch(atPath: path, target: 16 << 30, setting: 16, restoring: true, floor: 0)
+        _ = try Daemon.growHomeImageIfNeeded(atPath: path, target: 16 << 30, setting: nil, floor: 0)
+        #expect(throws: (any Error).self) {
+            _ = try Daemon.growHomeImageIfNeeded(atPath: path, target: 16 << 30, setting: 16, floor: .max)
+        }
+        #expect(VMCheckpoints.list(home).count == 2, "not grown: kept")
+        _ = try Daemon.growHomeImageIfNeeded(atPath: path, target: 16 << 30, setting: 16, floor: 0)
+        #expect(VMCheckpoints.list(home).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: home + "/notes.txt"), "checkpoints only")
+        #expect(VMCheckpoints.list(disk).count == 1, "the system disk's stay")
+    }
+
     @Test func aDefaultSizedHomeIsntGrownLater() throws {
         let dir = try shortTempDir()
         defer { try? FileManager.default.removeItem(atPath: dir) }

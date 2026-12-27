@@ -130,6 +130,22 @@ answered it in a client. It now answers at once, with a 409 saying the
 workspace is waiting for an answer; the start goes on and boots once the
 question is answered, as on macOS.
 
+### A compromised workspace cleared or wiped from another client
+
+"Wipe and Launch" asks before a workspace marked compromised starts. When its
+mark is cleared as a false alarm meanwhile (another client,
+`POST /profiles/<id>/compromised`), the question now goes away and the start
+says so. When it's wiped meanwhile, "Wipe and Launch" goes on to boot it; it
+was refused as if the mark had been cleared.
+
+### A home that grows drops its older checkpoints
+
+Once a home has grown to a bigger size, its checkpoints from before are
+deleted, as on macOS: going back to one would undo the resize. This happens at
+the cold boot that grows it, so until then they can still be restored
+(`vm revert <VM> <CHECKPOINT> --home`, with the workspace stopped). The system
+disk's checkpoints stay.
+
 ### Transcripts over a slow link
 
 `GET /agent-sessions/<id>/transcript-tail` answers the last page (128 KB, whole

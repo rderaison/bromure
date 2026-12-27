@@ -341,7 +341,7 @@ extension Daemon {
     // @port SessionDisk.clearCompromised() h=148e625558c8d4ef @e81ff085
     // @port SessionDisk.clearCompromisedAsFalseAlarm() h=5f1a2f8c14587c10 @e81ff085
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onCompromise h=85d4565eef215859 @d3ebbda2
-    // partial: POST /profiles/<id>/compromised {wipe|clear}. No dismisser for a pending wipe question (Linux has none)
+    // partial: POST /profiles/<id>/compromised {wipe|clear}
     // @port ACAppDelegate.resolveCompromise(_: Profile, _: CompromiseRemedy) h=736d84da481c5181 @d3ebbda2
     func resolveCompromise(_ key: String, action: String) async -> ControlResponse {
         guard let how = SessionDisk.CompromiseRemedy(rawValue: action) else {
@@ -365,6 +365,8 @@ extension Daemon {
                 return ControlResponse(500, ["ok": false, "error": .string("the mark couldn't be removed: \(error.localizedDescription)")])
             }
             Self.recordCompromiseResolution(.clear, profile, store: store)
+            // A "Wipe and Launch" still up for it is answered now.
+            compromiseQuestions.removeValue(forKey: profile.id)?.cancel()
             FileHandle.standardError.write(Data("[compromise] mark cleared on \(profile.name) (\(profile.id)) by the user\n".utf8))
             BACEventEmitter.shared.emitDetached(profileID: profile.id, eventType: "vm.compromise_cleared",
                                                 eventData: ["reason": .string("false alarm")])
@@ -423,7 +425,8 @@ extension Daemon {
     /// A start of a workspace marked compromised: its owner is asked to wipe
     /// it (Wipe and Launch / Cancel; nobody answering is Cancel, never a
     /// wipe), through the client, as macOS asks a remote start. nil: wiped,
-    /// boot it; otherwise why it didn't start.
+    /// boot it; otherwise why it didn't start. The mark cleared meanwhile
+    /// withdraws the question from every client.
     // partial: an unattended start (an agent's, an automation's) is refused, as before: nobody to ask
     // @port ACAppDelegate.confirmWipeAndProceedAsync(profile: Profile) h=9c5c131e42447f89 @45993dbcc
     // partial: the answer and the wipe's outcome mapped inline (wipeCompromised's reply)
@@ -438,24 +441,38 @@ extension Daemon {
             return .error(409, "'\(rec.name)' already has a question up: answer it first")
         }
         let (title, info) = Self.compromisePromptParts(profile: profile)
-        let answer: Int
-        if let hook = Self.wipeAnswerForTesting.withLockedValue({ $0 }) {
-            answer = await hook(profile.id)
-        } else {
-            answer = await PendingPromptBroker.shared.askAsync(
-                profileID: profile.id, title: title, message: info,
+        let pid = profile.id
+        let ask = Task { () -> Int in
+            if let hook = Self.wipeAnswerForTesting.withLockedValue({ $0 }) { return await hook(pid) }
+            return await PendingPromptBroker.shared.askAsync(
+                profileID: pid, title: title, message: info,
                 buttons: [NSLocalizedString("Wipe and Launch", comment: ""), NSLocalizedString("Cancel", comment: "")],
                 fallback: 1)
         }
-        launchQuestions.end(profile.id)
-        guard answer == 0 else {
-            return ControlResponse(409, ["ok": false, "cancelled": true, "error": "Not started: it's still marked compromised."])
-        }
-        guard registry.find(rec.id) != nil else { return .error(404, "'\(rec.name)' was removed") }
-        // Cleared as a false alarm while the question was up: nothing wiped, not started.
-        guard Self.isCompromised(profile, store: profileStore) else {
+        compromiseQuestions[pid] = ask
+        // The start's own cancellation still reaches the question.
+        let answer = await withTaskCancellationHandler { await ask.value } onCancel: { ask.cancel() }
+        // Taken out already: the mark was cleared (resolveCompromise).
+        let dismissed = compromiseQuestions.removeValue(forKey: pid) == nil
+        launchQuestions.end(pid)
+        func markCleared() -> ControlResponse {
             let (title, message) = Self.markClearedParts(profile.name)
             return .error(409, title + ": " + message)
+        }
+        if dismissed { return markCleared() }
+        guard answer == 0 else {
+            return ControlResponse(409, ["ok": false, "cancelled": true, "error": .string(
+                Self.isCompromised(profile, store: profileStore) ? "Not started: it's still marked compromised." : "Not started.")])
+        }
+        guard registry.find(rec.id) != nil else { return .error(404, "'\(rec.name)' was removed") }
+        // The mark is looked at again, now that the answer is in.
+        switch Self.compromiseStep(.wipe, marked: Self.isCompromised(profile, store: profileStore),
+                                   last: Self.lastCompromiseResolution(profile, store: profileStore)) {
+        case .perform: break
+        // Another wipe got there first: the disk is erased all the same, boot it.
+        case .already: return nil
+        // Cleared as a false alarm: nothing wiped, not started.
+        case .undone: return markCleared()
         }
         let wiped = await wipeCompromised(profile)
         switch wiped.status {
