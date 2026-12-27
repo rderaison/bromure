@@ -34,3 +34,7 @@ Tests/node_modules/
 manual/_site/
 bromure-agentic-coding-manual.tgz
 .build-ios/
+
+# Python bytecode the tests leave beside the guest scripts
+__pycache__/
+*.pyc
