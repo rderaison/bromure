@@ -22,7 +22,11 @@ extension Daemon {
         modelRefreshObserver = NotificationCenter.default.addObserver(
             forName: .bromureSubscriptionStoresChanged, object: nil, queue: nil
         ) { [weak self] _ in
-            Task { await self?.refreshModelsForRunningWorkspaces() }
+            Task {
+                // A Kimi sign-in's managed config, before a launch asks for it.
+                await self?.provisionKimiRecordsIfNeeded()
+                await self?.refreshModelsForRunningWorkspaces()
+            }
         }
     }
 

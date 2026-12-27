@@ -242,8 +242,7 @@ extension Daemon {
     /// launch does before it boots. A failure is logged and the guest boots
     /// without a default model, to be retried on the next boot. An e2e
     /// daemon skips it.
-    // partial: provisions at launch only, not eagerly at startup or on store change (first launch after a Kimi sign-in waits ~1-2 s)
-    // @port ACAppDelegate.provisionKimiRecordsIfNeeded() h=44f99da9802aafd6 @d3ebbda2
+    // @port-skip linux-only: the launch's wait on the provisioning (macOS: startSession's kimiNeedsProvisioning branch)
     func provisionKimiIfNeeded(_ profile: Profile) async {
         guard kimiNeedsProvisioning(profile), let mitm else { return }
         if let hook = Self.kimiProvisionForTesting.withLockedValue({ $0 }) { return await hook(profile.id) }
@@ -255,6 +254,26 @@ extension Daemon {
         }
         await mitm.kimiProvisioner.ensureProvisioned(for: profile.id)
     }
+
+    /// Every Kimi record without its managed config, the shared one and each
+    /// workspace's own, provisioned in the background: at the daemon's start
+    /// and whenever a sign-in lands, so the launch after it doesn't wait. A
+    /// failure is logged and tried again at the next change or launch.
+    // @port ACAppDelegate.provisionKimiRecordsIfNeeded() h=44f99da9802aafd6 @d3ebbda2
+    func provisionKimiRecordsIfNeeded() {
+        guard let mitm, !mitm.refusesRealUpstreams else { return }
+        var scopes: [UUID?] = []
+        if mitm.kimiStore.record(for: nil) != nil { scopes.append(nil) }
+        for p in ProfileStore().loadAll() where mitm.kimiStore.hasProfileRecord(p.id) { scopes.append(p.id) }
+        for scope in scopes where !KimiProvisioner.isProvisioned(mitm.kimiStore.record(for: scope)?.configTOML) {
+            if let hook = Self.kimiEagerForTesting.withLockedValue({ $0 }) { hook(scope); continue }
+            Task { await mitm.kimiProvisioner.ensureProvisioned(for: scope) }
+        }
+    }
+
+    /// Tests: the scopes provisioned eagerly (nil: the shared record),
+    /// instead of the network.
+    static let kimiEagerForTesting = NIOLockedValueBox<(@Sendable (UUID?) -> Void)?>(nil)
 
     /// Pull `chatgpt_account_id` out of a Codex id-token JWT (best effort).
     // @port ACAppDelegate.static codexAccountID(fromIDToken: String) h=feb12e2521f81dfb @dd7ba30d

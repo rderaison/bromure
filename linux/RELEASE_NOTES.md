@@ -41,6 +41,15 @@ server nobody watches, such a request now takes 2 minutes to fail; as on
 macOS, `consent.timeoutSeconds` in the daemon's defaults shortens that (10
 at least).
 
+### An upstream with a dead address connects at once
+
+A guest's connection goes to all of its destination's addresses at the same
+time and uses the first that answers, as on macOS. Before, they were tried in
+turn, 15 seconds each, so a host with a dead IPv6 route waited; an endpoint
+passed through without TLS termination tried only the first address and
+failed. When none answers, the error the guest reads names each address and
+why, after 10 seconds.
+
 ### Installing the image again no longer downloads it again
 
 `bromure-ac image install` (and `bromure-image-install`) keeps the published

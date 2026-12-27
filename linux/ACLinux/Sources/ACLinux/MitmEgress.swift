@@ -133,7 +133,7 @@ extension MitmProxy {
     /// made); otherwise one is added now. Either way it holds every byte the
     /// guest sends until the upstream connects, then forwards them in order.
     /// Called on the guest channel's event loop.
-    // partial: NIO, first address only
+    // partial: NIO
     // @port MitmPassthrough.static splice(appFD: Int32, addresses: [OpenShellPolicy.IPAddress], destPort: Int, profileID: UUID?) h=b096f3b983c5d9b7 @4bd8405e
     // partial: ByteGlue relays both ways; quarantine cut in spliceRaw
     // @port MitmPassthrough.static pumpBothWays(appFD: Int32, upstream: Int32, profileID: UUID?) h=a1d16f921c3fbcc4 @4bd8405e
@@ -149,7 +149,7 @@ extension MitmProxy {
             return
         }
         let targets = addresses.compactMap { try? SocketAddress(ipAddress: "\($0)", port: port) }
-        guard let first = targets.first else { guest.close(promise: nil); return }
+        guard !targets.isEmpty else { guest.close(promise: nil); return }
         let guestGlue: ByteGlue
         if let glue {
             guestGlue = glue
@@ -157,19 +157,21 @@ extension MitmProxy {
             guestGlue = ByteGlue(peer: nil)
             do { try guest.pipeline.syncOperations.addHandler(guestGlue) } catch { guest.close(promise: nil); return }
         }
-        ClientBootstrap(group: guest.eventLoop)
-            .connectTimeout(.seconds(10))
-            .channelInitializer { up in up.pipeline.addHandler(ByteGlue(peer: guest)) }
-            .connect(to: first)
+        UpstreamRace.connect(targets, on: guest.eventLoop)
             .whenComplete { r in
                 switch r {
                 case .failure:
                     guest.close(promise: nil)
                 case .success(let up):
-                    guest.eventLoop.execute {
-                        if pending.readableBytes > 0 { up.write(pending, promise: nil) }
-                        guestGlue.attach(up)
+                    // Before the upstream's first read (a server that speaks
+                    // first), and before anything is written to it.
+                    do { try up.pipeline.syncOperations.addHandler(ByteGlue(peer: guest)) } catch {
+                        up.close(promise: nil)
+                        guest.close(promise: nil)
+                        return
                     }
+                    if pending.readableBytes > 0 { up.write(pending, promise: nil) }
+                    guestGlue.attach(up)
                 }
             }
     }

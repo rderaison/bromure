@@ -186,39 +186,58 @@ extension MitmProxy {
         return try Self.connectBlocking(addrs, port: route.port)
     }
 
-    /// The first of `addresses` that accepts, 15 s each: a connected,
-    /// blocking socket (macOS: UpstreamPinning.connect).
-    // @port-skip linux-only: UpstreamPinning.connect's blocking dial for the database proxy (the HTTP proxy dials on NIO)
+    /// The first of `addresses` that accepts, all dialed at once (10 s): a
+    /// connected, blocking socket.
+    // partial: the blocking dial, for the database proxy (the HTTP proxy's is UpstreamRace.connect); SIGPIPE ignored daemon-wide
+    // @port UpstreamPinning.static connect(_: [IPAddress], port: Int) h=ab11c3acd71559c0 @578d196d
     static func connectBlocking(_ addresses: [OpenShellPolicy.IPAddress], port: Int) throws -> Int32 {
-        var last = "no address"
-        for ip in addresses {
-            guard let sa = try? SocketAddress(ipAddress: "\(ip)", port: port) else { continue }
-            let family: Int32 = { if case .v6 = ip { return AF_INET6 }; return AF_INET }()
-            let fd = socket(family, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
-            guard fd >= 0 else { last = "socket failed (\(errno))"; continue }
-            fdSetNonBlocking(fd)
-            let rc = sa.withSockAddr { p, len in connect(fd, p, socklen_t(len)) }
-            var ok = rc == 0
-            if !ok, errno == EINPROGRESS {
-                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                if poll(&pfd, 1, 15_000) == 1 {
-                    var err: Int32 = 0
-                    var len = socklen_t(MemoryLayout<Int32>.size)
-                    getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len)
-                    ok = err == 0
-                    if !ok { last = "\(ip): \(String(cString: strerror(err)))" }
-                } else {
-                    last = "\(ip): connect timed out"
-                }
-            } else if !ok {
-                last = "\(ip): \(String(cString: strerror(errno)))"
-            }
-            guard ok else { fdClose(fd); continue }
+        var dialing: [(fd: Int32, address: String)] = []
+        var failures: [String] = []            // "address: why", for the error
+        defer { for d in dialing { fdClose(d.fd) } }
+        // The winner is no longer one of `dialing`: blocking again, the caller's.
+        func won(_ fd: Int32) -> Int32 {
+            dialing.removeAll { $0.fd == fd }
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK)
             var on: Int32 = 1
             setsockopt(fd, Int32(IPPROTO_TCP), TCP_NODELAY, &on, socklen_t(MemoryLayout<Int32>.size))
             return fd
         }
-        throw WireError.upstream("couldn't connect (\(last))")
+        for ip in addresses {
+            guard let sa = try? SocketAddress(ipAddress: "\(ip)", port: port) else { continue }
+            let family: Int32 = { if case .v6 = ip { return AF_INET6 }; return AF_INET }()
+            let fd = socket(family, Int32(SOCK_STREAM.rawValue | SOCK_CLOEXEC.rawValue), 0)
+            guard fd >= 0 else { failures.append("\(ip): \(String(cString: strerror(errno)))"); continue }
+            fdSetNonBlocking(fd)
+            let rc = sa.withSockAddr { p, len in connect(fd, p, socklen_t(len)) }
+            let e = errno
+            if rc == 0 {
+                return won(fd)
+            } else if e == EINPROGRESS {
+                dialing.append((fd, "\(ip)"))
+            } else {
+                failures.append("\(ip): \(String(cString: strerror(e)))")
+                fdClose(fd)
+            }
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(UpstreamRace.timeoutSeconds)
+        while !dialing.isEmpty, clock.now < deadline {
+            var pfds = dialing.map { pollfd(fd: $0.fd, events: Int16(POLLOUT), revents: 0) }
+            let n = poll(&pfds, nfds_t(pfds.count), 1000)
+            if n < 0 { if errno == EINTR { continue }; break }
+            for p in pfds where p.revents != 0 {
+                var err: Int32 = 0
+                var len = socklen_t(MemoryLayout<Int32>.size)
+                getsockopt(p.fd, SOL_SOCKET, SO_ERROR, &err, &len)
+                if err == 0, p.revents & Int16(POLLOUT) != 0 { return won(p.fd) }
+                let address = dialing.first { $0.fd == p.fd }?.address ?? "?"
+                failures.append("\(address): \(String(cString: strerror(err == 0 ? EIO : err)))")
+                dialing.removeAll { $0.fd == p.fd }
+                fdClose(p.fd)
+            }
+        }
+        for d in dialing { failures.append("\(d.address): timed out after \(UpstreamRace.timeoutSeconds) s") }
+        throw WireError.upstream(failures.isEmpty ? "no validated address to connect to on port \(port)"
+            : "could not connect on port \(port): " + failures.joined(separator: "; "))
     }
 }

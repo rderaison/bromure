@@ -576,7 +576,7 @@ final class MitmProxy: @unchecked Sendable {
             }
             return ch
         }
-        // Only to the addresses that passed the check, in order: the name is
+        // Only to the addresses that passed the check: the name is
         // never looked up again (a rebinding answer can't slip in between).
         // One destination check per connection, the workspace's (its OpenShell
         // route's address authorization too): a CONNECT's, made before the
@@ -638,56 +638,44 @@ final class MitmProxy: @unchecked Sendable {
         }
     }
 
-    /// Connects to the first of `addresses` that answers, for `host` (its
-    /// SNI and certificate name when `tls`).
-    // partial: tries the checked addresses in order (no parallel race), 15 s per attempt
-    // @port UpstreamPinning.static connect(_: [IPAddress], port: Int) h=ab11c3acd71559c0 @578d196d
-    // partial: returns the last NIO error, no per-address failure list
-    // @port UpstreamPinning.static connectFailure(_: [IPAddress], port: Int, failures: [String]) h=962de51ed1e47b91 @578d196d
+    /// Connects to the first of `addresses` that answers (UpstreamRace), for
+    /// `host` (its SNI and certificate name when `tls`). An address that
+    /// answers but whose handshake fails leaves the others a turn; its error
+    /// is the one reported when they do no better.
+    // @port-skip linux-only: NIO upstream; the race is UpstreamRace.connect
     private func dial(host: String, to addresses: [SocketAddress], tls: Bool, ctx: NIOSSLContext,
                       verify: NIOSSLCustomVerificationCallback? = nil,
                       on loop: EventLoop) -> EventLoopFuture<Channel> {
-        guard let first = addresses.first else {
+        guard !addresses.isEmpty else {
             return loop.makeFailedFuture(ProxyDestinationUnresolved(host: host, port: 0))
         }
-        return dialOne(host: host, to: first, tls: tls, ctx: ctx, verify: verify, on: loop).flatMapError { [self] e in
-            addresses.count > 1 ? dial(host: host, to: Array(addresses.dropFirst()), tls: tls, ctx: ctx, verify: verify, on: loop)
-                                : loop.makeFailedFuture(e)
-        }
-    }
-
-    // partial: TCP_NODELAY channel option; SIGPIPE ignored daemon-wide
-    // @port UpstreamPinning.static prepared(_: Int32) h=c7efcd6348fead01 @578d196d
-    private func dialOne(host: String, to target: SocketAddress, tls: Bool, ctx: NIOSSLContext,
-                         verify: NIOSSLCustomVerificationCallback? = nil,
-                         on loop: EventLoop) -> EventLoopFuture<Channel> {
         let isIP = host.contains(":") || host.split(separator: ".").allSatisfy { UInt8($0) != nil }
-        let ready = OncePromise(loop.makePromise(of: Channel.self))
-        ClientBootstrap(group: loop)
-            .channelOption(.tcpOption(.tcp_nodelay), value: 1)
-            .connectTimeout(.seconds(15))
-            .channelInitializer { ch in
-                guard tls else { return ch.eventLoop.makeSucceededVoidFuture() }
-                do {
-                    // No SNI for an IP literal (RFC 6066); its certificate is
-                    // still bound to the address (`.fullVerification`: an IP SAN
-                    // equal to the connected address, or the handshake fails).
-                    let sni = isIP ? nil : host
-                    return ch.pipeline.addHandlers([
-                        try verify.map { try NIOSSLClientHandler(context: ctx, serverHostname: sni, customVerificationCallback: $0) }
-                            ?? NIOSSLClientHandler(context: ctx, serverHostname: sni),
-                        HandshakeWaiter(ready),
-                    ])
-                } catch { return ch.eventLoop.makeFailedFuture(error) }
+        return UpstreamRace.connect(addresses, on: loop).flatMap { [self] ch in
+            guard tls else { return loop.makeSucceededFuture(ch) }
+            let winner = ch.remoteAddress
+            let ready = OncePromise(loop.makePromise(of: Channel.self))
+            do {
+                // No SNI for an IP literal (RFC 6066); its certificate is
+                // still bound to the address (`.fullVerification`: an IP SAN
+                // equal to the connected address, or the handshake fails).
+                let sni = isIP ? nil : host
+                // The waiter first: on a connected channel the handshake
+                // starts as its handler is added.
+                try ch.pipeline.syncOperations.addHandler(HandshakeWaiter(ready))
+                try ch.pipeline.syncOperations.addHandler(
+                    verify.map { try NIOSSLClientHandler(context: ctx, serverHostname: sni, customVerificationCallback: $0) }
+                        ?? NIOSSLClientHandler(context: ctx, serverHostname: sni), position: .first)
+            } catch {
+                ch.close(promise: nil)
+                ready.fail(error)
             }
-            .connect(to: target)
-            .whenComplete { r in
-                switch r {
-                case .failure(let e): ready.fail(e)
-                case .success(let ch): if !tls { ready.succeed(ch) }
-                }
+            return ready.promise.futureResult.flatMapError { [self] refused in
+                let rest = addresses.filter { $0 != winner }
+                guard !rest.isEmpty, rest.count < addresses.count else { return loop.makeFailedFuture(refused) }
+                return dial(host: host, to: rest, tls: tls, ctx: ctx, verify: verify, on: loop)
+                    .flatMapErrorThrowing { _ in throw refused }
             }
-        return ready.promise.futureResult
+        }
     }
 }
 

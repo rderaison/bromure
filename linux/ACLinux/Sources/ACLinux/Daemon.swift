@@ -496,6 +496,7 @@ public actor Daemon {
         // in this daemon's vault.
         if BACSecretStore.backend == nil { BACSecretStore.backend = VaultSecretBackend() }
         await d.wireCloudEnrollment()
+        await d.provisionKimiRecordsIfNeeded()
         await d.installLiveModelRefresh()
         if let mitm = d.mitm { await d.wireSupplyChainOverrides(mitm.supplyChainBroker) }
         // A workspace's detectors' models, fetched when missing, as its

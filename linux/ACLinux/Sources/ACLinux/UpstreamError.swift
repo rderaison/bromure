@@ -17,6 +17,8 @@ enum UpstreamFailure: Equatable {
         switch error {
         case let e as UpstreamCertificateRefused:
             self = UpstreamFailure(e.underlying)
+        case let e as UpstreamConnectFailed:
+            self = e.kind
         case is ProxyDestinationUnresolved:
             self = .unresolved
         case let e as NIOSSLExtraError where e == .failedToValidateHostname || e == .serverHostnameImpossibleToMatch:
@@ -93,7 +95,10 @@ func describeUpstreamError(_ error: Error, host: String, allowInsecureHint: Bool
     case .unresolved:
         reason = "the host running Bromure AC could not resolve \(host)"
     case .cannotConnect:
+        // Which addresses were tried and why each failed (macOS: the pinned
+        // dialer's lastFailure).
         reason = "the host running Bromure AC could not connect to \(host)"
+            + ((error as? UpstreamConnectFailed).map { " (\($0))" } ?? "")
     case .timedOut:
         reason = "the connection to \(host) timed out"
     case .lost:
