@@ -323,6 +323,39 @@ struct TaskCheckTests {
         #expect(!r.store.checksWork(in: ws))
     }
 
+    #if os(Linux)   // the mark is found through /proc
+    @Test("what left the tree and its session is stopped by the run's mark, under sh; look-alikes are not")
+    func markStops() async throws {
+        let r = try rig(agent: "trap '' TERM; ( setsid sleep 60 & echo $! > \"$HOME/own.pid\" ); "
+                        + "echo $$ > \"$HOME/deaf\"; while :; do sleep 0.1; done")
+        let run = UUID()
+        func pid(_ name: String) -> Int32? {
+            (try? String(contentsOf: r.home.appendingPathComponent(name), encoding: .utf8))
+                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        // Another run's mark, the mark with more after it, the mark only in a command line.
+        _ = try Self.shell("""
+            (BROMURE_CHECK_RUN=\(UUID().uuidString) setsid sleep 60 >/dev/null 2>&1 & echo $! > "$HOME/other.pid")
+            (BROMURE_CHECK_RUN=\(run.uuidString)0 setsid sleep 60 >/dev/null 2>&1 & echo $! > "$HOME/longer.pid")
+            (setsid sh -c 'sleep 60; : BROMURE_CHECK_RUN=\(run.uuidString)' >/dev/null 2>&1 & echo $! > "$HOME/arg.pid")
+            """, home: r.home)
+        let alike = ["other.pid", "longer.pid", "arg.pid"].compactMap(pid)
+        #expect(alike.count == 3)
+        defer { for p in alike { kill(p, SIGKILL) } }
+        _ = try Self.shell(CodingTaskEngine.checkStartCommand(run: run, dir: r.task.worktreeDir!, tool: .claude,
+                                                              prompt: "VERDICT-W: PASS or FAIL"), home: r.home)
+        await settle { pid("deaf") != nil && pid("own.pid") != nil }
+        let deaf = try #require(pid("deaf")), own = try #require(pid("own.pid"))
+        #expect(kill(own, 0) == 0)
+        _ = try Self.shell("exec /bin/sh -c " + CodingTaskEngine.shellQuote(CodingTaskEngine.checkStopCommand(run: run)),
+                           home: r.home)
+        await settle { kill(own, 0) != 0 && kill(deaf, 0) != 0 }
+        #expect(kill(own, 0) != 0, "its own session, found by the mark")
+        #expect(kill(deaf, 0) != 0)
+        for p in alike { #expect(kill(p, 0) == 0, "look-alike \(p) left alone") }
+    }
+    #endif
+
     @Test("a check under way when the app quit is followed again")
     func resumes() async throws {
         let r = try rig(agent: "sleep 1\n" + pass, on: nil)

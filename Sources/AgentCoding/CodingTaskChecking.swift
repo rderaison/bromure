@@ -343,6 +343,9 @@ extension CodingTaskEngine {
         }
     }
 
+    /// In the environment of everything a run starts (see `checkStopCommand`).
+    nonisolated static let checkMarker = "BROMURE_CHECK_RUN"
+
     nonisolated private static func checkFolder(_ run: UUID) -> String {
         "\"$HOME/.bromure/checks/\(run.uuidString)\""
     }
@@ -352,6 +355,7 @@ extension CodingTaskEngine {
     /// environment is set up there).
     nonisolated static func checkStartCommand(run: UUID, dir: String, tool: Profile.Tool, prompt: String) -> String {
         let script = """
+        export \(checkMarker)=\(run.uuidString)
         d=\(checkFolder(run))
         cd -- \(shellQuote(dir)) 2>/dev/null || { echo 1 > "$d/exit"; exit; }
         state() { git rev-parse HEAD; git status --porcelain --untracked-files=no; git diff HEAD | cksum; }
@@ -410,12 +414,20 @@ extension CodingTaskEngine {
     /// End a run and what it started (its tests too), then its folder: asked
     /// first, killed after 2 s. The whole tree is listed before any of it is
     /// signalled (a child whose parent is gone can't be found from it), with
-    /// its session on Linux, which holds what detached itself from the tree.
+    /// its session on Linux, which holds what detached itself from the tree,
+    /// and on Linux every process with the run's mark in its environment.
     nonisolated static func checkStopCommand(run: UUID) -> String {
-        "d=\(checkFolder(run)); if [ ! -f \"$d/exit\" ] && \(checkAlive(run)); then p=$(cat \"$d/pid\"); "
+        "d=\(checkFolder(run)); l=; if [ ! -f \"$d/exit\" ] && \(checkAlive(run)); then p=$(cat \"$d/pid\"); "
             + "t() { echo \"$1\"; for c in $(pgrep -P \"$1\" 2>/dev/null); do t \"$c\"; done; }; "
-            + "l=$(t \"$p\"); [ -d /proc/self ] && l=\"$l $(pgrep -s \"$p\" 2>/dev/null)\"; "
-            + "kill $l 2>/dev/null; i=0; "
+            + "l=$(t \"$p\"); [ -d /proc/self ] && l=\"$l $(pgrep -s \"$p\" 2>/dev/null)\"; fi; "
+            // What left the tree and the session too (setsid, a daemon): its
+            // environment still has the run's mark -- the exact entry, this
+            // user's processes only, never this shell. The mark is the run's
+            // UUID, so unlike a PID it can't be someone else's after a reboot.
+            + "[ -d /proc/self ] && for q in $(grep -lsxzF '\(checkMarker)=\(run.uuidString)' /proc/[0-9]*/environ 2>/dev/null "
+            + "| sed -n 's|^/proc/\\([0-9]*\\)/environ$|\\1|p'); do "
+            + "[ \"$q\" != \"$$\" ] && [ -O \"/proc/$q\" ] && l=\"$l $q\"; done; "
+            + "if [ -n \"$l\" ]; then kill $l 2>/dev/null; i=0; "
             // One by one: the guest's sh (dash) fails `kill -0 a b` when any
             // of them is gone, which a list holds (what the TERM ended, a
             // short-lived child), and the wait ended at once.
