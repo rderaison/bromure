@@ -309,6 +309,20 @@ struct TaskCheckTests {
         #expect(kill(pid, 0) != 0)
     }
 
+    @Test("while a check runs, Memory saver leaves its workspace up")
+    func keepsTheWorkspaceUp() async throws {
+        let r = try rig(agent: "echo $$ > \"$HOME/agent.pid\"; sleep 60\n" + pass)
+        let ws = r.task.profileID
+        #expect(!r.store.checksWork(in: ws))
+        handIn(r)
+        #expect(r.store.checksWork(in: ws))
+        #expect(!r.store.checksWork(in: UUID()))
+        #expect(MemorySaver.busyReason(MemorySaver.Snapshot(taskChecked: true)) == "a task's work is being checked")
+        #expect(MemorySaver.busyReason(MemorySaver.Snapshot()) == nil)
+        r.engine.skipCheck(r.task.id)
+        #expect(!r.store.checksWork(in: ws))
+    }
+
     @Test("a check under way when the app quit is followed again")
     func resumes() async throws {
         let r = try rig(agent: "sleep 1\n" + pass, on: nil)

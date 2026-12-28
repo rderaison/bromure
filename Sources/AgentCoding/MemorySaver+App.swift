@@ -135,6 +135,7 @@ final class MemorySaverMonitor {
             sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
             messageOwed: app.delegationEngine.holdsWorkspaceAwake(id) || app.agentUpdater.updating.contains(id),
             switchboardHere: MemorySaver.runsSwitchboard(id, in: app.agentSessionEngine.store.sessions),
+            taskChecked: app.codingTaskStore.checksWork(in: id),
             agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
             runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
     }

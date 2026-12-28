@@ -654,6 +654,9 @@ enum MemorySaver {
         /// A Switchboard lives here: phone messages and findings are typed
         /// straight into it, with no wake on the way.
         var switchboardHere = false
+        /// A second agent checks a finished task here: headless, so no tab
+        /// shows it working, and quiet while its model thinks.
+        var taskChecked = false
         var agentStatuses: [AgentStatus] = []
         var runningContainers = 0
     }
@@ -666,6 +669,7 @@ enum MemorySaver {
         if s.sessionLaunching { return "a session is starting" }
         if s.messageOwed { return "a message is on its way to a session here" }
         if s.switchboardHere { return "the Switchboard runs here" }
+        if s.taskChecked { return "a task's work is being checked" }
         if s.agentStatuses.contains(.working) { return "an agent is working" }
         if s.agentStatuses.contains(.needsInput) { return "an agent is waiting for an answer" }
         if s.runningContainers > 0 { return "\(s.runningContainers) container(s) running" }

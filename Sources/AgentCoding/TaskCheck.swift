@@ -83,6 +83,12 @@ extension CodingTask {
     }
 }
 
+extension CodingTaskStore {
+    /// A check runs in workspace `id`: Memory saver leaves it up meanwhile
+    /// (the checker has no tab, and waits quietly on its model).
+    func checksWork(in id: UUID) -> Bool { tasks.contains { $0.profileID == id && $0.isBeingChecked } }
+}
+
 extension Profile {
     /// How the workspace's tasks finish, in its `/state` row: its own choice,
     /// else the host's app default, which a remote client can't see. A row
