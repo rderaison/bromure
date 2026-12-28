@@ -34,6 +34,7 @@ Everything on this page works identically from a remote [rich client](14-remote-
 - **Start the agent in** — a folder inside the machine. When it is a git repository of its own, the task runs in a fresh worktree and branch there.
 - **Create folder & git repo if needed** — for greenfield work: starting or planning first runs `mkdir` + `git init` (with an empty root commit) when the folder is not already its own repository. Leave it off for a folder inside an existing repo.
 - **When approved** — how the task leaves Review: **Workspace default** (the machine's choice, itself defaulting to Preferences — see [General](07-settings/general.mdx)), **Merge into the branch**, or **Open a pull request**.
+- **Check finished tasks** — whether a second agent [checks the work](#checking) before you review it: **Workspace default** (off unless turned on), **On** or **Off**.
 
 A new task starts on the workspace and folder you used last.
 
@@ -120,6 +121,21 @@ Right-click a task in Review for **Review Changes**, **Open Session**, **Retry L
 
 Right-click a Done task for **Read Transcript**, **Open Session** while its session is still alive, **Open Pull Request** when it has one, and **Remove Task**. Every card's menu is also its VoiceOver menu (VO-Shift-M) and its list of actions; VoiceOver reads a card as its title and state.
 
+### Checking
+
+With **Check finished tasks** on, a second agent looks at a task as soon as it reaches Review. It runs the project's tests and reads the change against the task's description, in the task's own checkout. It is another agent than the one that did the work when the machine has one set up (Claude Code, Codex or Kimi Code); otherwise the same agent does it in a fresh conversation. This uses more of your plan or API credit.
+
+The card says where the check stands:
+
+| Card | Meaning |
+|---|---|
+| ***Agent* is checking the work…** | Under way. You can still review, send back or merge without waiting; right-click for **Skip the Check**. |
+| **Checked by *agent*** | It found nothing that must be fixed. Merging is still up to you. |
+| ***Agent* found problems** | What it found is in the review, tagged **from the check**. Bromure sends it back to the first agent by itself, twice at most, and then leaves the task to you. It doesn't send anything while you have unsent comments of your own. |
+| **Not checked** | There is no verdict: the review says why. For example, the check took more than 45 minutes, or the checking agent changed files. |
+
+Right-click a task in Review for **Check the Work** or **Check Again**, whether the setting is on or not.
+
 ## Landing
 
 Approving a merge lands the change without you resolving anything by hand:
@@ -163,6 +179,7 @@ The whole board is mirrored on the app's control socket for [rich clients](14-re
 | `POST /tasks/<id>/mark-merged` | Done as merged elsewhere (a pull request merged on the forge). |
 | `POST /tasks/<id>/close-no-merge` | Discard: delete the branch and its checkout, Done as closed without merging. |
 | `POST /tasks/<id>/stop` | Stop the agent and return the task to the Backlog (worktree kept). |
+| `POST /tasks/<id>/check` | Have a second agent check a task in Review. `{"run": false}` skips the check under way. |
 | `POST /tasks/<id>/to-testing`, `/to-in-progress` | Move it to Review or In Progress by hand. |
 | `POST /tasks/<id>/destroy` | Stop the agent, delete the worktree and branch, remove the task. |
 | `DELETE /tasks/<id>` | Remove the task only. |
