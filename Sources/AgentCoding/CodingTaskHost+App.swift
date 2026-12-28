@@ -4,6 +4,7 @@ import Foundation
 /// The macOS app as the coding-task engine's host: the members it spells
 /// otherwise (the pane's roster, the task dispatcher).
 extension ACAppDelegate: CodingTaskHost {
+    func countsSpending(for id: Profile.ID) -> Bool { attachedMachines[id] == nil }
     func readyAgents(for id: Profile.ID) -> [Profile.Tool] {
         profile(for: id).map { readyToolSpecs(for: $0).map(\.tool) } ?? []
     }

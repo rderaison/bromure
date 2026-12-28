@@ -1600,6 +1600,7 @@ extension CodingTaskEngine {
     func startHousekeeping() {
         repairLandedInReview()
         resumeChecks()
+        watchSpending()
         for t in store.tasks where t.stage == .testing && t.landing?.phase == .agentLanding {
             if t.landing?.handingOver == true {
                 // Quit before the brief reached the agent: nothing is landing.

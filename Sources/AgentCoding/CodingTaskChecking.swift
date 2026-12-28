@@ -334,9 +334,9 @@ extension CodingTaskEngine {
     }
 
     /// The checker's one-shot command, its prompt in `$p`.
-    nonisolated static func checkerCommand(_ tool: Profile.Tool) -> String? {
+    nonisolated static func checkerCommand(_ tool: Profile.Tool, run: UUID = UUID()) -> String? {
         switch tool {
-        case .claude: return "claude -p --dangerously-skip-permissions -- \"$p\""
+        case .claude: return "claude -p --session-id \(run.uuidString.lowercased()) --dangerously-skip-permissions -- \"$p\""
         case .codex:  return "codex exec --dangerously-bypass-approvals-and-sandbox -- \"$p\""
         case .kimi:   return "kimi --prompt=\"$p\""
         case .grok, .omp, .hermes, .muse: return nil
@@ -357,7 +357,7 @@ extension CodingTaskEngine {
         state() { git rev-parse HEAD; git status --porcelain --untracked-files=no; git diff HEAD | cksum; }
         state > "$d/before" 2>&1
         p=$(cat "$d/prompt")
-        \(checkerCommand(tool) ?? "false") > "$d/out" 2> "$d/err" < /dev/null
+        \(checkerCommand(tool, run: run) ?? "false") > "$d/out" 2> "$d/err" < /dev/null
         r=$?
         state > "$d/after" 2>&1
         echo $r > "$d/exit.new" && mv "$d/exit.new" "$d/exit"

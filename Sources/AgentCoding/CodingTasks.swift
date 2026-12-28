@@ -216,6 +216,8 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     var checkWork: Bool? = nil
     /// The latest check (see TaskCheck.swift). nil: none.
     var check: TaskCheck? = nil
+    /// What it may spend, and spent (see TaskBudget.swift). nil: no limit.
+    var budget: TaskBudget? = nil
 
     /// Waiting to start: in the Backlog (or Planning), and no start being
     /// checked. A start captures the card's workspace while it is still in
@@ -997,15 +999,19 @@ final class CodingTaskStore {
             let checking = tasks[i].check?.phase == .running
             t.check = tasks[i].check
             CodingTask.settleCheck(&t)
+            t.budget = TaskBudget.merged(edited: t.budget, stored: tasks[i].budget)
+            let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t
             if checking, t.check == nil { onCheckDropped?(t.id) }
+            noteBudget(before, t)
         } else {
             var t = task
             t.attachments = nil
             t.check = nil
+            t.budget = TaskBudget.merged(edited: t.budget, stored: nil)
             tasks.insert(t, at: 0)
         }
         save()
@@ -1535,6 +1541,17 @@ final class CodingTaskStore {
         save()
         if let run = before.check, run.phase == .running, tasks[i].check?.runID != run.runID { onCheckDropped?(id) }
         if handedIn { onReview?(id) }
+        noteBudget(before, task(id) ?? before)
+    }
+
+    /// Something a task's budget depends on changed: its limit, its session
+    /// or its stage (the engine counts and holds it anew).
+    @ObservationIgnored var onBudgetInput: (() -> Void)?
+    private func noteBudget(_ a: CodingTask, _ b: CodingTask) {
+        guard a.budget != nil || b.budget != nil,
+              a.budget?.dollars != b.budget?.dollars || a.sessionID != b.sessionID || a.stage != b.stage
+                || a.branch != b.branch || a.profileID != b.profileID || a.check?.runID != b.check?.runID else { return }
+        onBudgetInput?()
     }
 
     /// A running check no longer stands (skipped, approved, sent back, asked
@@ -3132,6 +3149,8 @@ final class CodingTaskEngine {
     var housekeeping: Timer?
     /// How often a check under way is looked at (tests shorten it).
     var checkPoll: UInt64 = 5_000_000_000
+    /// What the agents spend, as the proxy counts it (tests: their own).
+    var spendLedger: ModelSpendLedger = .shared
     /// The check each task has under way, from its start to the moment its
     /// agent is known ended: another one of that task waits for it.
     var checkRuns: [UUID: (run: UUID, task: Task<Void, Never>)] = [:]
@@ -3146,6 +3165,7 @@ final class CodingTaskEngine {
         self.store = store
         self.delegate = delegate
         store.onReview = { [weak self] id in self?.reachedReview(id) }
+        store.onBudgetInput = { [weak self] in self?.syncBudgets() }
         store.onCheckDropped = { [weak self] id in self?.checkRuns[id]?.task.cancel() }
     }
 

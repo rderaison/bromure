@@ -5276,3 +5276,11 @@
 "The check ended without an answer: %@" = "檢查結束但沒有結果：%@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@ 在檢查時更改了檔案，因此其結果不算數。合併前請查看這些變更。";
 "Only a task in Review can be checked." = "只能檢查處於「審查」中的任務。";
+"Budget" = "預算";
+"Budget used up" = "預算已用完";
+"Add %@" = "增加 %@";
+"%1$@ of %2$@ (%3$@ tokens)" = "%1$@ / %2$@（%3$@ 個 token）";
+"Spending can't be counted here, so the budget won't stop it" = "此處無法統計花費，因此預算不會使其停止";
+"%@ tokens have no known price and don't count toward the budget" = "%@ 個 token 沒有已知價格，不計入預算";
+"Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "依模型的定價計算。使用訂閱時，這不是帳單，只是參考。";
+"When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "任務用到此金額後，代理會停止，卡片會詢問您。依模型定價計算，訂閱也是如此。";

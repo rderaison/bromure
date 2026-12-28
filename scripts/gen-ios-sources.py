@@ -45,6 +45,9 @@ SHARED = [
     "Mitm/SubscriptionFakeMint.swift",   # the stand-in tokens Profile.swift stages
     "CodingTasks.swift",
     "TaskCheck.swift",          # a task's check (CodingTasks)
+    "TaskBudget.swift",         # a task's budget (CodingTasks)
+    "ModelUsage.swift",         # its tokens
+    "ModelPrices.swift",        # and dollars
     "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)
     "AgentScreen.swift",        # agent-screen shapes + per-agent wording (CodingTasks uses its menu regex)
     "ScheduledAutomations.swift",

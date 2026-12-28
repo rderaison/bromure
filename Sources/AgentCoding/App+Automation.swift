@@ -2013,6 +2013,10 @@ extension ACAppDelegate {
                     Task { @MainActor in
                         _ = await self.codingTaskEngine.reportLanding(id, status: status, summary: summary, prURL: pr)
                     }
+                case "budget":
+                    // {dollars: n}; without it (or null), no limit.
+                    let dollars = (body["dollars"] as? NSNumber)?.doubleValue
+                    if !self.codingTaskEngine.setBudget(id, dollars: dollars) { return ["ok": false, "error": "Not a budget"] }
                 case "check":
                     // {run: false}: stop waiting for the one under way.
                     if body["run"] as? Bool == false { self.codingTaskEngine.skipCheck(id); break }

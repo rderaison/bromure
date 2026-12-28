@@ -5275,3 +5275,11 @@
 "The check ended without an answer: %@" = "La revisión terminó sin respuesta: %@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@ cambió archivos durante la revisión, así que su respuesta no cuenta. Mira los cambios antes de fusionar.";
 "Only a task in Review can be checked." = "Solo se puede revisar una tarea que esté en Revisión.";
+"Budget" = "Presupuesto";
+"Budget used up" = "Presupuesto agotado";
+"Add %@" = "Añadir %@";
+"%1$@ of %2$@ (%3$@ tokens)" = "%1$@ de %2$@ (%3$@ tokens)";
+"Spending can't be counted here, so the budget won't stop it" = "Aquí no se puede contar el gasto, así que el presupuesto no la detendrá";
+"%@ tokens have no known price and don't count toward the budget" = "%@ tokens no tienen precio conocido y no cuentan para el presupuesto";
+"Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "Se cuenta a los precios de lista de los modelos. Con una suscripción no es una factura, sino una referencia.";
+"When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "Cuando la tarea ha usado esta cantidad, su agente se detiene y la tarjeta te pregunta. Se cuenta a los precios de lista de los modelos, también con una suscripción.";

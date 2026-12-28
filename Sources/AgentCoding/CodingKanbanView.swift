@@ -273,6 +273,7 @@ enum TaskLiveState {
     static func needsAttention(_ task: CodingTask, in model: SessionListModel,
                                sessions: AgentSessionStore?) -> Bool {
         bucket(of: task, in: model, sessions: sessions) == .needsYou
+            || (task.stage == .inProgress && task.budget?.isStopped == true)
             || couldntStart(task, in: model, sessions: sessions)
     }
 }
@@ -450,6 +451,9 @@ struct CodingKanbanView: View {
         /// Have a second agent check a Review task's work (true), or stop
         /// waiting for the check under way (false).
         var check: ((_ id: UUID, _ run: Bool) -> Void)? = nil
+        /// Set what a task may spend, in dollars (nil: no limit). nil here:
+        /// the host has no budgets.
+        var setBudget: ((_ id: UUID, _ dollars: Double?) -> Void)? = nil
         /// Whether this board's host can (a remote one may be older).
         var offersChecks: () -> Bool = { true }
     }
@@ -1088,6 +1092,8 @@ struct CodingKanbanView: View {
                     onStartOver: { actions.startOver(task.id) },
                     onMarkDone: { requestMarkDone(task) },
                     onMoveToReview: { actions.moveToTesting(task.id) },
+                    onRaiseBudget: actions.setBudget.map { set in { set(task.id, $0) } },
+                    onStop: { actions.stop(task.id) },
                     menu: CardMenuItem.list([
                         .init(title: NSLocalizedString("Open Session", comment: "task card")) {
                             actions.jumpToRun(task)
@@ -2466,6 +2472,9 @@ private struct InProgressTaskCard: View {
     var onStartOver: () -> Void = {}
     var onMarkDone: () -> Void = {}
     var onMoveToReview: () -> Void = {}
+    /// Its budget is used up: more dollars, or stop it.
+    var onRaiseBudget: ((Double) -> Void)? = nil
+    var onStop: (() -> Void)? = nil
     /// The card's menu (built by the column: it knows every action).
     var menu: [CardMenuItem] = []
     @State private var hovering = false
@@ -2556,7 +2565,10 @@ private struct InProgressTaskCard: View {
                         if let err = task.lastError {
                             CardErrorLine(text: err)
                         }
-                        if stoppedWithoutHandIn {
+                        if let budget = task.budget {
+                            TaskBudgetLine(budget: budget, onRaise: onRaiseBudget, onStop: onStop)
+                        }
+                        if stoppedWithoutHandIn, task.budget?.isStopped != true {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Label(NSLocalizedString("Stopped without handing in", comment: "task card"),
                                       systemImage: "hand.raised.slash")
@@ -2621,17 +2633,77 @@ private struct InProgressTaskCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(CardChrome(borderTint: status == .needsYou || task.lastError != nil ? .red : .blue))
+        .modifier(CardChrome(borderTint: status == .needsYou || task.lastError != nil || task.budget?.isStopped == true ? .red : .blue))
         .onHover { hovering = $0 }
         .help(NSLocalizedString("Open the task's live session", comment: ""))
         .modifier(CardAccessibility(
             label: [task.title, workspaceName.isEmpty ? nil : workspaceName,
                     couldntStart ? Self.couldntStartTitle : status?.title
                         ?? (task.lastError == nil ? NSLocalizedString("Starting…", comment: "task card") : nil),
-                    task.lastError].compactMap { $0 }.joined(separator: ", "),
+                    task.budget?.isStopped == true ? NSLocalizedString("Budget used up", comment: "task budget") : nil,
+                    task.budget?.text, task.lastError].compactMap { $0 }.joined(separator: ", "),
             hint: NSLocalizedString("Open the task's live session", comment: ""),
             onPress: onOpen,
             menu: menu))
+    }
+}
+
+/// A task's budget on its card: how much of it is used, and, once it's used
+/// up, the two ways on.
+struct TaskBudgetLine: View {
+    let budget: TaskBudget
+    /// Raise the limit to this many dollars; nil: can't from here.
+    var onRaise: ((Double) -> Void)? = nil
+    var onStop: (() -> Void)? = nil
+
+    private var tint: Color {
+        budget.isStopped ? .red : budget.uncounted != true && budget.isNearlyUsed ? .orange : .accentColor
+    }
+
+    /// One more of the same: past what was spent, whatever that was.
+    static func raised(_ b: TaskBudget) -> Double { max(b.dollars, b.spend.dollars) + b.step }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if budget.uncounted != true {
+                GeometryReader { g in
+                    Capsule().fill(Color.primary.opacity(0.10))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(tint).frame(width: max(3, g.size.width * budget.fraction))
+                        }
+                }
+                .frame(height: 3)
+                .accessibilityHidden(true)
+            }
+            if budget.isStopped {
+                Label(NSLocalizedString("Budget used up", comment: "task budget"), systemImage: "pause.circle.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.red)
+            }
+            Text(budget.text)
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let w = budget.unpricedText {
+                Text(w).font(.system(size: 10.5)).foregroundStyle(.orange)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
+            if budget.isStopped, onRaise != nil || onStop != nil {
+                HStack(spacing: 6) {
+                    if let onRaise {
+                        Button(String(format: NSLocalizedString("Add %@", comment: "task budget: button; %@ = dollars"),
+                                      ModelSpend.dollarText(budget.step))) { onRaise(Self.raised(budget)) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if let onStop {
+                        Button(NSLocalizedString("Stop", comment: "task budget: button"), action: onStop)
+                    }
+                }
+                .controlSize(.small)
+            }
+        }
+        .help(NSLocalizedString("Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick.", comment: "task budget"))
     }
 }
 
@@ -3165,6 +3237,7 @@ private struct TestingTaskCard: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if let budget = task.budget { TaskBudgetLine(budget: budget) }
                 HStack(spacing: 6) {
                     ViewThatFits(in: .horizontal) {
                         reviewPill(short: false)
@@ -3668,7 +3741,25 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(TaskChecking.explanation)
+        Picker(NSLocalizedString("Budget", comment: "task budget preference"), selection: Binding(
+            get: { task.budget?.dollars },
+            set: { d in
+                guard let d else { task.budget = nil; return }
+                if task.budget == nil { task.budget = TaskBudget(dollars: d) } else { task.budget?.dollars = d }
+            })) {
+            Text(NSLocalizedString("No limit", comment: "task budget preference")).tag(Double?.none)
+            ForEach(budgetChoices, id: \.self) { Text(ModelSpend.dollarText($0)).tag(Double?.some($0)) }
         }
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help(NSLocalizedString("When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription.", comment: "task budget preference"))
+        }
+    }
+
+    /// The presets, and the task's own limit when it's another.
+    private var budgetChoices: [Double] {
+        let own = task.budget.map { [$0.dollars] } ?? []
+        return Set(TaskBudget.presets + own).sorted()
     }
 
     // MARK: Description

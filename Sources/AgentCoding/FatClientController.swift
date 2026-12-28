@@ -6909,6 +6909,7 @@ final class RemoteHostWindow: NSWindow {
                     openAssignee: { [weak self] task in self?.openAssignee(task) },
                     retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
                     check: { c.taskCommand($0, "check", body: ["run": $1]) },
+                    setBudget: { c.taskCommand($0, "budget", body: $1.map { ["dollars": $0] } ?? [:]) },
                     offersChecks: { c.checksTasks }),
                 sessionStore: c.sessionStore)
             let host = NonMovableHostingView(rootView: view)
