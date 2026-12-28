@@ -450,6 +450,8 @@ struct CodingKanbanView: View {
         /// Have a second agent check a Review task's work (true), or stop
         /// waiting for the check under way (false).
         var check: ((_ id: UUID, _ run: Bool) -> Void)? = nil
+        /// Whether this board's host can (a remote one may be older).
+        var offersChecks: () -> Bool = { true }
     }
 
     var store: CodingTaskStore
@@ -594,6 +596,7 @@ struct CodingKanbanView: View {
                 onCancel: { editing = nil },
                 assignees: actions.assign == nil ? TaskAssigneeChoices() : actions.assignees(),
                 canAssign: actions.assign != nil,
+                offersChecks: actions.offersChecks(),
                 onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
                     { saved, add, remove, then in
                         TaskDraftDefaults.remember(saved)
@@ -1218,7 +1221,7 @@ struct CodingKanbanView: View {
                 retry(task.id)
             })
         }
-        if let check = actions.check, task.landing == nil, !task.isNoCode, !task.isLocating {
+        if let check = actions.check, actions.offersChecks(), task.landing == nil, !task.isNoCode, !task.isLocating {
             d.append(task.isBeingChecked
                 ? .init(title: NSLocalizedString("Skip the Check", comment: "review card menu")) { check(task.id, false) }
                 : .init(title: task.check == nil
@@ -3271,6 +3274,8 @@ struct TaskEditorSheet: View {
     /// Drawn on Liquid Glass (inside the Quick Task panel) instead of as a
     /// plain sheet.
     var glass = false
+    /// The tasks' host can check finished ones (an older remote one can't).
+    var offersChecks = true
     /// Save with attachment changes — the task, files to attach, attachments
     /// to take off, and what to do once they're saved — instead of `onSave`,
     /// when there are any. nil: attaching isn't offered here (the files
@@ -3652,6 +3657,7 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(NSLocalizedString("What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.", comment: "task editor"))
+        if offersChecks {
         Picker(NSLocalizedString("Check finished tasks", comment: "task check preference"), selection: $task.checkWork) {
             Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"),
                         TaskChecking.label(selectedProfile?.taskCheck ?? TaskChecking.appDefault)))
@@ -3662,6 +3668,7 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(TaskChecking.explanation)
+        }
     }
 
     // MARK: Description

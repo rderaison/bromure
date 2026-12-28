@@ -992,13 +992,20 @@ final class CodingTaskStore {
         if let i = tasks.firstIndex(where: { $0.id == task.id }) {
             var t = task
             t.attachments = tasks[i].attachments
+            // The engine's alone: an editor's copy may be from before the
+            // check began or ended.
+            let checking = tasks[i].check?.phase == .running
+            t.check = tasks[i].check
+            CodingTask.settleCheck(&t)
             Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t
+            if checking, t.check == nil { onCheckDropped?(t.id) }
         } else {
             var t = task
             t.attachments = nil
+            t.check = nil
             tasks.insert(t, at: 0)
         }
         save()

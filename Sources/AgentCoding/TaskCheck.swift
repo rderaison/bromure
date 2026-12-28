@@ -83,6 +83,24 @@ extension CodingTask {
     }
 }
 
+extension Profile {
+    /// How the workspace's tasks finish, in its `/state` row: its own choice,
+    /// else the host's app default, which a remote client can't see. A row
+    /// with `taskCheck` also says the host can check tasks at all.
+    var taskRowFields: [String: Any] {
+        ["taskFinish": (taskFinish ?? TaskFinish.appDefault).rawValue,
+         "taskCheck": taskCheck ?? TaskChecking.appDefault]
+    }
+
+    /// The same, read back into a client's mirrored workspace. An older host
+    /// sends neither: merge, and no checks (nil), whatever this device's own
+    /// defaults are.
+    mutating func applyTaskFields(from row: [String: Any]) {
+        taskFinish = (row["taskFinish"] as? String).flatMap(TaskFinish.init(rawValue:)) ?? .merge
+        taskCheck = row["taskCheck"] as? Bool
+    }
+}
+
 /// What a check answered.
 struct TaskCheckVerdict: Equatable, Sendable {
     struct Issue: Equatable, Sendable {

@@ -1533,6 +1533,7 @@ final class RemoteHostController {
             p.customBackgroundHex = w["backgroundHex"] as? String
             p.customForegroundHex = w["foregroundHex"] as? String
             Self.applyBrowserFields(from: w, to: &p)
+            p.applyTaskFields(from: w)
             newProfiles[id] = p
             if let gh = w["hasGitHubToken"] as? Bool {
                 newCredentials[id] = WorkspaceCredentials(
@@ -2768,6 +2769,8 @@ final class RemoteHostController {
     func credentials(for id: Profile.ID) -> WorkspaceCredentials? { credentialsByID[id] }
     /// Mirrored profiles in source-list order (the automation editor's
     /// workspace picker + default owner rely on a stable order).
+    /// The host can check finished tasks (an older one has no such thing).
+    var checksTasks: Bool { profilesByID.values.contains { $0.taskCheck != nil } }
     var profiles: [Profile] { listModel.profileRows.compactMap { profilesByID[$0.id] } }
     func tabsModel(for id: Profile.ID) -> TabsModel? { tabsModels[id] }
     func runState(for id: Profile.ID) -> SessionListModel.RunState {
@@ -6905,7 +6908,8 @@ final class RemoteHostWindow: NSWindow {
                     recall: { c.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                     openAssignee: { [weak self] task in self?.openAssignee(task) },
                     retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
-                    check: { c.taskCommand($0, "check", body: ["run": $1]) }),
+                    check: { c.taskCommand($0, "check", body: ["run": $1]) },
+                    offersChecks: { c.checksTasks }),
                 sessionStore: c.sessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []

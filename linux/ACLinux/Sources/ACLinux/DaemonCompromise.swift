@@ -96,6 +96,9 @@ extension Daemon {
             // Its browser settings: a fat client runs the workspace's
             // browser itself, so it needs them -- the off switch above all.
             for (k, v) in Self.browserRowFields(profile) { o[k] = .bool(v) }
+            for (k, v) in profile.taskRowFields {
+                if let b = v as? Bool { o[k] = .bool(b) } else if let s = v as? String { o[k] = .string(s) }
+            }
         }
         // Squelch's setting and what it saved (macOS: the workspace row's
         // squelch / squelchSummary).

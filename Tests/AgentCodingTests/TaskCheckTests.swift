@@ -266,6 +266,44 @@ struct TaskCheckTests {
         #expect(runs(r) == 1)
     }
 
+    @Test("saving the task from an editor's older copy neither revives nor drops its check")
+    func editorKeepsCheck() async throws {
+        let r = try rig(agent: "sleep 1\n" + pass)
+        var before = now(r)
+        before.stage = .testing
+        handIn(r)
+        let run = now(r).check?.runID
+        #expect(run != nil)
+        before.title = "Renamed"
+        r.store.upsert(before)             // from before the check began
+        #expect(now(r).check?.runID == run)
+        #expect(now(r).title == "Renamed")
+        let during = now(r)
+        await settle { now(r).check?.phase != .running }
+        r.store.upsert(during)             // from while it ran
+        #expect(now(r).check?.phase == .passed)
+    }
+
+    @Test("a remote client learns the host's own defaults, and an older host offers no checks")
+    func remoteDefaults() {
+        let c = RemoteHostController(host: RemoteHost(name: "t", address: "127.0.0.1", port: 1, user: "nobody"))
+        let id = UUID()
+        var p = Profile(name: "W", tool: .claude, authMode: .token)
+        p.taskFinish = .pullRequest
+        p.taskCheck = true
+        var row: [String: Any] = ["id": id.uuidString, "name": "W", "tool": "claude", "authMode": "token", "state": "running"]
+        c.applyPushedSnapshot(["workspaces": [row], "vms": []])
+        #expect(!c.checksTasks)
+        #expect(c.profile(for: id)?.taskFinish == .merge)
+        row.merge(p.taskRowFields) { _, new in new }
+        c.applyPushedSnapshot(["workspaces": [row], "vms": []])
+        #expect(c.checksTasks)
+        #expect(c.profile(for: id)?.taskCheck == true)
+        #expect(c.profile(for: id)?.taskFinish == .pullRequest)
+        // Unset there: the host's app default travels, not nothing.
+        #expect(Profile(name: "N", tool: .claude, authMode: .token).taskRowFields["taskCheck"] as? Bool == TaskChecking.appDefault)
+    }
+
     // MARK: Rules
 
     @Test("another agent than the writer checks, when there is one")
