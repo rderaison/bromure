@@ -16,9 +16,11 @@
 
 ---
 
+Bromure Agentic Coding is a free, open-source app that runs teams of AI coding agents, such as Claude Code, Codex, and Grok, in sandboxed Linux VMs on your Mac or a Linux server, with your real secrets kept out of the agents' reach. This repository also contains Bromure Web Browser, which runs each browsing session in a disposable Linux VM.
+
 This repo ships two sibling apps, born on the Mac (Apple's [Virtualization.framework](https://developer.apple.com/documentation/virtualization)) and now running on Linux and Windows too:
 
-- **Bromure** — every browser session runs in a throwaway Linux VM. Close the window, the VM is destroyed.
+- **Bromure Web Browser** — every browser session runs in a throwaway Linux VM. Close the window, the VM is destroyed.
 - **Bromure Agentic Coding** — a sandboxed environment for AI coding agents (Claude Code, Codex, Grok, Kimi Code, Oh My Pi). A host-side MITM proxy swaps fake credentials for real ones on the wire so secrets never enter the VM, then adds supply-chain scanning, prompt-injection detection, PII protection, a multi-model panel, local inference, and remote access — all enforced at that one boundary.
 
 ## Platforms
