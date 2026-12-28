@@ -221,3 +221,28 @@ describe('Preferences › Task sizes', () => {
     expect('taskModels' in withoutAppDefaults({ name: 'x', taskModels: { claude: { small: 'a' } } })).toBe(false);
   });
 });
+
+describe('Preferences › Task sizes rows', async () => {
+  const { GeneralPane } = await import('../src/features/editor/categories/General');
+  const { EditorCtx } = await import('../src/features/editor/ctx');
+  const render = (isTemplate: boolean, taskModels?: any, set = vi.fn()) => {
+    const v: any = { doc: { taskModels }, opened: {}, set, update: () => {}, isTemplate, isNew: false, siblings: [], appTaskFinish: 'merge', appTaskCheck: false,
+      host: { request: async () => ({}) }, mode: 'preferences', credentialRefs: [], globalModels: {}, storage: null, refreshStorage: () => {},
+      generateSSH: false, setGenerateSSH: () => {}, setInvalid: () => {}, firewallEdited: () => {}, select: () => {}, openPreferences: () => {}, hostName: 'h' };
+    return renderToStaticMarkup(React.createElement(EditorCtx.Provider, { value: v }, React.createElement(GeneralPane)));
+  };
+  it('each field under its size’s caption; an empty one says it’s the agent’s own model', () => {
+    const h = render(true, { codex: { small: 'gpt-6-luna' } });
+    expect(h.match(/ed-gsize-caption">Small</g)?.length).toBe(2);
+    expect(h.match(/ed-gsize-caption">Medium</g)?.length).toBe(2);
+    expect(h.match(/ed-gsize-caption">Large</g)?.length).toBe(2);
+    expect(h.match(/placeholder="Agent&#x27;s own model"/g)?.length).toBe(6);
+    expect(h).toContain('value="gpt-6-luna"');
+    expect(h).toContain('value="haiku"');
+    expect(h).toContain('Task sizes: Claude Code');
+    expect(h).toContain('Task sizes: Codex');
+  });
+  it('only in Preferences', () => {
+    expect(render(false)).not.toContain('Task sizes');
+  });
+});

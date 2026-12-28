@@ -215,9 +215,12 @@
 .win:not(.key) .ed-root .switch input:checked ~ .track, .ed-shot.inactive .ed-root .switch input:checked ~ .track { background: rgba(0,0,0,.146); }
 :root[data-theme="dark"] .win:not(.key) .ed-root .switch input:checked ~ .track,
 :root[data-theme="dark"] .ed-shot.inactive .ed-root .switch input:checked ~ .track { background: rgba(255,255,255,.143); }
-/* taskModelRows: three rounded-border fields, 110 pt wide, 6 pt apart. */
+/* taskModelRows: three rounded-border fields, 125 pt wide, 6 pt apart, each
+   under a 10 pt secondary caption with its size. */
 .ed-gsizes { display: inline-flex; gap: 6px; }
-.ed-gsize { width: 110px; height: 22px; box-sizing: border-box; padding: 0 6px; font: 13px var(--font-ui); color: var(--label);
+.ed-gsize-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; }
+.ed-gsize-caption { font-size: 10px; line-height: 12px; color: var(--label-secondary); }
+.ed-gsize { width: 125px; text-align: left; height: 22px; box-sizing: border-box; padding: 0 4px; font: 13px var(--font-ui); letter-spacing: -0.1px; color: var(--label);
   background: var(--control-background, var(--bg)); border: 0.5px solid var(--separator-strong, var(--separator)); border-radius: 5px; }
 .ed-gsize::placeholder { color: var(--label-tertiary); }
 .ed-gsize:focus { outline: 3px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; }

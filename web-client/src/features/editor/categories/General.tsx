@@ -89,12 +89,17 @@ export function GeneralPane() {
         {/* ProfileEditorView.taskModelRows: the app's choice, in Preferences
             only — which model each task size means, by agent. */}
         {isTemplate && SIZED_TOOLS.map(tool => (
-          <GRow key={tool} label={<span className="ed-grow-labelrow">Task sizes: {toolName(tool)}<InfoTip text={SIZE_EXPLANATION} /></span>}>
+          <GRow key={tool} tall label={<span className="ed-grow-labelrow">Task sizes: {toolName(tool)}<InfoTip text={SIZE_EXPLANATION} /></span>}>
             <span className="ed-gsizes">
+              {/* Each field captioned with its size: once filled in, nothing
+                  else says which is which. */}
               {SIZES.map(size => (
-                <input key={size} className="ed-gsize" spellCheck={false} placeholder={sizeLabel(size)} title={sizeLabel(size)}
-                       aria-label={`${toolName(tool)}, ${sizeLabel(size)}`} value={templateModel(doc.taskModels, tool, size)}
-                       onChange={e => set('taskModels', setTemplateModel(doc.taskModels, tool, size, e.target.value))} />
+                <label key={size} className="ed-gsize-cell">
+                  <span className="ed-gsize-caption">{sizeLabel(size)}</span>
+                  <input className="ed-gsize" spellCheck={false} placeholder="Agent's own model"
+                         aria-label={`${toolName(tool)}, ${sizeLabel(size)}`} value={templateModel(doc.taskModels, tool, size)}
+                         onChange={e => set('taskModels', setTemplateModel(doc.taskModels, tool, size, e.target.value))} />
+                </label>
               ))}
             </span>
           </GRow>
