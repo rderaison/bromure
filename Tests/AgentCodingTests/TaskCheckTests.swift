@@ -321,6 +321,7 @@ struct TaskCheckTests {
         #expect(now(r).check?.phase == .passed)
     }
 
+    #if os(macOS)   // the fat client (RemoteHostController) is the Mac's; Linux: TaskRowFieldsLinuxTests
     @Test("a remote client learns the host's own defaults, and an older host offers no checks")
     func remoteDefaults() {
         let c = RemoteHostController(host: RemoteHost(name: "t", address: "127.0.0.1", port: 1, user: "nobody"))
@@ -340,6 +341,7 @@ struct TaskCheckTests {
         // Unset there: the host's app default travels, not nothing.
         #expect(Profile(name: "N", tool: .claude, authMode: .token).taskRowFields["taskCheck"] as? Bool == TaskChecking.appDefault)
     }
+    #endif
 
     // MARK: Rules
 
