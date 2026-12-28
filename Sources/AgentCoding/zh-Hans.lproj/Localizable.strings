@@ -5273,4 +5273,3 @@
 "The check ended without an answer: %@" = "检查结束但没有结果：%@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@ 在检查时更改了文件，因此其结果不算数。合并前请查看这些更改。";
 "Only a task in Review can be checked." = "只能检查处于“审查”中的任务。";
-"It's being checked already." = "已在检查中。";

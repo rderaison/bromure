@@ -835,6 +835,7 @@ extension CodingTaskEngine {
     @discardableResult
     private func runLanding(_ taskID: UUID, branch: String, targetOverride: String?,
                             batched: Bool = false) async -> LandingHandOff? {
+        await checkerGone(taskID)
         guard let delegate, var task = store.task(taskID), let mode = task.landing?.mode else { return nil }
         let delegated = task.delegationID != nil
         // A workspace that's off is booted (a delegated assignee may sit on

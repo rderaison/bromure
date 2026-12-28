@@ -5273,4 +5273,3 @@
 "The check ended without an answer: %@" = "La vérification s'est terminée sans réponse : %@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@ a modifié des fichiers pendant la vérification : sa réponse ne compte pas. Regardez les modifications avant de fusionner.";
 "Only a task in Review can be checked." = "Seule une tâche en revue peut être vérifiée.";
-"It's being checked already." = "Elle est déjà en cours de vérification.";

@@ -5273,4 +5273,3 @@
 "The check ended without an answer: %@" = "確認は回答なしで終了しました: %@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@が確認中にファイルを変更したため、回答は無効です。マージする前に変更を確認してください。";
 "Only a task in Review can be checked." = "確認できるのはレビュー中のタスクだけです。";
-"It's being checked already." = "すでに確認中です。";

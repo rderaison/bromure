@@ -5276,4 +5276,3 @@
 "The check ended without an answer: %@" = "檢查結束但沒有結果：%@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@ 在檢查時更改了檔案，因此其結果不算數。合併前請查看這些變更。";
 "Only a task in Review can be checked." = "只能檢查處於「審查」中的任務。";
-"It's being checked already." = "已在檢查中。";

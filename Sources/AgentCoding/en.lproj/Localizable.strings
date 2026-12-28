@@ -4888,4 +4888,3 @@
 "The check ended without an answer: %@" = "The check ended without an answer: %@";
 "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge." = "%@ changed files while checking, so its answer doesn't count. Look at the changes before you merge.";
 "Only a task in Review can be checked." = "Only a task in Review can be checked.";
-"It's being checked already." = "It's being checked already.";

@@ -18,7 +18,10 @@ struct TaskCheckTests {
         func readyAgents(for id: Profile.ID) -> [Profile.Tool] { ready }
         init(ws: Profile, home: URL) { self.ws = ws; self.home = home }
 
+        /// Called before each guest command that isn't the check's own.
+        var onOther: (() -> Void)?
         func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String {
+            if !command.contains(".bromure/checks/") { onOther?() }
             let home = home
             return try await Task.detached { try TaskCheckTests.shell(command, home: home) }.value
         }
@@ -249,6 +252,33 @@ struct TaskCheckTests {
         #expect(runs(r) == 2)
         #expect(!FileManager.default.fileExists(atPath: r.home.appendingPathComponent("overlap").path))
         #expect(r.engine.checkRuns.isEmpty)
+    }
+
+    @Test("merging during a check: nothing touches the checkout until the checker is gone")
+    func landingWaits() async throws {
+        let r = try rig(agent: "trap '' TERM HUP; echo $$ > \"$HOME/busy\"; while :; do sleep 0.1; done")
+        handIn(r)
+        let busy = r.home.appendingPathComponent("busy")
+        await settle { (try? String(contentsOf: busy, encoding: .utf8))?.hasSuffix("\n") == true }
+        let pid = try #require(Int32(try String(contentsOf: busy, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        var aliveAtFirst: Bool?
+        r.host.onOther = { if aliveAtFirst == nil { aliveAtFirst = kill(pid, 0) == 0 } }
+        r.engine.land(r.task.id, mode: .merge)
+        #expect(now(r).check == nil)
+        await settle { aliveAtFirst != nil }
+        #expect(aliveAtFirst == false)
+        r.engine.cancelLanding(r.task.id)
+    }
+
+    @Test("asking twice is no error: the check under way goes on")
+    func askedTwice() throws {
+        let r = try rig(agent: "sleep 5")
+        handIn(r)
+        let run = now(r).check?.runID
+        #expect(r.engine.checkRefusal(r.task.id) == nil)
+        r.engine.checkNow(r.task.id)
+        #expect(now(r).check?.runID == run)
+        r.engine.skipCheck(r.task.id)
     }
 
     @Test("a check under way when the app quit is followed again")

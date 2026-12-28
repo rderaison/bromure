@@ -51,15 +51,12 @@ extension CodingTaskEngine {
         guard t.stage == .testing, t.landing == nil else {
             return NSLocalizedString("Only a task in Review can be checked.", comment: "task check refused")
         }
-        guard t.check?.phase != .running else {
-            return NSLocalizedString("It's being checked already.", comment: "task check refused")
-        }
-        return nil
+        return nil   // under way already: a second click asks for what it has
     }
 
     /// The user asks for a check (again): from the top, with all its rounds.
     func checkNow(_ taskID: UUID) {
-        guard checkRefusal(taskID) == nil else { return }
+        guard checkRefusal(taskID) == nil, store.task(taskID)?.check?.phase != .running else { return }
         store.mutate(taskID) { $0.check = nil }
         beginCheck(taskID)
     }
@@ -95,6 +92,12 @@ extension CodingTaskEngine {
             if self.checkRuns[taskID]?.run == run.runID { self.checkRuns[taskID] = nil }
         }
         checkRuns[taskID] = (run.runID, task)
+    }
+
+    /// Wait until no checker is left in the task's checkout. A landing calls
+    /// it first: the check it cut short may take a moment to end.
+    func checkerGone(_ taskID: UUID) async {
+        await checkRuns[taskID]?.task.value
     }
 
     /// End a run's agent in the guest, and wait for that. In a task of its
