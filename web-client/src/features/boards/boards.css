@@ -608,3 +608,11 @@
 .bd-checkline-summary { color: var(--label-secondary); overflow-wrap: anywhere; }
 /* "from the check" on a review comment (AnchoredCommentRow): 9.5 pt semibold secondary. */
 .bx-rv-comment-tag { font-size: 9.5px; font-weight: 600; color: var(--label-secondary); white-space: nowrap; }
+/* TaskBudgetLine: VStack(spacing 5); a 3 pt capsule (primary 10 %, the fill
+   at least 3 pt), 10.5 pt monospaced-digit secondary text, the unpriced
+   warning in orange. */
+.bd-budget { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 10.5px; line-height: 13px; }
+.bd-budget-bar { height: 3px; border-radius: 1.5px; background: color-mix(in srgb, var(--label) 10%, transparent); overflow: hidden; }
+.bd-budget-bar > div { height: 100%; border-radius: 1.5px; }
+.bd-budget-text { color: var(--label-secondary); font-variant-numeric: tabular-nums; }
+.bd-budget-warn { color: var(--orange); }

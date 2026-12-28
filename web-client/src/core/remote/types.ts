@@ -7,6 +7,8 @@ export interface RemoteState {
   version: number;
   build?: { version?: string; build?: string; commit?: string; date?: string };
   supportsPush?: boolean;
+  /** The host has task budgets (absent: an older host — no menu, never the field). */
+  taskBudgets?: boolean;
   /** What the host can run / configure (absent: an older host). See supports.ts. */
   agents?: string[];
   modelProviders?: string[];

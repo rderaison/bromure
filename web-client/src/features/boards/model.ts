@@ -4,6 +4,7 @@
 // the dates. Everything tolerates missing fields (older servers).
 
 import type { RemoteState, AgentSession, Workspace } from '../../core/remote/types';
+import { budgetStopped } from './budget';
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
 
@@ -38,6 +39,8 @@ export interface CodingTask {
   landing?: Landing; codeChanges?: number; locatingSince?: string; sessionID?: string; finish?: any;
   /** Whether a second agent checks the work (absent: the workspace's choice) and its latest check (check.ts). */
   checkWork?: boolean; check?: unknown;
+  /** What it may spend and spent (budget.ts); the host's figures. */
+  budget?: unknown;
   [k: string]: unknown;
 }
 
@@ -67,7 +70,7 @@ export function movedOn(opened: CodingTask, now: CodingTask) {
 }
 
 /** The fields of a card that stay editable once it has started. */
-const STILL_EDITABLE = ['title', 'details', 'finish', 'checkWork'] as const;
+const STILL_EDITABLE = ['title', 'details', 'finish', 'checkWork', 'budget'] as const;
 
 /** The editor's draft carried over to the card as it is `now`: what the user
  *  changed in the fields still editable there, nothing else. */
@@ -270,7 +273,7 @@ export function couldntStart(t: CodingTask, st: RemoteState) {
   if (s) return !(s as any).isLaunching && !!(s as any).lastError;
   return taskBucket(t, st) == null && !!t.lastError;
 }
-export const needsAttention = (t: CodingTask, st: RemoteState) => taskBucket(t, st) === 'needsYou' || couldntStart(t, st);
+export const needsAttention = (t: CodingTask, st: RemoteState) => taskBucket(t, st) === 'needsYou' || couldntStart(t, st) || budgetStopped(t);
 
 // ── Automations ────────────────────────────────────────────────────────────
 

@@ -25,7 +25,9 @@ import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, ass
 import { openTaskReview, openTaskTranscript } from './TaskReview';
 import { checkOf, checkMenuItem, hostChecks } from './check';
 import { CheckLine } from './CheckLine';
-import { runCheck } from './checkActions';
+import { runCheck, setBudget } from './checkActions';
+import { budgetOf, hostBudgets } from './budget';
+import { BudgetLine } from './BudgetLine';
 import './boards.css';
 
 const post = (host: RemoteHost, id: string, action: string, body?: unknown) => host.send('POST', `/tasks/${seg(id)}/${action}`, body);
@@ -313,6 +315,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                   <InProgressCard t={t} st={st} ws={wsName(t.profileID)} accent={accent(t.profileID)}
                                   onOpen={() => A.jumpToRun(t)} onResume={() => A.resume(t.id)} onStartOver={() => A.startOver(t.id)}
                                   onMarkDone={() => requestMarkDone(t)} onMoveToReview={() => A.toTesting(t.id)}
+                                  onRaiseBudget={hostBudgets(st) ? d => setBudget(host, t.id, d) : undefined} onStop={() => A.stop(t.id)}
                                   menu={() => [
                                     { label: 'Open Session', action: () => A.jumpToRun(t) },
                                     t.restartNeeded ? { label: 'Start Over', action: () => A.startOver(t.id) } : { label: 'Restart Session', action: () => A.resume(t.id) },
@@ -568,10 +571,12 @@ function PlanCard({ t, n, accent, parentTitle, deps, depsMet, selected, onToggle
   );
 }
 
-function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, menu }: {
+function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, onRaiseBudget, onStop, menu }: {
   t: CodingTask; st: RemoteState; ws: string; accent: string; onOpen: () => void; onResume: () => void; onStartOver: () => void; onMarkDone: () => void;
-  onMoveToReview: () => void; menu: () => MenuItem[];
+  onMoveToReview: () => void; onRaiseBudget?: (dollars: number) => void; onStop?: () => void; menu: () => MenuItem[];
 }) {
+  const budget = budgetOf(t);
+  const usedUp = budget?.stopped === true;
   const [hover, setHover] = useState(false);
   const status: Bucket | null = taskBucket(t, st);
   const cant = couldntStart(t, st);
@@ -579,10 +584,12 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
   const fresh = !isNaN(started) && Date.now() - started < 300_000;
   // The agent's turn ended without handing the task in, and it isn't back
   // at work or asking something: the card says so and offers Move to Review.
-  const stoppedWithoutHandIn = !!t.turnEndedAt && !cant && status !== 'working' && status !== 'needsYou';
+  const stoppedWithoutHandIn = !!t.turnEndedAt && !cant && status !== 'working' && status !== 'needsYou' && !usedUp;
   const lost = status === 'asleep' || status === 'ended' || (status == null && (!!t.lastError || !fresh));
   let pill: React.ReactNode = null;
   if (cant) pill = <StatusPill text="Couldn't start" tint="var(--red)" icon="exclamationmark.triangle.fill" />;
+  // Never a green "Ready": it waits for the user.
+  else if (usedUp && status !== 'working') pill = <StatusPill text="Budget used up" tint="var(--red)" icon="pause.fill" />;
   else if (status && status !== 'asleep' && status !== 'ended')
     pill = <StatusPill text={bucketTitle[status]} tint={bucketTint[status]} spinning={status === 'working'} icon={status === 'needsYou' ? 'hand.raised.fill' : undefined}
                        title={status === 'idle' ? 'The agent is waiting at its prompt without having handed the task over — open its session to see where it is.' : undefined} />;
@@ -591,13 +598,14 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
   else if (fresh) pill = <StatusPill text="Starting…" tint="var(--label-secondary)" spinning />;
   else pill = <StatusPill text="Session gone" tint="var(--orange)" icon="exclamationmark" />;
   return (
-    <Card tint={status === 'needsYou' || t.lastError ? 'var(--red)' : 'var(--blue)'} onClick={onOpen} menu={menu} title="Open the task's live session"
+    <Card tint={status === 'needsYou' || t.lastError || usedUp ? 'var(--red)' : 'var(--blue)'} onClick={onOpen} menu={menu} title="Open the task's live session"
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div className="bd-stack" style={{ gap: 8 }}>
         <div className="bd-hrow"><WorkspaceChip name={ws} accent={accent} /><DateSlot t={t} /><span className="spacer" />{pill}</div>
         <div className="bd-card-title">{t.title}</div>
         {t.startedAt && <div className="bd-meta-line"><SF name="clock" size={10.5} /><span className="truncate">started {relNamed(t.startedAt)}</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}
+        {budget && <BudgetLine budget={budget} onRaise={onRaiseBudget} onStop={onStop} />}
         {stoppedWithoutHandIn && (
           <div className="bd-hrow" style={{ gap: 6, alignItems: 'baseline' }}>
             <span className="bd-meta-line" style={{ color: 'var(--orange)', minWidth: 0 }}
@@ -632,6 +640,7 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
   const needsYou = t.landing?.phase === 'needsYou';
   const noCode = isNoCode(t);
   const check = checkOf(t);
+  const budget = budgetOf(t);
   // Its assignee asked while landing: answered here, as on In Progress.
   const asks = needsYou && !!t.pendingQuestion && !!t.pendingAskID;
   const quick = hover && (!t.landing || needsYou) ? <QuickDone onClick={onMarkDone} /> : null;
@@ -662,6 +671,7 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
       <div className="bd-stack" style={{ gap: 6 }}>
         {check ? <CheckLine check={check} />
           : <div className="bd-state truncate">{isLocating(t) ? LOCATING_TEXT : noCode ? 'No code changes' : 'Ready to land'}</div>}
+        {budget && <BudgetLine budget={budget} />}
         <div className="bd-hrow" style={{ gap: 6 }}>
           <span className="bd-review-pill"><SF name={noCode ? 'doc.text' : 'eye'} size={11} weight={600} />{noCode ? 'Read Report' : 'Review Changes'}</span>
           <span className="spacer" />{quick}

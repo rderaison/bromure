@@ -125,6 +125,30 @@ function checkFixture(st: any): any {
   return { ...st, workspaces: st.workspaces.map((w: any) => ({ ...w, taskCheck: true })), tasks: { tasks } };
 }
 
+/** Budgets, as the Mac's `__shot-ui task-cards`: one at each stage. */
+function budgetFixture(st: any): any {
+  const ws = { id: id(), name: 'web', accentHex: '#3B82F6', tool: 'claude', taskCheck: false };
+  const vm = { id: ws.id, state: 'running', tabs: [] as any[] };
+  const sessions: any[] = [];
+  const priced = (output: number, dollars: number) => ({ usage: { input: 0, output, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 }, dollars, unpricedTokens: 0 });
+  const t = (title: string, stage: string, extra: any = {}, agent = 'working') => {
+    const tid = id(), sid = id(), index = sessions.length + 1;
+    if (stage === 'inProgress') { sessions.push({ id: sid, profileID: ws.id, tool: 'claude', windowIndex: index, title }); vm.tabs.push({ index, agentStatus: agent }); }
+    return { id: tid, title, details: '', stage, profileID: ws.id, repoPath: '~', tool: 'claude', comments: [], createdAt: iso(0), startedAt: iso(25 / 60),
+      sessionID: stage === 'inProgress' ? sid : undefined, branch: 'wt/x' + index, branchSlug: 'x' + index, worktreeDir: '/x', codeChanges: 2, ...extra };
+  };
+  const tasks = [
+    t('Add CSV export to the reports page', 'inProgress', { budget: { dollars: 5, spend: priced(62_000, 1.24), conversations: [] } }),
+    t('Move the job queue to the new scheduler', 'inProgress', { budget: { dollars: 5, spend: priced(216_000, 4.32), conversations: [] } }),
+    t('Rewrite the onboarding e-mails', 'inProgress', { budget: { dollars: 5, spend: priced(253_000, 5.06), conversations: [], stoppedAt: iso(0.1) } }, 'idle'),
+    t('Translate the help pages', 'inProgress', { budget: { dollars: 2, spend: { usage: { input: 0, output: 480_000, cacheRead: 0, cacheWrite: 0 }, dollars: 0, unpricedTokens: 480_000 }, conversations: [] } }),
+    t('Tidy the release scripts', 'inProgress', { budget: { dollars: 2, spend: priced(0, 0), conversations: [], uncounted: true } }),
+    t('Fix the login redirect', 'testing', { budget: { dollars: 5, spend: priced(90_000, 1.8), conversations: [] },
+      check: { phase: 'passed', runID: id(), checker: 'codex', startedAt: iso(0.2), endedAt: iso(0.1), sentBack: 0 } }),
+  ];
+  return { ...st, taskBudgets: true, workspaces: [ws], vms: [vm], agentSessions: sessions, tasks: { tasks } };
+}
+
 const CHOICES: Choices = {
   sessions: [{ id: id(), label: '@api-refactor', workspace: 'Platform', busy: true }, { id: id(), label: '@hotfixes', workspace: 'Platform', busy: false }, { id: id(), label: '@refunds', workspace: 'Payments', busy: false }],
   rooms: [{ id: id(), name: 'payments' }],
@@ -158,6 +182,16 @@ export function BoardShot({ name }: { name: string }) {
         : <TaskEditorSheet host={host} st={{ ...st, taskAttachments: name === 'task-editor-files' }} task={task} isNew={name === 'hub-task-editor'} siblings={[]} choices={CHOICES}
                            onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}} />;
     return wrap(host, sheet);
+  }
+  if (name === 'task-budgets') { const host = fakeHost(budgetFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
+  if (name === 'task-editor-budget') {
+    const cs = budgetFixture(st), task = { ...cs.tasks.tasks[0], stage: 'backlog', budget: { dollars: 7.5, spend: { dollars: 0 } } };
+    const host = fakeHost(cs);
+    return wrap(host, <><style>{`body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#101319}
+       .sheet-backdrop{background:transparent;justify-content:flex-start}
+       .sheet{margin-top:32px;max-height:none;border-radius:0;box-shadow:none;background:var(--shot-window)}
+       .bx-te{height:calc(100vh - 32px)}`}</style>
+      <TaskEditorSheet host={host} st={cs} task={task} isNew={false} siblings={[]} choices={CHOICES} onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}} /></>);
   }
   if (name === 'task-checks') { const host = fakeHost(checkFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
   if (name === 'task-check-review') {

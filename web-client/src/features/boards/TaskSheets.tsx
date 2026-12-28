@@ -20,6 +20,8 @@ import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
 import { composing } from '../../ui/keys';
 import { CHECK_EXPLANATION, choiceOf, onOff, stateChecks, workspaceDefaultLabel } from './check';
+import { BUDGET_EDITOR_HELP, budgetChoices, budgetSave, dollarText, draftDollars, hostBudgets } from './budget';
+import { setBudget } from './checkActions';
 
 // The assignee list lives with the board's model (pure, and tested there).
 export type { Choices } from './model';
@@ -98,7 +100,13 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
         : 'The task changed while you edited it. Your title, description and approval choice are carried over to it as it is now (other changes aren\'t); save again to keep them.');
       return;
     }
-    if (!adding.length && !removing.length) { then(titled(t)); return; }
+    // The budget: a new task's limit rides its first save; an existing
+    // task's document never carries one (the host keeps what it has, a
+    // limit another client set meanwhile included), and the user's change
+    // goes to the budget route.
+    const plan = budgetSave(titled(t), base, isNew, hostBudgets(st));
+    const sendBudget = () => { if (plan.set) setBudget(host, t.id, plan.set.dollars); };
+    if (!adding.length && !removing.length) { then(plan.doc); sendBudget(); return; }
     // Started with the sheet open (and the card not refreshed yet): its
     // files can't change.
     if (!canChangeAttachments(live ?? t)) {
@@ -109,7 +117,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     setFileErr(null);
     try {
       setBusy('Saving…');
-      const saved = titled(t);
+      const saved = plan.doc;
       await saveTaskWithFiles(host.request.bind(host), saved, live?.assignment, removing, adding, {
         removed: id => setRemoving(x => x.filter(y => y !== id)),
         added: f => setAdding(x => x.filter(y => y !== f)),
@@ -120,6 +128,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
       // again would undo what another client did meanwhile, or bring back
       // a task it deleted (CWE-362).
       then(saved, true);
+      sendBudget();
     } catch (e) {
       if (isUnsupported(e)) { setNoFiles(true); setAdding([]); setRemoving([]); }
       setFileErr(isUnsupported(e) ? 'This host can\'t take attachments: update Bromure on it first.' : errorText(e) || 'The files couldn\'t be sent.');
@@ -166,6 +175,9 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   // choice, else the host's app default). No row says: the host can't check.
   const checkDefaultLabel = workspaceDefaultLabel(choiceOf(profile?.taskCheck));
   const hostChecks = stateChecks(st);
+  const budgets = hostBudgets(st);
+  const budget = draftDollars(t);
+  const budgetLabel = budget == null ? 'No limit' : dollarText(budget);
   const checkWork = choiceOf(t.checkWork);
 
   return (
@@ -221,6 +233,17 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
               { label: 'Off', checked: checkWork === false, action: () => set({ checkWork: false }) },
             ])}>
               {checkWork == null ? checkDefaultLabel : onOff(checkWork)}
+              <UpDownGlyph />
+            </button>
+          </span>}
+          {budgets && <span className="bx-te-finish" title={BUDGET_EDITOR_HELP}>
+            Budget
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+              { label: 'No limit', checked: budget == null, action: () => set({ budget: undefined }) },
+              ...budgetChoices(budget).map(d => ({ label: dollarText(d), checked: budget === d,
+                action: () => set({ budget: { ...((t.budget as object) ?? {}), dollars: d } }) })),
+            ])}>
+              {budgetLabel}
               <UpDownGlyph />
             </button>
           </span>}
