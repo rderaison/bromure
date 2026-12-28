@@ -35,6 +35,8 @@ Everything on this page works identically from a remote [rich client](14-remote-
 - **Create folder & git repo if needed** — for greenfield work: starting or planning first runs `mkdir` + `git init` (with an empty root commit) when the folder is not already its own repository. Leave it off for a folder inside an existing repo.
 - **When approved** — how the task leaves Review: **Workspace default** (the machine's choice, itself defaulting to Preferences — see [General](07-settings/general.mdx)), **Merge into the branch**, or **Open a pull request**.
 - **Check finished tasks** — whether a second agent [checks the work](#checking) before you review it: **Workspace default** (off unless turned on), **On** or **Off**.
+- **Size** — how much model the task needs: **Small**, **Medium** or **Large**, or **Agent's own model** (default). See [Sizes](#sizes). Claude Code and Codex tasks only.
+- **Budget** — the most the task may spend: **No limit** (default) or an amount in dollars. See [Budgets](#budgets).
 
 A new task starts on the workspace and folder you used last.
 
@@ -136,6 +138,26 @@ The card says where the check stands:
 
 Right-click a task in Review for **Check the Work** or **Check Again**, whether the setting is on or not.
 
+### Budgets
+
+A task with a **Budget** shows what it has used on its card, for example *$1.24 of $5.00 (62k tokens)*. The amount is counted at the models' list prices. If your agent runs on a subscription this isn't a bill, but it still tells you how heavy a task is. All of the task's conversations count, and so does a [check](#checking) done by Claude Code.
+
+The bar turns orange at 80%. When the budget is used up, the agent finishes the reply it is on and its next request is refused. The card then reads **Budget used up** and waits for you:
+
+| Button | What it does |
+| --- | --- |
+| **Add $5.00** | Raises the budget and lets the agent go on where it was. |
+| **Add $5.00 on *model*** | The same, on a smaller model. Shown when there is one to go down to. |
+| **Stop** | Stops the agent and returns the task to the Backlog. |
+
+A budget is a guard against runaway spending, not an exact limit: the last reply can take the task a little over. The card tells you when it can't hold a task to its budget: some models have no published price, and agents that run directly on a Mac, or a task handed to a session that also does other work, can't be counted.
+
+### Sizes
+
+A task's **Size** decides which model its agent starts on. **Preferences → General → Task sizes** says which model each size means for Claude Code and for Codex. Claude Code starts out with `haiku`, `sonnet` and `opus`; for Codex, fill in the model names you want. An empty field means the agent's own model.
+
+When an agent plans a task, it suggests a size for each phase, and you can change it. If a task with a size still has problems after its last check, its card offers **Try on *model***, which sends what the check found back to the agent on the next size up. Changing model keeps the conversation: Bromure closes the agent between two turns and resumes it on the new model.
+
 ## Landing
 
 Approving a merge lands the change without you resolving anything by hand:
@@ -180,6 +202,8 @@ The whole board is mirrored on the app's control socket for [rich clients](14-re
 | `POST /tasks/<id>/close-no-merge` | Discard: delete the branch and its checkout, Done as closed without merging. |
 | `POST /tasks/<id>/stop` | Stop the agent and return the task to the Backlog (worktree kept). |
 | `POST /tasks/<id>/check` | Have a second agent check a task in Review. `{"run": false}` skips the check under way. |
+| `POST /tasks/<id>/budget` | Set what a task may spend: `{"dollars": 10}`, or `{}` for no limit. Add `"size"` to go on with that size's model. |
+| `POST /tasks/<id>/size` | Set its size: `{"size": "small"}`, `medium` or `large`, or `{}` for the agent's own model. `"sendBack": true` also sends a reviewed task's comments back to the agent. |
 | `POST /tasks/<id>/to-testing`, `/to-in-progress` | Move it to Review or In Progress by hand. |
 | `POST /tasks/<id>/destroy` | Stop the agent, delete the worktree and branch, remove the task. |
 | `DELETE /tasks/<id>` | Remove the task only. |

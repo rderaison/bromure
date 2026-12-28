@@ -240,6 +240,9 @@ struct BromureAC: ParsableCommand {
                 (view, size) = AutomationHubPreview.view(w)
             case let w where w.hasPrefix("subagents"):
                 (view, size) = SubagentsPreview.view(w)
+            case "task-sizes":
+                (view, size) = (AnyView(Form { TaskModelRows(chosen: .constant(["codex": ["small": "gpt-6-luna"]])) }
+                    .formStyle(.grouped)), NSSize(width: 660, height: 180))
             case "task-cards":
                 (view, size) = TaskCardsPreview.view()
             case let w where w.hasPrefix("teleport"):
