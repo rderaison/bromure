@@ -78,23 +78,29 @@ struct TaskBudgetTests {
         #expect(CodingTaskEngine.checkerCommand(.claude, run: run)?.contains("--session-id \(run.uuidString.lowercased())") == true)
     }
 
-    @Test("an editor's save sets the limit, never the figures; a nonsense limit is none")
+    @Test("a save leaves a saved task's budget alone, also one that doesn't know it; a nonsense limit is refused")
     func edited() throws {
         let r = rig()
         spend(r, 60_000)
         var copy = try #require(r.store.task(r.id))
-        copy.budget = TaskBudget(dollars: 5)
-        r.store.upsert(copy)
-        #expect(budget(r)?.dollars == 5)
-        #expect(budget(r)?.spend.usage.output == 60_000)
-        #expect(budget(r)?.isStopped == false)
+        for edited in [nil, TaskBudget(dollars: 5)] {
+            copy.budget = edited
+            copy.title += "!"
+            r.store.upsert(copy)
+            #expect(r.store.task(r.id)?.title == copy.title)
+            #expect(budget(r)?.dollars == 1)
+            #expect(budget(r)?.isStopped == true)
+        }
         for bad in [0, -1, Double.nan, .infinity, 1e9] {
             #expect(!r.engine.setBudget(r.id, dollars: bad))
         }
-        #expect(budget(r)?.dollars == 5)
-        copy.budget = TaskBudget(dollars: -3)
-        r.store.upsert(copy)
-        #expect(budget(r) == nil)
+        #expect(budget(r)?.dollars == 1)
+        // A new task's save carries it, without figures of its own.
+        var new = CodingTask(title: "n", profileID: r.ws)
+        new.budget = TaskBudget(dollars: 5)
+        new.budget?.stoppedAt = Date()
+        r.store.upsert(new)
+        #expect(r.store.task(new.id)?.budget == TaskBudget(dollars: 5))
     }
 
     @Test("handed to a session with other work, it says it can't count, and holds nothing")

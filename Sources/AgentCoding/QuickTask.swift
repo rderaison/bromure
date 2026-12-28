@@ -36,6 +36,8 @@ final class QuickTaskPanel {
         let profiles: [Profile]
         /// The agents a workspace can run, for the full editor's picker.
         var toolSpecs: (Profile) -> [Profile.ToolSpec] = { $0.allToolSpecs }
+        /// Its board has task budgets (an older host doesn't).
+        var hasBudgets = true
         let choices: TaskAssigneeChoices
         /// The session in front of the user there, if any.
         let current: AgentSession?
@@ -81,6 +83,7 @@ final class QuickTaskPanel {
             return Target(key: c.host.id.uuidString,
                           machine: c.host.name.isEmpty ? c.host.address : c.host.name,
                           profiles: c.profiles, toolSpecs: { c.readyToolSpecs(for: $0) },
+                          hasBudgets: c.hostHasBudgets,
                           choices: TaskAssigneeChoices(sessions: sessions, rooms: rooms),
                           current: w.selectedSessionID.flatMap { c.sessionStore.session($0) },
                           label: label,
@@ -250,6 +253,8 @@ final class QuickTaskPanel {
             initialAssignment: initial,
             profiles: Self.editorProfiles(targets),
             toolSpecs: Self.editorToolSpecs(targets),
+            // The task can go to any of them.
+            offersBudgets: targets.allSatisfy(\.hasBudgets),
             profileID: workspace,
             tool: tool,
             onAdd: { [weak self] title, details, assignment, keepOpen in
@@ -392,6 +397,7 @@ struct QuickTaskView: View {
     let workspaceName: String
     let profiles: [Profile]
     var toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil
+    var offersBudgets = true
     let profileID: UUID
     let tool: Profile.Tool
     var onAdd: (String, String, TaskAssignment?, Bool) -> Void
@@ -415,6 +421,7 @@ struct QuickTaskView: View {
     init(choices: TaskAssigneeChoices, here: TaskAssignment?, folder: String, workspaceName: String,
          initialAssignment: TaskAssignment?,
          profiles: [Profile] = [], toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil,
+         offersBudgets: Bool = true,
          profileID: UUID = UUID(), tool: Profile.Tool = .claude,
          onAdd: @escaping (String, String, TaskAssignment?, Bool) -> Void,
          onAddTask: @escaping (CodingTask) -> Void = { _ in },
@@ -427,6 +434,7 @@ struct QuickTaskView: View {
         self.workspaceName = workspaceName
         self.profiles = profiles
         self.toolSpecs = toolSpecs
+        self.offersBudgets = offersBudgets
         self.profileID = profileID
         self.tool = tool
         self.onAdd = onAdd
@@ -596,7 +604,7 @@ struct QuickTaskView: View {
             TaskEditorSheet(
                 task: draft, profiles: profiles, toolSpecs: toolSpecs, siblings: [], isNew: true,
                 onSave: onAddTask, onPlan: onPlanTask, onDelete: { _ in }, onCancel: onClose,
-                assignees: choices, canAssign: true, glass: true)
+                assignees: choices, canAssign: true, glass: true, offersBudgets: offersBudgets)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
         } else {
             quick

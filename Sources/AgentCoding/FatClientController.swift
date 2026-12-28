@@ -62,6 +62,8 @@ final class RemoteHostController {
     /// `/state`). An older one answers the upload "unknown action" after
     /// the task is saved, so the editor doesn't offer it there.
     private(set) var hostTakesAttachments = false
+    /// The host has task budgets (`taskBudgets` in `/state`).
+    private(set) var hostHasBudgets = false
     /// The host teleports sessions for its clients (`teleport` in `/state`).
     private(set) var hostTeleports = false
     /// …and an attached machine's, and to and from another server.
@@ -1386,6 +1388,8 @@ final class RemoteHostController {
         applyTasks((snapshot["tasks"] as? [String: Any]) ?? [:])
         let attachments = snapshot["taskAttachments"] as? Bool == true
         if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
+        let budgets = snapshot["taskBudgets"] as? Bool == true
+        if budgets != hostHasBudgets { hostHasBudgets = budgets }
         let teleports = snapshot["teleport"] as? Bool == true
         if teleports != hostTeleports { hostTeleports = teleports }
         let across = snapshot["teleportAcross"] as? Bool == true
@@ -6910,6 +6914,7 @@ final class RemoteHostWindow: NSWindow {
                     retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
                     check: { c.taskCommand($0, "check", body: ["run": $1]) },
                     setBudget: { c.taskCommand($0, "budget", body: $1.map { ["dollars": $0] } ?? [:]) },
+                    offersBudgets: { c.hostHasBudgets },
                     offersChecks: { c.checksTasks }),
                 sessionStore: c.sessionStore)
             let host = NonMovableHostingView(rootView: view)

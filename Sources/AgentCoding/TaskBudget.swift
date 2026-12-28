@@ -45,7 +45,7 @@ struct TaskBudget: Codable, Equatable, Sendable {
                       ModelSpend.short(spend.unpricedTokens))
     }
 
-    /// An editor's save: the user's limit, the engine's figures.
+    /// A limit set on what's counted so far; nil: none, or not a limit.
     static func merged(edited: TaskBudget?, stored: TaskBudget?) -> TaskBudget? {
         guard let edited, range.contains(edited.dollars) else { return nil }
         var b = stored ?? TaskBudget(dollars: edited.dollars)

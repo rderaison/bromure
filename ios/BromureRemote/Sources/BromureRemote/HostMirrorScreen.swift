@@ -743,6 +743,7 @@ struct CodingBoardScreen: View {
                 retryLanding: { controller.taskCommand($0, "retry-landing") },
                 check: { controller.taskCommand($0, "check", body: ["run": $1]) },
                 setBudget: { controller.taskCommand($0, "budget", body: $1.map { ["dollars": $0] } ?? [:]) },
+                    offersBudgets: { controller.hostHasBudgets },
                     offersChecks: { controller.checksTasks }),
             sessionStore: controller.sessionStore)
         // Title, icon and "New Task" come from the board itself, straight into

@@ -2830,6 +2830,7 @@ final class ACAutomationServer {
                 // Takes files attached to a task (POST /tasks/{id}/attachments):
                 // a client offers attaching only when this says so.
                 "taskAttachments": true,
+                "taskBudgets": true,
                 // Teleports a session for a client (Teleport.swift).
                 "teleport": true,
                 "teleportAcross": true,

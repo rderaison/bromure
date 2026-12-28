@@ -999,7 +999,10 @@ final class CodingTaskStore {
             let checking = tasks[i].check?.phase == .running
             t.check = tasks[i].check
             CodingTask.settleCheck(&t)
-            t.budget = TaskBudget.merged(edited: t.budget, stored: tasks[i].budget)
+            // Set on its own (`CodingTaskEngine.setBudget`): a copy from
+            // before it, or from a client that doesn't know budgets, would
+            // take it away.
+            t.budget = tasks[i].budget
             let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)

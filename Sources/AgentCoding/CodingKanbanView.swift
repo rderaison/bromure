@@ -451,9 +451,10 @@ struct CodingKanbanView: View {
         /// Have a second agent check a Review task's work (true), or stop
         /// waiting for the check under way (false).
         var check: ((_ id: UUID, _ run: Bool) -> Void)? = nil
-        /// Set what a task may spend, in dollars (nil: no limit). nil here:
-        /// the host has no budgets.
+        /// Set what a saved task may spend, in dollars (nil: no limit).
         var setBudget: ((_ id: UUID, _ dollars: Double?) -> Void)? = nil
+        /// Whether this board's host has budgets (a remote one may be older).
+        var offersBudgets: () -> Bool = { true }
         /// Whether this board's host can (a remote one may be older).
         var offersChecks: () -> Bool = { true }
     }
@@ -584,6 +585,7 @@ struct CodingKanbanView: View {
                 onSave: { saved in
                     TaskDraftDefaults.remember(saved)
                     actions.save(saved)
+                    saveBudget(of: saved, opened: task)
                     // A queued task (or a new one under the board's standing
                     // choice) goes to its assignee's queue now.
                     if saved.stage == .backlog, let a = saved.assignment, let assign = actions.assign {
@@ -593,6 +595,7 @@ struct CodingKanbanView: View {
                 },
                 onPlan: { draft in
                     actions.save(draft)
+                    saveBudget(of: draft, opened: task)
                     actions.plan(draft.id)
                     editing = nil
                 },
@@ -601,10 +604,12 @@ struct CodingKanbanView: View {
                 assignees: actions.assign == nil ? TaskAssigneeChoices() : actions.assignees(),
                 canAssign: actions.assign != nil,
                 offersChecks: actions.offersChecks(),
+                offersBudgets: actions.offersBudgets(),
                 onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
                     { saved, add, remove, then in
                         TaskDraftDefaults.remember(saved)
                         editing = nil
+                        saveBudget(of: saved, opened: task)
                         saveFiles(saved, add, remove) { why in
                             if let why { attachmentError = why }
                             // Queued only once its files are there: the
@@ -1060,6 +1065,13 @@ struct CodingKanbanView: View {
                     })
             }
         }
+    }
+
+    /// A budget changed in the editor goes on its own: a saved task's save
+    /// leaves it alone (a new one's carries it).
+    private func saveBudget(of saved: CodingTask, opened: CodingTask) {
+        guard saved.budget?.dollars != opened.budget?.dollars, store.task(saved.id) != nil else { return }
+        actions.setBudget?(saved.id, saved.budget?.dollars)
     }
 
     private var inProgressColumn: some View {
@@ -3349,6 +3361,8 @@ struct TaskEditorSheet: View {
     var glass = false
     /// The tasks' host can check finished ones (an older remote one can't).
     var offersChecks = true
+    /// ... and has budgets.
+    var offersBudgets = true
     /// Save with attachment changes — the task, files to attach, attachments
     /// to take off, and what to do once they're saved — instead of `onSave`,
     /// when there are any. nil: attaching isn't offered here (the files
@@ -3741,6 +3755,8 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(TaskChecking.explanation)
+        }
+        if offersBudgets {
         Picker(NSLocalizedString("Budget", comment: "task budget preference"), selection: Binding(
             get: { task.budget?.dollars },
             set: { d in

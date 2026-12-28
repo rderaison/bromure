@@ -1280,6 +1280,7 @@ public actor Daemon {
             // Takes files attached to a task (DaemonTasks): clients offer
             // attaching only when this says so (macOS: the same key).
             "taskAttachments": true,
+            "taskBudgets": true,
             // Teleports a session for a client (Teleport.swift).
             "teleport": true,
             "teleportAcross": true,
