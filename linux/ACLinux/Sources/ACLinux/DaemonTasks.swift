@@ -240,6 +240,11 @@ extension SessionStores {
             let summary = body["summary"] as? String ?? ""
             let pr = body["prURL"] as? String
             Task { @MainActor in _ = await engine.reportLanding(id, status: status, summary: summary, prURL: pr) }
+        case "check":
+            // {run: false}: stop waiting for the one under way.
+            if body["run"] as? Bool == false { engine.skipCheck(id); break }
+            if let why = engine.checkRefusal(id) { return ["ok": false, "error": why] }
+            engine.checkNow(id)
         case "validate":
             engine.validate(id)
         case "to-testing":

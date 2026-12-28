@@ -6904,7 +6904,8 @@ final class RemoteHostWindow: NSWindow {
                     answerAttachmentLimit: RemoteHostController.answerAttachmentLimit,
                     recall: { c.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                     openAssignee: { [weak self] task in self?.openAssignee(task) },
-                    retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") }),
+                    retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
+                    check: { c.taskCommand($0, "check", body: ["run": $1]) }),
                 sessionStore: c.sessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []

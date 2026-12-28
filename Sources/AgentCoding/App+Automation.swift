@@ -2013,6 +2013,11 @@ extension ACAppDelegate {
                     Task { @MainActor in
                         _ = await self.codingTaskEngine.reportLanding(id, status: status, summary: summary, prURL: pr)
                     }
+                case "check":
+                    // {run: false}: stop waiting for the one under way.
+                    if body["run"] as? Bool == false { self.codingTaskEngine.skipCheck(id); break }
+                    if let why = self.codingTaskEngine.checkRefusal(id) { return ["ok": false, "error": why] }
+                    self.codingTaskEngine.checkNow(id)
                 case "validate":
                     self.codingTaskEngine.validate(id)
                 case "to-testing":

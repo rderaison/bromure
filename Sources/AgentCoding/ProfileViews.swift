@@ -1567,6 +1567,8 @@ struct ProfileEditorView: View {
 
             taskFinishPicker
 
+            taskCheckPicker
+
             kimiApprovalsPicker
 
             // One machine's own: not a default for new ones.
@@ -1616,6 +1618,9 @@ struct ProfileEditorView: View {
             memorySaverToggle
             LabeledContent(NSLocalizedString("When a task is approved", comment: "task finish preference")) {
                 taskFinishPicker.labelsHidden()
+            }
+            LabeledContent(NSLocalizedString("Check finished tasks", comment: "task check preference")) {
+                taskCheckPicker.labelsHidden()
             }
             LabeledContent(NSLocalizedString("Kimi approvals", comment: "Kimi approvals setting")) {
                 kimiApprovalsPicker.labelsHidden()
@@ -1671,6 +1676,29 @@ struct ProfileEditorView: View {
             }
             .pickerStyle(.menu)
             .help(NSLocalizedString("What Review's main button does for coding tasks in this workspace. Each task can still choose otherwise.", comment: "task finish preference"))
+        }
+    }
+
+    /// Whether a second agent checks finished coding tasks: the app-wide
+    /// default in Preferences, an override in a workspace.
+    @ViewBuilder
+    private var taskCheckPicker: some View {
+        let label = HStack(spacing: 6) {
+            Text(NSLocalizedString("Check finished tasks", comment: "task check preference"))
+            InfoTip(verbatim: TaskChecking.explanation)
+        }
+        if draft.id == ProfileStore.templateID {
+            Toggle(isOn: Binding(get: { draft.taskCheck ?? false },
+                                 set: { draft.taskCheck = $0 ? true : nil })) { label }
+        } else {
+            Picker(selection: $draft.taskCheck) {
+                Text(String(format: NSLocalizedString("App default (%@)", comment: "task finish preference"),
+                            TaskChecking.label(TaskChecking.appDefault)))
+                    .tag(Bool?.none)
+                Text(TaskChecking.label(true)).tag(Bool?.some(true))
+                Text(TaskChecking.label(false)).tag(Bool?.some(false))
+            } label: { label }
+            .pickerStyle(.menu)
         }
     }
 

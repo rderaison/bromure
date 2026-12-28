@@ -3938,7 +3938,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                             }
                         }
                     },
-                    retryLanding: { [weak self] id in self?.acDelegate?.codingTaskEngine.retryLanding(id) }),
+                    retryLanding: { [weak self] id in self?.acDelegate?.codingTaskEngine.retryLanding(id) },
+                    check: { [weak self] id, run in
+                        guard let engine = self?.acDelegate?.codingTaskEngine else { return }
+                        run ? engine.checkNow(id) : engine.skipCheck(id)
+                    }),
                 sessionStore: delegate.homeSessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []

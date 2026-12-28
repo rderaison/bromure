@@ -46,6 +46,8 @@ protocol CodingTaskHost: CheckoutRemovalHost, MachineTypeHost {
 
     // The workspace.
     func profile(for id: Profile.ID) -> Profile?
+    /// The agents the workspace is set up for, its Models settings resolved.
+    func readyAgents(for id: Profile.ID) -> [Profile.Tool]
     func startProfileForAutomation(_ id: Profile.ID, detached: Bool)
     func unattendedLaunchRefusal(_ id: Profile.ID) -> String?
     /// The workspace's live tab roster; nil while it isn't attached here.
@@ -65,6 +67,7 @@ protocol CodingTaskHost: CheckoutRemovalHost, MachineTypeHost {
 }
 
 extension CodingTaskHost {
+    func readyAgents(for id: Profile.ID) -> [Profile.Tool] { profile(for: id)?.allToolSpecs.map(\.tool) ?? [] }
     /// waitForSessionQuiet with ACAppDelegate's defaults (20 s quiet, 30 min cap).
     func waitForSessionQuiet(profileID: Profile.ID, branch: String, tool: Profile.Tool? = nil) async -> Bool {
         await waitForSessionQuiet(profileID: profileID, branch: branch, tool: tool, quiet: 20, cap: 1800)

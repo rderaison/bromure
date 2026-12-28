@@ -1598,6 +1598,7 @@ extension CodingTaskEngine {
     /// when the app quit are followed again.
     func startHousekeeping() {
         repairLandedInReview()
+        resumeChecks()
         for t in store.tasks where t.stage == .testing && t.landing?.phase == .agentLanding {
             if t.landing?.handingOver == true {
                 // Quit before the brief reached the agent: nothing is landing.

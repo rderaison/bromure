@@ -41,6 +41,8 @@
     "Sources/AgentCoding/CodingTaskHost.swift",
     "Sources/AgentCoding/CodingTaskLanding.swift",
     "Sources/AgentCoding/CodingTasks.swift",
+    "Sources/AgentCoding/CodingTaskChecking.swift",
+    "Sources/AgentCoding/TaskCheck.swift",
     "Sources/AgentCoding/ConsolePresence.swift",
     "Sources/AgentCoding/Conversation.swift",
     "Sources/AgentCoding/DefaultSSHKey.swift",

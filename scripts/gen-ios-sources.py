@@ -44,6 +44,7 @@ SHARED = [
     "AgentConfigScan.swift",     # the config-import scan Profile.swift's Hermes import calls
     "Mitm/SubscriptionFakeMint.swift",   # the stand-in tokens Profile.swift stages
     "CodingTasks.swift",
+    "TaskCheck.swift",          # a task's check (CodingTasks)
     "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)
     "AgentScreen.swift",        # agent-screen shapes + per-agent wording (CodingTasks uses its menu regex)
     "ScheduledAutomations.swift",

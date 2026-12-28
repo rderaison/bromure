@@ -210,6 +210,12 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     /// (`CodingTaskStore.addAttachment`). Metadata only: the bytes stay on
     /// the host, under task-attachments/<task>/<attachment>. nil: none.
     var attachments: [TaskAttachment]? = nil
+    /// Whether a second agent checks this task's work before the user is
+    /// asked to review it (nil: its workspace's choice, else the app's --
+    /// see `TaskChecking.resolve`).
+    var checkWork: Bool? = nil
+    /// The latest check (see TaskCheck.swift). nil: none.
+    var check: TaskCheck? = nil
 
     /// Waiting to start: in the Backlog (or Planning), and no start being
     /// checked. A start captures the card's workspace while it is still in
@@ -835,6 +841,8 @@ struct ReviewComment: Codable, Identifiable, Equatable, Sendable {
     /// Still pending when the agent handed the task back to Review: it
     /// never reached the agent (the review says so, and offers Send Back).
     var undelivered: Bool?
+    /// Found by the agent that checked the work, not written by the user.
+    var fromCheck: Bool?
 
     init(id: UUID = UUID(), text: String, file: String? = nil,
          line: Int? = nil, createdAt: Date = Date(), sentAt: Date? = nil) {
@@ -1507,6 +1515,8 @@ final class CodingTaskStore {
         let before = tasks[i]
         change(&tasks[i])
         Self.settleComments(before: before, after: &tasks[i])
+        CodingTask.settleCheck(&tasks[i])
+        let handedIn = before.stage != .testing && tasks[i].stage == .testing
         // Off the Backlog again (started, handed out): no longer interrupted.
         if before.stage == .backlog, tasks[i].stage != .backlog {
             tasks[i].interruptedAt = nil
@@ -1514,7 +1524,12 @@ final class CodingTaskStore {
         }
         if !Self.sameContent(before, tasks[i]) { tasks[i].updatedAt = Date() }
         save()
+        if handedIn { onReview?(id) }
     }
+
+    /// A card just moved into Review, however it got there (the engine
+    /// starts its check from here).
+    @ObservationIgnored var onReview: ((UUID) -> Void)?
 
     /// Review comments that never reached the agent, on a stage change:
     /// handed back to Review with some still pending → they're flagged
@@ -3101,6 +3116,8 @@ final class CodingTaskEngine {
     var landingBaselineLine: [UUID: String] = [:]
     /// The idle-Review sweep's timer (see `startHousekeeping`).
     var housekeeping: Timer?
+    /// How often a check under way is looked at (tests shorten it).
+    var checkPoll: UInt64 = 5_000_000_000
 
     /// Workspaces this engine asked to boot and is still waiting on.
     private var pendingBoots: Set<UUID> = []
@@ -3111,6 +3128,7 @@ final class CodingTaskEngine {
     init(store: CodingTaskStore, delegate: (any CodingTaskHost)?) {
         self.store = store
         self.delegate = delegate
+        store.onReview = { [weak self] id in self?.reachedReview(id) }
     }
 
     /// Operating constraints appended to every task prompt. Unlike
@@ -4365,7 +4383,9 @@ final class CodingTaskEngine {
     /// feedback. The comments count as sent only once the delivery is
     /// confirmed; a failed one leaves them pending with the reason on the
     /// card, and Restart Session sends them.
-    func sendBack(_ taskID: UUID) async {
+    /// `fromCheck`: what a check found goes back by itself; from the user
+    /// it starts the check's rounds over.
+    func sendBack(_ taskID: UUID, fromCheck: Bool = false) async {
         guard let task = store.task(taskID), task.stage == .testing, let delegate else { return }
         guard let branch = reviewBranch(task) else {
             if task.branchSlug != nil { store.mutate(taskID) { $0.lastError = Self.branchPendingText } }
@@ -4375,6 +4395,7 @@ final class CodingTaskEngine {
         guard !unsent.isEmpty else { return }
         let ids = Set(unsent.map(\.id))
         let feedback = Self.feedbackPrompt(comments: unsent)
+        if !fromCheck { store.mutate(taskID) { $0.check = nil } }
 
         // Done by someone else's session (a board request): the feedback
         // goes back through the delegation, not into a task tab.

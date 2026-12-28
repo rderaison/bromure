@@ -447,6 +447,9 @@ struct CodingKanbanView: View {
         var openAssignee: (CodingTask) -> Void = { _ in }
         /// Retry a landing that needs the user, with the same choices.
         var retryLanding: ((UUID) -> Void)? = nil
+        /// Have a second agent check a Review task's work (true), or stop
+        /// waiting for the check under way (false).
+        var check: ((_ id: UUID, _ run: Bool) -> Void)? = nil
     }
 
     var store: CodingTaskStore
@@ -1214,6 +1217,13 @@ struct CodingKanbanView: View {
             d.append(.init(title: NSLocalizedString("Retry Landing", comment: "task card")) {
                 retry(task.id)
             })
+        }
+        if let check = actions.check, task.landing == nil, !task.isNoCode, !task.isLocating {
+            d.append(task.isBeingChecked
+                ? .init(title: NSLocalizedString("Skip the Check", comment: "review card menu")) { check(task.id, false) }
+                : .init(title: task.check == nil
+                        ? NSLocalizedString("Check the Work", comment: "review card menu: have a second agent check it")
+                        : NSLocalizedString("Check Again", comment: "review card menu")) { check(task.id, true) })
         }
         if landable {
             d.append(.init(title: NSLocalizedString("Mark Done", comment: "review")) { requestMarkDone(task) })
@@ -2907,6 +2917,48 @@ private struct QuickDoneButton: View {
     }
 }
 
+/// Where a task's check stands, in a line: on its card and in its review.
+struct TaskCheckLine: View {
+    let check: TaskCheck
+    /// The review window has room for what the checker said.
+    var detailed = false
+
+    static func text(_ c: TaskCheck) -> String {
+        switch c.phase {
+        case .running:
+            return String(format: NSLocalizedString("%@ is checking the work…", comment: "task check; %@ = agent name"), c.checkerName)
+        case .passed:
+            return String(format: NSLocalizedString("Checked by %@", comment: "task check: passed; %@ = agent name"), c.checkerName)
+        case .failed:
+            return String(format: NSLocalizedString("%@ found problems", comment: "task check: failed; %@ = agent name"), c.checkerName)
+        case .unfinished:
+            return NSLocalizedString("Not checked", comment: "task check: no verdict")
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            switch check.phase {
+            case .running: ProgressView().controlSize(.mini)
+            case .passed: Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+            case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            case .unfinished: Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.text(check))
+                    .fontWeight(.medium)
+                    .foregroundStyle(detailed ? .primary : .secondary)
+                    .lineLimit(1)
+                if detailed, let s = check.summary, !s.isEmpty {
+                    Text(s).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
+                }
+            }
+        }
+        .font(.system(size: detailed ? 11.5 : 10.5))
+        .help(check.summary ?? "")
+    }
+}
+
 private struct TestingTaskCard: View {
     let task: CodingTask
     let accentHex: String
@@ -2995,7 +3047,7 @@ private struct TestingTaskCard: View {
         .onHover { hovering = $0 }
         .modifier(CardAccessibility(
             label: [task.title, workspaceName.isEmpty ? nil : workspaceName,
-                    TaskLandingText.line(for: task)
+                    TaskLandingText.line(for: task) ?? task.check.map(TaskCheckLine.text)
                         ?? (task.isLocating ? CodingTask.locatingText
                             : task.isNoCode ? NSLocalizedString("No code changes", comment: "task card")
                                           : NSLocalizedString("Ready to land", comment: "task card")),
@@ -3100,12 +3152,16 @@ private struct TestingTaskCard: View {
             // The state on its own row, the actions below it: side by side
             // at the narrowest column they wrapped mid-word.
             VStack(alignment: .leading, spacing: 6) {
-                Text(task.isLocating ? CodingTask.locatingText
-                     : task.isNoCode ? NSLocalizedString("No code changes", comment: "task card")
-                                   : NSLocalizedString("Ready to land", comment: "task card"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let check = task.check {
+                    TaskCheckLine(check: check)
+                } else {
+                    Text(task.isLocating ? CodingTask.locatingText
+                         : task.isNoCode ? NSLocalizedString("No code changes", comment: "task card")
+                                       : NSLocalizedString("Ready to land", comment: "task card"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 HStack(spacing: 6) {
                     ViewThatFits(in: .horizontal) {
                         reviewPill(short: false)
@@ -3596,6 +3652,16 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(NSLocalizedString("What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.", comment: "task editor"))
+        Picker(NSLocalizedString("Check finished tasks", comment: "task check preference"), selection: $task.checkWork) {
+            Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"),
+                        TaskChecking.label(selectedProfile?.taskCheck ?? TaskChecking.appDefault)))
+                .tag(Bool?.none)
+            Text(TaskChecking.label(true)).tag(Bool?.some(true))
+            Text(TaskChecking.label(false)).tag(Bool?.some(false))
+        }
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help(TaskChecking.explanation)
     }
 
     // MARK: Description

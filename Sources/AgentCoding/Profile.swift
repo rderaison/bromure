@@ -2427,6 +2427,11 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// value — see `TaskFinish.appDefault`).
     public var taskFinish: TaskFinish? = nil
 
+    /// Whether a second agent checks a finished coding task before the user
+    /// is asked to review it. nil = the app-wide default (Preferences), off
+    /// unless turned on -- see `TaskChecking`.
+    public var taskCheck: Bool? = nil
+
     /// How much Kimi Code asks before acting here (see `KimiApprovals`).
     public var kimiApprovals: KimiApprovals = .neverAsk
 
@@ -2808,6 +2813,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         case bootAtStartup
         case memorySaver
         case taskFinish
+        case taskCheck
         case kimiApprovals
         case mcpServers
         case homeModel
@@ -2961,6 +2967,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         bootAtStartup = try c.decodeIfPresent(Bool.self, forKey: .bootAtStartup) ?? false
         memorySaver = try c.decodeIfPresent(Bool.self, forKey: .memorySaver) ?? true
         taskFinish = try c.decodeIfPresent(TaskFinish.self, forKey: .taskFinish)
+        taskCheck = try c.decodeIfPresent(Bool.self, forKey: .taskCheck)
         // An unknown value (a newer build's) falls back to the default.
         kimiApprovals = (try? c.decodeIfPresent(KimiApprovals.self, forKey: .kimiApprovals)) ?? .neverAsk
         mcpServers = try c.decodeIfPresent([MCPServer].self, forKey: .mcpServers) ?? []
@@ -3184,6 +3191,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         if bootAtStartup { try c.encode(bootAtStartup, forKey: .bootAtStartup) }
         if !memorySaver { try c.encode(memorySaver, forKey: .memorySaver) }
         try c.encodeIfPresent(taskFinish, forKey: .taskFinish)
+        try c.encodeIfPresent(taskCheck, forKey: .taskCheck)
         if kimiApprovals != .neverAsk { try c.encode(kimiApprovals, forKey: .kimiApprovals) }
         // Encode homeModel unconditionally: its ABSENCE is what marks a
         // pre-upgrade profile (decoder defaults to .virtiofs), so a new
@@ -4188,6 +4196,7 @@ public final class ProfileStore {
         // The template's finish choice is the app-wide default the board
         // reads without decrypting the template (see TaskFinish.appDefault).
         TaskFinish.appDefault = stripped.taskFinish ?? .merge
+        TaskChecking.appDefault = stripped.taskCheck ?? false
         var data = try JSONEncoder.iso8601().encode(stripped)
         if var doc = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
             doc["memoryChosen"] = true
@@ -4241,6 +4250,7 @@ public final class ProfileStore {
         // The template's finish choice is the APP default, not a
         // per-workspace override: a new workspace follows it live.
         p.taskFinish = nil
+        p.taskCheck = nil
         return p
     }
 
