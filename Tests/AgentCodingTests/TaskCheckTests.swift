@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// The Checking step: a second agent looks at a finished task before the
 /// user does. The guest's commands run for real here (a shell, a git
