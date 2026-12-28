@@ -51,7 +51,7 @@ struct TaskSizeTests {
     @Test("the guest makes it a flag for the agents that have one, and only of a plain name",
           .enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/python3")))
     func guestFlag() throws {
-        let agentd = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let agentd = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/AgentCoding/Resources/vm-setup/bromure-agentd.py")
         let py = Process(), out = Pipe()
         py.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
