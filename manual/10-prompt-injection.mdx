@@ -1,10 +1,21 @@
 ---
 title: "Prompt-Injection Detection & Guardrails"
-description: "How Bromure Agentic Coding detects injected instructions in the agent's AI traffic and strips destructive operations from its infrastructure calls."
+titleTag: "How to protect AI coding agents from prompt injection"
+description: "Protect an AI coding agent from prompt injection: Bromure Agentic Coding scans what the agent reads and holds writes for your approval."
 order: 10
 ---
 
 # Prompt-Injection Detection & Guardrails
+
+## How do you protect an AI coding agent from prompt injection?
+
+To protect an AI coding agent from prompt injection, use two layers: scan the content the agent reads for planted instructions before the model acts on them, and limit what the agent can do if an instruction gets through. Detection lowers the risk but can miss a new phrasing, which is why the second layer matters. Bromure Agentic Coding runs both layers on the host, in the proxy that all traffic from a sandboxed session passes through, so a compromised agent inside the VM cannot switch them off.
+
+1. **Prompt-injection detection** (off by default; each detector downloads a local model the first time you turn it on): the source-code detector scores the file contents, web pages, issue and pull-request text, and command output that the agent sends back to the model. The rules-file detector checks auto-loaded instruction files such as CLAUDE.md and AGENTS.md, including hidden Unicode characters. Both detectors run locally on the host, and no content is sent to a cloud service for scanning.
+2. **Your response to a detection:** Log but continue (the default), Ask me what to do, or Block unilaterally. A blocked request returns an HTTP 451 error, and the model never receives the flagged content.
+3. **Guardrails:** for each service that the machine holds a credential for, such as Kubernetes, AWS, a git forge, or a database, Guardrails can hold writes until you approve them, block destructive operations, or allow reads only. New workspaces start with Prompt before write, and an approval you give can cover later writes for the time you choose.
+
+Every detection and its outcome appears in the Security Timeline.
 
 An autonomous coding agent reads whatever its task puts in front of it: source files, web pages, issue comments, build output. Every one of those is a channel through which an attacker can talk to the model directly — and the model, by design, follows instructions. Bromure Agentic Coding defends that boundary in two complementary ways, both enforced on the host, inside the [MITM proxy](04-concepts.mdx), where nothing running in the VM — including a fully compromised agent — can switch them off:
 
