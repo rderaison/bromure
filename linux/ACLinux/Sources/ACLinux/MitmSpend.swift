@@ -1,6 +1,7 @@
 import Foundation
 import Glibc
 import NIOConcurrencyHelpers
+import NIOCore
 
 /// A task's budget on the Linux proxy (macOS: driveTLS's spend steps and
 /// relayUpstream's `spendTap`). A cloud POST to a model provider is matched
@@ -85,15 +86,24 @@ final class SpendSpool {
         }
     }
 
-    /// Its next piece, from the start; nil at the end.
+    /// What a read of the spool gave: a piece, its end (all of it read),
+    /// or a failure (an I/O error, or the file shorter than what was
+    /// written to it), never taken for its end.
+    enum Read: Equatable { case piece(Data), end, failed(Int32) }
+
+    /// Its next piece, from the start.
     // @port-skip linux-only: see SpendSpool
-    func next(_ max: Int) -> Data? {
-        guard readAt < size else { return nil }
+    func next(_ max: Int) -> Read {
+        guard readAt < size else { return .end }
         var d = Data(count: min(max, size - readAt))
-        let n = d.withUnsafeMutableBytes { pread(fd, $0.baseAddress!, $0.count, off_t(readAt)) }
-        guard n > 0 else { return nil }
-        readAt += n
-        return n == d.count ? d : d.prefix(n)
+        while true {
+            let n = d.withUnsafeMutableBytes { pread(fd, $0.baseAddress!, $0.count, off_t(readAt)) }
+            if n < 0, errno == EINTR { continue }
+            if n < 0 { return .failed(errno) }
+            if n == 0 { return .failed(EIO) }    // shortened under it: not the end of what was written
+            readAt += n
+            return .piece(n == d.count ? d : d.prefix(n))
+        }
     }
 
 }
@@ -155,6 +165,71 @@ final class SpendHold {
         }
         guard let root = scan.root else { return nil }
         return SquelchRewriter.sessionKey(root: root)
+    }
+}
+
+/// A held body upstream from its spool, as far as the upstream takes it
+/// (the rest when it's writable again), each piece flushed as it goes: a
+/// TLS upstream holds unflushed writes where its writability doesn't see
+/// them, and the whole body would pile up there. A chunked one is framed
+/// again (macOS sends a spooled body with its length; the head here kept
+/// its chunked framing), with one last chunk, only once all of it was
+/// read back.
+// @port-skip linux-only: relayUpstream's upload of a spooled body, on NIO
+final class SpoolPump {
+    enum Outcome: Equatable {
+        /// The upstream is full: called again when it's writable.
+        case waiting
+        /// Called from inside its own write (a flush that drained at once
+        /// fires channelWritabilityChanged there): nothing done, the loop
+        /// under way goes on by the upstream's writability, read again after
+        /// every write. A change while it runs is no lost wake-up: that
+        /// loop sees it; one after it stopped (not writable) finds it idle.
+        case inside
+        /// All of it sent (and its last chunk).
+        case sent
+        /// The upstream closed first: the rest not sent.
+        case closed
+        /// Its spool couldn't be read back: not sent whole, nothing more
+        /// written (no last chunk).
+        case failed(Int32)
+    }
+
+    let spool: SpendSpool
+    let chunked: Bool
+    private var pumping = false
+    /// Sent, closed or failed: nothing more is written, whoever calls.
+    private var over: Outcome?
+
+    // @port-skip linux-only: see SpoolPump
+    init(_ spool: SpendSpool, chunked: Bool) {
+        self.spool = spool
+        self.chunked = chunked
+    }
+
+    // @port-skip linux-only: see SpoolPump
+    func pump(to upstream: Channel) -> Outcome {
+        guard !pumping else { return .inside }
+        if let over { return over }
+        pumping = true
+        defer { pumping = false }
+        while true {
+            guard upstream.isActive else { over = .closed; return .closed }
+            guard upstream.isWritable else { return .waiting }
+            switch spool.next(256 << 10) {
+            case .end:
+                over = .sent
+                if chunked { upstream.write(upstream.allocator.buffer(string: "0\r\n\r\n"), promise: nil) }
+                upstream.flush()
+                return .sent
+            case .failed(let e):
+                over = .failed(e)
+                return .failed(e)
+            case .piece(let d):
+                let out = chunked ? Data((String(d.count, radix: 16) + "\r\n").utf8) + d + Data("\r\n".utf8) : d
+                upstream.writeAndFlush(upstream.allocator.buffer(bytes: out), promise: nil)
+            }
+        }
     }
 }
 

@@ -143,8 +143,9 @@ struct MitmSpendLinuxTests {
             #expect(hold.take(wire.dropFirst(2500).dropLast(3)) == .more)
             #expect(hold.take(wire.suffix(3)) == .done)
             var back = Data()
-            while let d = hold.spool.next(700) { back += d }
+            while case .piece(let d) = hold.spool.next(700) { back += d }
             #expect(back == j, "the data alone")
+            #expect(hold.spool.next(700) == .end)
             #expect(hold.conversation() == "cccc-3333")
             let broken = SpendHold(head: head, length: nil, spool: try #require(SpendSpool(directory: dir + "/spool")))
             #expect(broken.take(Data("zz\r\nabc".utf8)) == .broken)
@@ -155,6 +156,126 @@ struct MitmSpendLinuxTests {
             #expect(sized.spool.size == j.count)
         }
         #expect(SpendSpool.openCount(in: dir + "/spool") == before, "closed with their holds")
+    }
+
+    /// The upstream's side of a pump, as NIO drives it: every flush calls
+    /// the pump again from inside the write (the writability change a
+    /// flush that drains at once fires there), and can make the upstream
+    /// full (`fullAfter` flushes) and, inside the same flush, writable again.
+    final class Reentering: ChannelOutboundHandler {
+        typealias OutboundIn = ByteBuffer
+        var pump: SpoolPump?
+        var inner: [SpoolPump.Outcome] = []
+        var flushes = 0
+        var fullAfter: Int?
+        var drainInside = false
+        // @port-skip linux-only: test
+        func flush(context: ChannelHandlerContext) {
+            context.flush()
+            flushes += 1
+            let ch = context.channel as! EmbeddedChannel
+            if let fullAfter, flushes % fullAfter == 0 {
+                ch.isWritable = false
+                guard drainInside else { return }
+                ch.isWritable = true     // drained at once: the change inside the write
+            }
+            if let pump { inner.append(pump.pump(to: ch)) }
+        }
+    }
+
+    /// Connected: an upstream that's up (an EmbeddedChannel starts inactive).
+    static func active(_ ch: EmbeddedChannel) throws -> EmbeddedChannel {
+        try ch.connect(to: SocketAddress(ipAddress: "192.0.2.1", port: 443)).wait()
+        return ch
+    }
+
+    static func wire(_ ch: EmbeddedChannel) throws -> Data {
+        var out = Data()
+        while let b = try ch.readOutbound(as: ByteBuffer.self) { out += Data(b.readableBytesView) }
+        return out
+    }
+
+    static func spool(_ dir: String, _ body: Data) throws -> SpendSpool {
+        let s = try #require(SpendSpool(directory: dir + "/spool"))
+        #expect(s.append(body))
+        return s
+    }
+
+    /// Called again inside its own write, the pump doesn't run in itself:
+    /// the body goes once, in order, with exactly one last chunk.
+    @Test func aPumpCalledInsideItsOwnWriteSendsTheBodyOnce() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let body = Data((0..<(5 << 20) + 12345).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let h = Reentering()
+        let ch = try Self.active(EmbeddedChannel(handler: h))
+        defer { _ = try? ch.finish() }
+        let pump = SpoolPump(try Self.spool(dir, body), chunked: true)
+        h.pump = pump
+        #expect(pump.pump(to: ch) == .sent)
+        #expect(!h.inner.isEmpty && h.inner.allSatisfy { $0 == .inside }, "\(h.inner.count) calls inside: \(Set(h.inner.map { "\($0)" }))")
+        let (back, last, after) = MitmSpendFlowTests.dechunk(try Self.wire(ch))
+        #expect(back == body && last == 1 && after.isEmpty, "\(back.count) of \(body.count) bytes, \(last) last chunks, \(after.count) after")
+        #expect(pump.pump(to: ch) == .sent)
+        #expect(try Self.wire(ch).isEmpty, "nothing more, whoever calls")
+    }
+
+    /// Full mid-write: it waits, and goes on when called again; full and
+    /// writable again inside the same write: no wake-up lost, it goes on
+    /// by itself.
+    @Test(arguments: [false, true]) func aPumpWaitsForAFullUpstreamAndLosesNoWakeUp(drainInside: Bool) throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let body = Data((0..<(3 << 20) + 777).map { UInt8(truncatingIfNeeded: $0 &* 7) })
+        let h = Reentering()
+        h.fullAfter = 3
+        h.drainInside = drainInside
+        let ch = try Self.active(EmbeddedChannel(handler: h))
+        defer { _ = try? ch.finish() }
+        let pump = SpoolPump(try Self.spool(dir, body), chunked: false)
+        h.pump = pump
+        var calls = 1
+        var got = pump.pump(to: ch)
+        while got == .waiting, calls < 100 {
+            ch.isWritable = true          // the writability change
+            got = pump.pump(to: ch)
+            calls += 1
+        }
+        #expect(got == .sent)
+        #expect(calls == (drainInside ? 1 : 5), "\(calls) calls")
+        #expect(try Self.wire(ch) == body)
+    }
+
+    /// A spool that can't be read back midway: what was read went, then
+    /// nothing (no last chunk), and it stays failed; an upstream gone: closed.
+    @Test func aPumpThatCantReadBackFailsWithoutALastChunk() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let body = Data(repeating: 0x61, count: 2 << 20)
+        let spool = try Self.spool(dir, body)
+        #expect(ftruncate(spool.fd, 600_000) == 0)
+        let ch = try Self.active(EmbeddedChannel())
+        defer { _ = try? ch.finish() }
+        let pump = SpoolPump(spool, chunked: true)
+        #expect(pump.pump(to: ch) == .failed(EIO))
+        let (back, last, _) = MitmSpendFlowTests.dechunk(try Self.wire(ch))
+        #expect(back == body.prefix(600_000) && last == 0)
+        #expect(pump.pump(to: ch) == .failed(EIO))
+        #expect(try Self.wire(ch).isEmpty, "it stays failed: nothing more written")
+        let gone = try Self.active(EmbeddedChannel())
+        try gone.close().wait()
+        #expect(SpoolPump(try Self.spool(dir, body), chunked: true).pump(to: gone) == .closed)
+    }
+
+    /// A spool shortened under its reader (or one that fails to read) is
+    /// a failure, never its end: what was read so far, then .failed.
+    @Test func aShortenedSpoolIsAFailureNotItsEnd() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let spool = try #require(SpendSpool(directory: dir + "/spool"))
+        #expect(spool.append(Data(repeating: 7, count: 3000)))
+        #expect(spool.next(1000) == .piece(Data(repeating: 7, count: 1000)))
+        #expect(ftruncate(spool.fd, 1500) == 0)
+        #expect(spool.next(1000) == .piece(Data(repeating: 7, count: 500)), "what's still there")
+        #expect(spool.next(1000) == .failed(EIO), "short of what was written: not the end")
+        let empty = try #require(SpendSpool(directory: dir + "/spool"))
+        #expect(empty.next(1000) == .end)
     }
 
     static let sse = """

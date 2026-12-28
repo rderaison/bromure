@@ -1089,8 +1089,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     private var spendHold: SpendHold?
     /// A held body, sent upstream from its spool once the upstream is up;
     /// what the guest sends after it isn't (the body was whole).
-    private var spoolOut: SpendSpool?
-    private var spoolChunked = false
+    private var spoolOut: SpoolPump?
     private var bodyComplete = false
     static let inlineCap = 8 << 20
     /// This connection's cut at its workspace's quarantine (WorkspaceQuarantine).
@@ -1259,8 +1258,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         if let held {
             // Whole, in its spool: sent from there (de-chunked, so framed
             // again as it goes), and nothing after it.
-            spoolOut = held.spool
-            spoolChunked = length == nil
+            spoolOut = SpoolPump(held.spool, chunked: length == nil)
             bodyComplete = true
         } else {
             streamLeft = length
@@ -1328,21 +1326,29 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// (macOS sends a spooled body with its length; the head here kept its
     /// chunked framing).
     // @port-skip linux-only: relayUpstream's upload of a spooled body, on NIO
+    // @port-skip linux-only: relayUpstream's upload of a spooled body, on NIO
     private func pumpSpool(to upstream: Channel, guest: Channel) {
-        guard let spool = spoolOut else { return }
-        while upstream.isWritable {
-            guard let d = spool.next(256 << 10) else {
-                if spoolChunked { upstream.write(upstream.allocator.buffer(string: "0\r\n\r\n"), promise: nil) }
-                upstream.flush()
-                spoolOut = nil
-                readGuestIfAllowed(guest)
-                return
-            }
-            let out = spoolChunked ? Data((String(d.count, radix: 16) + "\r\n").utf8) + d + Data("\r\n".utf8) : d
-            // Flushed piece by piece: a TLS upstream holds unflushed writes
-            // where its writability doesn't see them (the whole body would
-            // pile up there).
-            upstream.writeAndFlush(upstream.allocator.buffer(bytes: out), promise: nil)
+        guard let pump = spoolOut else { return }
+        switch pump.pump(to: upstream) {
+        case .waiting, .inside: return
+        case .sent:
+            spoolOut = nil
+            readGuestIfAllowed(guest)
+        case .closed:
+            // The upstream went first (it answered early, or failed): the
+            // rest isn't sent, and the spool goes now, not with the guest.
+            spoolOut = nil
+        case .failed(let e):
+            // Never sent as whole (no last chunk; a body with a length cut
+            // short), the upstream closed, and the guest told why if no
+            // reply has begun.
+            spoolOut = nil
+            FileHandle.standardError.write(Data("[mitm] a held request body to \(host) couldn't be read back (errno \(e)): closed\n".utf8))
+            relay?.cutAnswer = ProxyPolicy.beforePolicyAnswer(
+                status: 502, error: "budget_hold_read_failed",
+                detail: "Bromure: this request's body couldn't be read back from where it was held for its task's budget; it wasn't sent whole.",
+                host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http")
+            upstream.close(promise: nil)
         }
     }
 
@@ -2205,6 +2211,10 @@ final class ResponseRelay: ChannelInboundHandler {
     }
     /// Whether any of the response reached the guest; the upstream's error, if any.
     private var relayed = false
+    /// What the guest is told if the upstream goes before any byte of its
+    /// reply because the request side ended it (a held body that couldn't
+    /// be read back), instead of a lost connection's answer.
+    var cutAnswer: Data?
     private let host: String
     private var failure: Error?
     private var whole = Data()
@@ -2773,7 +2783,8 @@ final class ResponseRelay: ChannelInboundHandler {
         // Gone before a byte of its response: the guest is told why, as
         // macOS answers a lost connection, not left with a bare close.
         if !relayed {
-            let reply = proxy?.upstreamErrorResponse(failure ?? ChannelError.eof, host: host, profileID: profileID)
+            let reply = cutAnswer
+                ?? proxy?.upstreamErrorResponse(failure ?? ChannelError.eof, host: host, profileID: profileID)
                 ?? MitmProxy.upstreamErrorResponse(failure ?? ChannelError.eof, host: host)
             if let proxy, let trace { proxy.emitTrace(trace, response: reply, wireBytes: 0, truncated: false) }
             guest.writeAndFlush(guest.allocator.buffer(bytes: reply)).whenComplete { _ in self.guest.close(promise: nil) }
