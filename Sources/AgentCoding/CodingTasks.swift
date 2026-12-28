@@ -1020,8 +1020,10 @@ final class CodingTaskStore {
     }
 
     func remove(_ id: UUID) {
+        let checking = task(id)?.check?.phase == .running
         tasks.removeAll { $0.id == id }
         save()
+        if checking { onCheckDropped?(id) }
         // The card is gone; its archived transcript goes with it. (The
         // fat-client mirror never calls remove — deletes ride the tunnel.)
         TaskTranscriptArchive.remove(id)
@@ -1524,8 +1526,13 @@ final class CodingTaskStore {
         }
         if !Self.sameContent(before, tasks[i]) { tasks[i].updatedAt = Date() }
         save()
+        if let run = before.check, run.phase == .running, tasks[i].check?.runID != run.runID { onCheckDropped?(id) }
         if handedIn { onReview?(id) }
     }
+
+    /// A running check no longer stands (skipped, approved, sent back, asked
+    /// for again, the card removed): the engine ends its agent at once.
+    @ObservationIgnored var onCheckDropped: ((UUID) -> Void)?
 
     /// A card just moved into Review, however it got there (the engine
     /// starts its check from here).
@@ -3118,6 +3125,9 @@ final class CodingTaskEngine {
     var housekeeping: Timer?
     /// How often a check under way is looked at (tests shorten it).
     var checkPoll: UInt64 = 5_000_000_000
+    /// The check each task has under way, from its start to the moment its
+    /// agent is known ended: another one of that task waits for it.
+    var checkRuns: [UUID: (run: UUID, task: Task<Void, Never>)] = [:]
 
     /// Workspaces this engine asked to boot and is still waiting on.
     private var pendingBoots: Set<UUID> = []
@@ -3129,6 +3139,7 @@ final class CodingTaskEngine {
         self.store = store
         self.delegate = delegate
         store.onReview = { [weak self] id in self?.reachedReview(id) }
+        store.onCheckDropped = { [weak self] id in self?.checkRuns[id]?.task.cancel() }
     }
 
     /// Operating constraints appended to every task prompt. Unlike

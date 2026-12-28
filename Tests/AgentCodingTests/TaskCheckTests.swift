@@ -224,6 +224,33 @@ struct TaskCheckTests {
         #expect(now(r).stage == .testing)
     }
 
+    @Test("checked again while a check runs: the first agent, deaf to a polite stop, is gone before the second starts")
+    func againNeverOverlaps() async throws {
+        // Holds the checkout while it runs; a second one alongside says so.
+        let r = try rig(agent: """
+            if [ -e "$HOME/busy" ] && kill -0 "$(cat "$HOME/busy")" 2>/dev/null; then echo x > "$HOME/overlap"; fi
+            if [ "$(wc -l < "$HOME/runs")" -le 1 ]; then
+              trap '' TERM HUP; echo $$ > "$HOME/busy"; while :; do sleep 0.1; done
+            fi
+            """ + "\n" + pass)
+        r.engine.checkPoll = 60_000_000_000   // the stop doesn't wait for the next look
+        handIn(r)
+        let busy = r.home.appendingPathComponent("busy")
+        await settle { (try? String(contentsOf: busy, encoding: .utf8))?.hasSuffix("\n") == true }
+        let pid = try #require(Int32(try String(contentsOf: busy, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        let first = now(r).check?.runID
+        r.engine.skipCheck(r.task.id)
+        r.engine.checkPoll = 50_000_000
+        r.engine.checkNow(r.task.id)
+        #expect(now(r).check?.runID != first)
+        await settle { now(r).check?.phase != .running }
+        #expect(now(r).check?.phase == .passed)
+        #expect(kill(pid, 0) != 0)
+        #expect(runs(r) == 2)
+        #expect(!FileManager.default.fileExists(atPath: r.home.appendingPathComponent("overlap").path))
+        #expect(r.engine.checkRuns.isEmpty)
+    }
+
     @Test("a check under way when the app quit is followed again")
     func resumes() async throws {
         let r = try rig(agent: "sleep 1\n" + pass, on: nil)

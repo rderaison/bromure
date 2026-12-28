@@ -67,7 +67,7 @@ extension CodingTaskEngine {
     /// Don't wait for the check: the task is the user's to review now.
     func skipCheck(_ taskID: UUID) {
         guard store.task(taskID)?.check?.phase == .running else { return }
-        store.mutate(taskID) { $0.check = nil }   // its watcher ends the run
+        store.mutate(taskID) { $0.check = nil }   // ends the run (`onCheckDropped`)
     }
 
     private func beginCheck(_ taskID: UUID) {
@@ -80,7 +80,30 @@ extension CodingTaskEngine {
             endCheck(taskID, run.runID, unfinished: Self.noCheckerText)
             return
         }
-        Task { [weak self] in await self?.runCheck(taskID, run, able: able) }
+        follow(taskID, run) { await $0.runCheck(taskID, run, able: able) }
+    }
+
+    /// Run `work` as the task's check, once an earlier one's agent has ended:
+    /// never two in one checkout.
+    private func follow(_ taskID: UUID, _ run: TaskCheck,
+                        _ work: @escaping @MainActor (CodingTaskEngine) async -> Void) {
+        let earlier = checkRuns[taskID]?.task
+        let task = Task { @MainActor [weak self] in
+            await earlier?.value
+            guard let self else { return }
+            await work(self)
+            if self.checkRuns[taskID]?.run == run.runID { self.checkRuns[taskID] = nil }
+        }
+        checkRuns[taskID] = (run.runID, task)
+    }
+
+    /// End a run's agent in the guest, and wait for that. In a task of its
+    /// own: the caller's is cancelled when the check was dropped.
+    private func stopRun(_ run: UUID, on profileID: UUID) async {
+        guard let delegate else { return }
+        await Task { @MainActor in
+            _ = try? await delegate.guestExec(profileID: profileID, command: Self.checkStopCommand(run: run), timeout: 15)
+        }.value
     }
 
     nonisolated static var noCheckerText: String {
@@ -135,30 +158,31 @@ extension CodingTaskEngine {
         do {
             _ = try await delegate.guestExec(profileID: now.profileID, command: cmd, timeout: 30)
         } catch {
+            // It may have started all the same (the answer got lost).
+            await stopRun(run.runID, on: now.profileID)
             endCheck(taskID, run.runID, unfinished: String(format: NSLocalizedString(
                 "The check couldn't start: %@", comment: "task check: no verdict"), error.localizedDescription))
             return
         }
         BACDebug.log("tasks", "“\(now.title)”: \(tool.rawValue) checks the work (\(run.sentBack) sent back so far)")
-        await watchCheck(taskID, run)
+        await watchCheck(taskID, run, on: now.profileID)
     }
 
     /// Follow a check that was started, to its verdict. Also the way back
     /// in after a relaunch.
-    func watchCheck(_ taskID: UUID, _ run: TaskCheck) async {
-        guard let delegate, let profileID = store.task(taskID)?.profileID else { return }
+    private func watchCheck(_ taskID: UUID, _ run: TaskCheck, on profileID: UUID) async {
+        guard let delegate else { return }
         var silent = 0
         while true {
-            try? await Task.sleep(nanoseconds: checkPoll)
+            // Dropped before or during the wait (which that cuts short):
+            // approved, sent back, skipped or gone.
+            if checkStands(taskID, run.runID) != nil { try? await Task.sleep(nanoseconds: checkPoll) }
             guard checkStands(taskID, run.runID) != nil else {
-                // Approved, sent back, skipped or gone meanwhile.
-                _ = try? await delegate.guestExec(profileID: profileID,
-                                                  command: Self.checkStopCommand(run: run.runID), timeout: 15)
+                await stopRun(run.runID, on: profileID)
                 return
             }
             if Date().timeIntervalSince(run.startedAt) > TaskCheck.timeLimit {
-                _ = try? await delegate.guestExec(profileID: profileID,
-                                                  command: Self.checkStopCommand(run: run.runID), timeout: 15)
+                await stopRun(run.runID, on: profileID)
                 endCheck(taskID, run.runID, unfinished: NSLocalizedString(
                     "The check took more than 45 minutes and was stopped.", comment: "task check: no verdict"))
                 return
@@ -253,7 +277,7 @@ extension CodingTaskEngine {
     func resumeChecks() {
         for t in store.tasks {
             guard t.isBeingChecked, let run = t.check else { continue }
-            Task { [weak self] in await self?.watchCheck(t.id, run) }
+            follow(t.id, run) { await $0.watchCheck(t.id, run, on: t.profileID) }
         }
     }
 
@@ -346,6 +370,12 @@ extension CodingTaskEngine {
             + "nohup $s bash -il \"$d/run.sh\" >/dev/null 2>&1 </dev/null & echo $! > \"$d/pid\""
     }
 
+    /// True (in `$d`) while the run's own shell is there: by its command
+    /// line, so a process that got its number after a reboot isn't it.
+    nonisolated private static func checkAlive(_ run: UUID) -> String {
+        "ps -o args= -p \"$(cat \"$d/pid\" 2>/dev/null || echo 0)\" 2>/dev/null | grep -q \(run.uuidString)"
+    }
+
     enum CheckState: Equatable {
         case running
         /// Its folder or its process is gone, with no exit code.
@@ -359,7 +389,7 @@ extension CodingTaskEngine {
             + "if cmp -s \"$d/before\" \"$d/after\"; then echo ENDED same; else echo ENDED changed; fi; "
             // An agent that wrote nothing on its output says why on the other.
             + "if [ -s \"$d/out\" ]; then tail -c 20000 \"$d/out\"; else tail -c 2000 \"$d/err\" 2>/dev/null; fi; "
-            + "elif [ -f \"$d/pid\" ] && kill -0 \"$(cat \"$d/pid\")\" 2>/dev/null; then echo RUNNING; "
+            + "elif \(checkAlive(run)); then echo RUNNING; "
             // Ended between the two looks: asked again.
             + "elif [ -f \"$d/exit\" ]; then echo RUNNING; else echo GONE; fi"
     }
@@ -374,13 +404,17 @@ extension CodingTaskEngine {
         }
     }
 
-    /// End a run and what it started (its tests too), then its folder.
+    /// End a run and what it started (its tests too), then its folder: asked
+    /// first, killed after 2 s. The whole tree is listed before any of it is
+    /// signalled (a child whose parent is gone can't be found from it), with
+    /// its session on Linux, which holds what detached itself from the tree.
     nonisolated static func checkStopCommand(run: UUID) -> String {
-        "d=\(checkFolder(run)); p=$(cat \"$d/pid\" 2>/dev/null); "
-            + "case \"$p\" in ''|*[!0-9]*) ;; *) "
-            + "if [ ! -f \"$d/exit\" ]; then "
-            + "t() { for c in $(pgrep -P \"$1\" 2>/dev/null); do t \"$c\"; done; kill \"$1\" 2>/dev/null; }; t \"$p\"; "
-            + "fi;; esac; rm -rf \"$d\"; true"
+        "d=\(checkFolder(run)); if [ ! -f \"$d/exit\" ] && \(checkAlive(run)); then p=$(cat \"$d/pid\"); "
+            + "t() { echo \"$1\"; for c in $(pgrep -P \"$1\" 2>/dev/null); do t \"$c\"; done; }; "
+            + "l=$(t \"$p\"); [ -d /proc/self ] && l=\"$l $(pgrep -s \"$p\" 2>/dev/null)\"; "
+            + "kill $l 2>/dev/null; i=0; "
+            + "while [ $i -lt 10 ] && kill -0 $l 2>/dev/null; do sleep 0.2; i=$((i+1)); done; "
+            + "kill -9 $l 2>/dev/null; fi; rm -rf \"$d\"; true"
     }
 }
 #endif
