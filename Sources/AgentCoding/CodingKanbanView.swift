@@ -2733,19 +2733,22 @@ struct TaskBudgetLine: View {
                         Button(String(format: NSLocalizedString("Add %@", comment: "task budget: button; %@ = dollars"),
                                       ModelSpend.dollarText(budget.step))) { onRaise(Self.raised(budget), nil) }
                             .buttonStyle(.borderedProminent)
-                        if let cheaper {
-                            Button(String(format: NSLocalizedString("Add %1$@ on %2$@", comment: "task budget: button; dollars, then a model's name"),
-                                          ModelSpend.dollarText(budget.step), cheaper.model)) {
-                                onRaise(Self.raised(budget), cheaper.size)
-                            }
-                            .help(NSLocalizedString("Go on with a smaller model, which costs less.", comment: "task budget"))
-                        }
                     }
                     if let onStop {
                         Button(NSLocalizedString("Stop", comment: "task budget: button"), action: onStop)
                     }
                 }
                 .controlSize(.small)
+                if let onRaise, let cheaper {
+                    // Its own row: a model's name doesn't fit beside the others.
+                    Button(String(format: NSLocalizedString("Add %1$@ on %2$@", comment: "task budget: button; dollars, then a model's name"),
+                                  ModelSpend.dollarText(budget.step), cheaper.model)) {
+                        onRaise(Self.raised(budget), cheaper.size)
+                    }
+                    .lineLimit(1)
+                    .controlSize(.small)
+                    .help(NSLocalizedString("Go on with a smaller model, which costs less.", comment: "task budget"))
+                }
             }
         }
         .help(NSLocalizedString("Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick.", comment: "task budget"))
@@ -4301,7 +4304,7 @@ enum TaskCardsPreview {
             }.frame(width: 260)
         }
         .padding(18)
-        return (AnyView(v), NSSize(width: 580, height: 720))
+        return (AnyView(v), NSSize(width: 580, height: 800))
     }
 }
 #endif
