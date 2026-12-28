@@ -59,7 +59,7 @@ extension Daemon {
     /// values), the agents it can run, whether something restricts its
     /// traffic, Squelch, a boot failure, terminal appearance overrides.
     // partial: cpuCount is the VM record's; no attached Mac's agents (a server lists only its own)
-    // @port ACAppDelegate.automationWorkspaceList() h=bf14708a370a2c45 @d7bd69f5
+    // @port ACAppDelegate.automationWorkspaceList() h=1b723906f75d17ac @aa28d3464
     // @port ACAppDelegate.static homeImageBytes(_: URL) h=0a65e360ff407aee @d3ebbda2
     func compromisedRow(_ rec: VMRecord, profile: Profile?, ready: [Profile.ToolSpec]?) -> JSONValue {
         guard case .object(var o) = rec.workspaceJSON else { return rec.workspaceJSON }
