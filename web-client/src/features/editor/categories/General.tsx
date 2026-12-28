@@ -7,6 +7,8 @@ import { useEditor } from '../ctx';
 import { PROFILE_COLORS, capitalize, val } from '../model';
 import { Caption, CaptionTertiary, InfoTip } from '../ui';
 import { CHECK_EXPLANATION, choiceOf, onOff } from '../../boards/check';
+import { SIZED_TOOLS, SIZES, SIZE_EXPLANATION, setTemplateModel, sizeLabel, templateModel } from '../../boards/sizes';
+import { toolName } from '../../boards/model';
 
 const CLOSE_ACTIONS = [
   { value: 'background', label: 'Run in the background' },
@@ -84,6 +86,19 @@ export function GeneralPane() {
                      options={[{ value: '', label: `App default (${onOff(appTaskCheck)})` },
                                { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} />}
         </GRow>
+        {/* ProfileEditorView.taskModelRows: the app's choice, in Preferences
+            only — which model each task size means, by agent. */}
+        {isTemplate && SIZED_TOOLS.map(tool => (
+          <GRow key={tool} label={<span className="ed-grow-labelrow">Task sizes: {toolName(tool)}<InfoTip text={SIZE_EXPLANATION} /></span>}>
+            <span className="ed-gsizes">
+              {SIZES.map(size => (
+                <input key={size} className="ed-gsize" spellCheck={false} placeholder={sizeLabel(size)} title={sizeLabel(size)}
+                       aria-label={`${toolName(tool)}, ${sizeLabel(size)}`} value={templateModel(doc.taskModels, tool, size)}
+                       onChange={e => set('taskModels', setTemplateModel(doc.taskModels, tool, size, e.target.value))} />
+              ))}
+            </span>
+          </GRow>
+        ))}
         <GRow label="Kimi approvals"
               help="Never ask: Kimi Code runs every command, edit and tool without stopping, and decides its own questions and plans — the workspace's VM and Bromure's guardrails are the safety boundary. Ask before sensitive actions (Kimi's “Ask When Needed” mode): ordinary commands and edits still run without asking; Kimi stops only before touching sensitive files (such as .env or SSH keys), running dangerous commands (such as rm -rf), or leaving Plan mode, and when it has a question for you. Applies from the next start or resume.">
           <PopUp value={val<string>(doc, 'kimiApprovals')} onChange={v => set('kimiApprovals', v)}

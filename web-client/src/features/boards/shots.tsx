@@ -127,7 +127,8 @@ function checkFixture(st: any): any {
 
 /** Budgets, as the Mac's `__shot-ui task-cards`: one at each stage. */
 function budgetFixture(st: any): any {
-  const ws = { id: id(), name: 'web', accentHex: '#3B82F6', tool: 'claude', taskCheck: false };
+  const ws = { id: id(), name: 'web', accentHex: '#3B82F6', tool: 'claude', taskCheck: false,
+    taskModels: { claude: { small: 'haiku', medium: 'sonnet', large: 'opus' }, codex: { small: '', medium: '', large: '' } } };
   const vm = { id: ws.id, state: 'running', tabs: [] as any[] };
   const sessions: any[] = [];
   const priced = (output: number, dollars: number) => ({ usage: { input: 0, output, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 }, dollars, unpricedTokens: 0 });
@@ -145,6 +146,9 @@ function budgetFixture(st: any): any {
     t('Tidy the release scripts', 'inProgress', { budget: { dollars: 2, spend: priced(0, 0), conversations: [], uncounted: true } }),
     t('Fix the login redirect', 'testing', { budget: { dollars: 5, spend: priced(90_000, 1.8), conversations: [] },
       check: { phase: 'passed', runID: id(), checker: 'codex', startedAt: iso(0.2), endedAt: iso(0.1), sentBack: 0 } }),
+    t('Cache the search results', 'testing', { check: { phase: 'running', runID: id(), checker: 'codex', startedAt: iso(0.1), sentBack: 0 } }),
+    t('Speed up the nightly import', 'testing', { size: 'medium', launchedModel: 'sonnet',
+      check: { phase: 'failed', runID: id(), checker: 'codex', startedAt: iso(0.2), endedAt: iso(0.1), sentBack: 2 } }),
   ];
   return { ...st, taskBudgets: true, workspaces: [ws], vms: [vm], agentSessions: sessions, tasks: { tasks } };
 }
@@ -185,7 +189,7 @@ export function BoardShot({ name }: { name: string }) {
   }
   if (name === 'task-budgets') { const host = fakeHost(budgetFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
   if (name === 'task-editor-budget') {
-    const cs = budgetFixture(st), task = { ...cs.tasks.tasks[0], stage: 'backlog', budget: { dollars: 7.5, spend: { dollars: 0 } } };
+    const cs = budgetFixture(st), task = { ...cs.tasks.tasks[0], stage: 'backlog', budget: { dollars: 7.5, spend: { dollars: 0 } }, size: 'small' };
     const host = fakeHost(cs);
     return wrap(host, <><style>{`body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#101319}
        .sheet-backdrop{background:transparent;justify-content:flex-start}

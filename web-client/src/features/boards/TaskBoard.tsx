@@ -25,7 +25,8 @@ import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, ass
 import { openTaskReview, openTaskTranscript } from './TaskReview';
 import { checkOf, checkMenuItem, hostChecks } from './check';
 import { CheckLine } from './CheckLine';
-import { runCheck, setBudget } from './checkActions';
+import { runCheck, setBudget, setSize } from './checkActions';
+import { cheaper, stronger, modelsOf, type Choice, type TaskSize } from './sizes';
 import { budgetOf, hostBudgets } from './budget';
 import { BudgetLine } from './BudgetLine';
 import './boards.css';
@@ -315,7 +316,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                   <InProgressCard t={t} st={st} ws={wsName(t.profileID)} accent={accent(t.profileID)}
                                   onOpen={() => A.jumpToRun(t)} onResume={() => A.resume(t.id)} onStartOver={() => A.startOver(t.id)}
                                   onMarkDone={() => requestMarkDone(t)} onMoveToReview={() => A.toTesting(t.id)}
-                                  onRaiseBudget={hostBudgets(st) ? d => setBudget(host, t.id, d) : undefined} onStop={() => A.stop(t.id)}
+                                  onRaiseBudget={hostBudgets(st) ? (d, size) => setBudget(host, t.id, d, undefined, size) : undefined} onStop={() => A.stop(t.id)}
+                                  cheaper={cheaper(t, modelsOf(workspaceOf(st, t.profileID)))}
                                   menu={() => [
                                     { label: 'Open Session', action: () => A.jumpToRun(t) },
                                     t.restartNeeded ? { label: 'Start Over', action: () => A.startOver(t.id) } : { label: 'Restart Session', action: () => A.resume(t.id) },
@@ -362,6 +364,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                                onOpen={() => A.openReview(t.id)} onOpenSession={() => t.delegationID ? A.openAssignee(t) : A.jumpToRun(t)}
                                onMarkDone={() => requestMarkDone(t)} onRetry={() => A.retryLanding(t.id)} onAnswer={() => setAnswering(t)}
                                selected={batchable(t) ? selReview.has(t.id) : undefined} onToggle={() => toggle(selReview, t.id, setSelReview)}
+                               stronger={stronger(t, modelsOf(workspaceOf(st, t.profileID)))} onStronger={size => setSize(host, t.id, size, true)}
                                menu={menu} />
                 </Removable>
               );
@@ -571,9 +574,9 @@ function PlanCard({ t, n, accent, parentTitle, deps, depsMet, selected, onToggle
   );
 }
 
-function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, onRaiseBudget, onStop, menu }: {
+function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, onRaiseBudget, cheaper, onStop, menu }: {
   t: CodingTask; st: RemoteState; ws: string; accent: string; onOpen: () => void; onResume: () => void; onStartOver: () => void; onMarkDone: () => void;
-  onMoveToReview: () => void; onRaiseBudget?: (dollars: number) => void; onStop?: () => void; menu: () => MenuItem[];
+  onMoveToReview: () => void; onRaiseBudget?: (dollars: number, size?: TaskSize) => void; cheaper?: Choice | null; onStop?: () => void; menu: () => MenuItem[];
 }) {
   const budget = budgetOf(t);
   const usedUp = budget?.stopped === true;
@@ -605,7 +608,7 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
         <div className="bd-card-title">{t.title}</div>
         {t.startedAt && <div className="bd-meta-line"><SF name="clock" size={10.5} /><span className="truncate">started {relNamed(t.startedAt)}</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}
-        {budget && <BudgetLine budget={budget} onRaise={onRaiseBudget} onStop={onStop} />}
+        {budget && <BudgetLine budget={budget} onRaise={onRaiseBudget} cheaper={cheaper} onStop={onStop} />}
         {stoppedWithoutHandIn && (
           <div className="bd-hrow" style={{ gap: 6, alignItems: 'baseline' }}>
             <span className="bd-meta-line" style={{ color: 'var(--orange)', minWidth: 0 }}
@@ -631,9 +634,11 @@ function QuickDone({ onClick }: { onClick: () => void }) {
   return <button className="bd-quickdone" title="Mark Done" onClick={onClick}><SF name="checkmark" size={10.5} weight={700} /></button>;
 }
 
-function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry, onAnswer, selected, onToggle, menu }: {
+function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry, onAnswer, selected, onToggle, stronger, onStronger, menu }: {
   t: CodingTask; ws: string; accent: string; onOpen: () => void; onOpenSession: () => void; onMarkDone: () => void; onRetry: () => void;
-  onAnswer: () => void; selected?: boolean; onToggle: () => void; menu: () => MenuItem[];
+  onAnswer: () => void; selected?: boolean; onToggle: () => void;
+  /** Checks sent it back as often as they may: a size up to try it on. */
+  stronger?: Choice | null; onStronger?: (size: TaskSize) => void; menu: () => MenuItem[];
 }) {
   const [hover, setHover] = useState(false);
   const unsent = unsentComments(t);
@@ -672,6 +677,12 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
         {check ? <CheckLine check={check} />
           : <div className="bd-state truncate">{isLocating(t) ? LOCATING_TEXT : noCode ? 'No code changes' : 'Ready to land'}</div>}
         {budget && <BudgetLine budget={budget} />}
+        {stronger && onStronger && (
+          <div className="bd-hrow">
+            <Button size="small" title="Send what the check found back to the agent, on a stronger model."
+                    onClick={e => { e.stopPropagation(); onStronger(stronger.size); }}>Try on {stronger.model}</Button>
+          </div>
+        )}
         <div className="bd-hrow" style={{ gap: 6 }}>
           <span className="bd-review-pill"><SF name={noCode ? 'doc.text' : 'eye'} size={11} weight={600} />{noCode ? 'Read Report' : 'Review Changes'}</span>
           <span className="spacer" />{quick}

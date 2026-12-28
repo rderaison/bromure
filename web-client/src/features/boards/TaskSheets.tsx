@@ -21,7 +21,8 @@ import { PrimaryButton } from './kanban';
 import { composing } from '../../ui/keys';
 import { CHECK_EXPLANATION, choiceOf, onOff, stateChecks, workspaceDefaultLabel } from './check';
 import { BUDGET_EDITOR_HELP, budgetChoices, budgetSave, dollarText, draftDollars, hostBudgets } from './budget';
-import { setBudget } from './checkActions';
+import { setBudget, setSize } from './checkActions';
+import { SIZES, SIZE_EXPLANATION, modelsOf, offersSize, sizeChoiceLabel, sizeOf, sizeSave } from './sizes';
 
 // The assignee list lives with the board's model (pure, and tested there).
 export type { Choices } from './model';
@@ -104,9 +105,14 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     // task's document never carries one (the host keeps what it has, a
     // limit another client set meanwhile included), and the user's change
     // goes to the budget route.
+    // Its size likewise (a host without sizes gets neither).
     const plan = budgetSave(titled(t), base, isNew, hostBudgets(st));
-    const sendBudget = () => { if (plan.set) setBudget(host, t.id, plan.set.dollars); };
-    if (!adding.length && !removing.length) { then(plan.doc); sendBudget(); return; }
+    const sized = sizeSave(plan.doc, base, isNew, !!modelsOf(st.workspaces?.find(w => w.id === t.profileID)));
+    const sendBudget = () => {
+      if (plan.set) setBudget(host, t.id, plan.set.dollars);
+      if (sized.set) setSize(host, t.id, sized.set.size);
+    };
+    if (!adding.length && !removing.length) { then(sized.doc); sendBudget(); return; }
     // Started with the sheet open (and the card not refreshed yet): its
     // files can't change.
     if (!canChangeAttachments(live ?? t)) {
@@ -117,7 +123,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     setFileErr(null);
     try {
       setBusy('Saving…');
-      const saved = plan.doc;
+      const saved = sized.doc;
       await saveTaskWithFiles(host.request.bind(host), saved, live?.assignment, removing, adding, {
         removed: id => setRemoving(x => x.filter(y => y !== id)),
         added: f => setAdding(x => x.filter(y => y !== f)),
@@ -178,6 +184,8 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const budgets = hostBudgets(st);
   const budget = draftDollars(t);
   const budgetLabel = budget == null ? 'No limit' : dollarText(budget);
+  const models = modelsOf(profile);
+  const size = sizeOf(t);
   const checkWork = choiceOf(t.checkWork);
 
   return (
@@ -233,6 +241,16 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
               { label: 'Off', checked: checkWork === false, action: () => set({ checkWork: false }) },
             ])}>
               {checkWork == null ? checkDefaultLabel : onOff(checkWork)}
+              <UpDownGlyph />
+            </button>
+          </span>}
+          {models && offersSize(models, t.tool) && <span className="bx-te-finish" title={SIZE_EXPLANATION}>
+            Size
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+              { label: "Agent's own model", checked: size == null, action: () => set({ size: undefined }) },
+              ...SIZES.map(s => ({ label: sizeChoiceLabel(models, t.tool, s), checked: size === s, action: () => set({ size: s }) })),
+            ])}>
+              {size ? sizeChoiceLabel(models, t.tool, size) : "Agent's own model"}
               <UpDownGlyph />
             </button>
           </span>}
