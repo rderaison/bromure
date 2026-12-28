@@ -6,6 +6,7 @@ import { PopUp, Switch } from '../../../ui/kit';
 import { useEditor } from '../ctx';
 import { PROFILE_COLORS, capitalize, val } from '../model';
 import { Caption, CaptionTertiary, InfoTip } from '../ui';
+import { CHECK_EXPLANATION, choiceOf, onOff } from '../../boards/check';
 
 const CLOSE_ACTIONS = [
   { value: 'background', label: 'Run in the background' },
@@ -36,7 +37,8 @@ export function GRow({ label, children, help, tall }: { label: React.ReactNode; 
 }
 
 export function GeneralPane() {
-  const { doc, set, isTemplate, appTaskFinish, siblings } = useEditor();
+  const { doc, set, isTemplate, appTaskFinish, appTaskCheck, siblings } = useEditor();
+  const taskCheck = choiceOf(doc.taskCheck);
   const taskFinish = doc.taskFinish as string | undefined;
   const reach = doc.agentReach as string[] | null | undefined;
   return (
@@ -72,6 +74,16 @@ export function GeneralPane() {
                              ...Object.entries(TASK_FINISH).map(([value, label]) => ({ value, label }))]} />
           </GRow>
         )}
+        {/* ProfileEditorView.taskCheckPicker: a switch for the app, a menu for
+            a workspace. Absent follows the default: the key goes, never a false. */}
+        <GRow label={<span className="ed-grow-labelrow">Check finished tasks<InfoTip text={CHECK_EXPLANATION} /></span>}>
+          {isTemplate
+            ? <Switch checked={taskCheck === true} onChange={v => set('taskCheck', v ? true : undefined)} />
+            : <PopUp value={taskCheck == null ? '' : taskCheck ? 'on' : 'off'}
+                     onChange={v => set('taskCheck', v === 'on' ? true : v === 'off' ? false : undefined)}
+                     options={[{ value: '', label: `App default (${onOff(appTaskCheck)})` },
+                               { value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]} />}
+        </GRow>
         <GRow label="Kimi approvals"
               help="Never ask: Kimi Code runs every command, edit and tool without stopping, and decides its own questions and plans — the workspace's VM and Bromure's guardrails are the safety boundary. Ask before sensitive actions (Kimi's “Ask When Needed” mode): ordinary commands and edits still run without asking; Kimi stops only before touching sensitive files (such as .env or SSH keys), running dangerous commands (such as rm -rf), or leaving Plan mode, and when it has a question for you. Applies from the next start or resume.">
           <PopUp value={val<string>(doc, 'kimiApprovals')} onChange={v => set('kimiApprovals', v)}

@@ -20,7 +20,7 @@ import { isMod } from '../../platform';
 import { useRemote } from '../../app/store';
 import {
   CATEGORIES, GROUPS, GROUP_ORDER, TEMPLATE_ID, category, deepEqual, folderNotice, restartRequiringChanges,
-  searchCategories, settingsDocument, val, wholeDocument, type CategoryID, type Doc,
+  searchCategories, settingsDocument, val, wholeDocument, withoutAppDefaults, type CategoryID, type Doc,
 } from './model';
 import { EditorCtx, type EditorCtxValue, type EditorMode, type StorageInfo } from './ctx';
 import { existingHomeGB, homeSetting } from './homeSize';
@@ -38,7 +38,7 @@ export interface EditorTarget {
 
 interface Loaded {
   doc: Doc; opened: Doc; globalModels: Doc; openedGlobal: Doc; storage: StorageInfo | null;
-  appTaskFinish: 'merge' | 'pullRequest'; template?: Doc;
+  appTaskFinish: 'merge' | 'pullRequest'; appTaskCheck: boolean; template?: Doc;
 }
 
 /** The window content. `close` closes the in-app window; `registerClose`
@@ -68,7 +68,7 @@ export function EditorWindow({ host, target, close, setTitle, registerCloseGuard
         if (dead) return;
         setLoaded({ doc: structuredClone(doc), opened: doc, globalModels, openedGlobal: globalModels,
           storage: storage && typeof storage.baseBytes === 'number' ? storage : null,
-          appTaskFinish: (prefs?.taskFinish as any) ?? 'merge' });
+          appTaskFinish: (prefs?.taskFinish as any) ?? 'merge', appTaskCheck: prefs?.taskCheck === true });
       } else {
         const [prefs, globalModels, defaults] = await Promise.all([
           host.request<Doc>('GET', '/preferences'),
@@ -78,14 +78,17 @@ export function EditorWindow({ host, target, close, setTitle, registerCloseGuard
         if (dead) return;
         if (target.mode === 'preferences') {
           setLoaded({ doc: structuredClone(prefs), opened: prefs, globalModels: structuredClone(globalModels), openedGlobal: globalModels,
-            storage: null, appTaskFinish: (prefs.taskFinish as any) ?? 'merge' });
+            storage: null, appTaskFinish: (prefs.taskFinish as any) ?? 'merge', appTaskCheck: prefs.taskCheck === true });
         } else {
           // A new workspace starts from the host's defaults (what the host
           // seeds it from anyway), under a free numbered name.
           const taken = new Set((host.state?.workspaces ?? []).map(w => w.name));
           let n = (host.state?.workspaces ?? []).length + 1;
           while (taken.has(`Workspace ${n}`)) n++;
-          const draft: Doc = structuredClone(prefs);
+          // The template's task choices are the app's defaults: a new
+          // workspace follows them (and its own choice, if any, is sent).
+          const seed = withoutAppDefaults(prefs);
+          const draft: Doc = structuredClone(seed);
           draft.id = crypto.randomUUID().toUpperCase();
           draft.name = `Workspace ${n}`;
           delete draft.createdAt;
@@ -95,8 +98,8 @@ export function EditorWindow({ host, target, close, setTitle, registerCloseGuard
           const storage: StorageInfo | null = defaults?.homeImageGB
             ? { baseBytes: 0, hasDisk: false, diskBytes: 0, hasHome: false, homeBytes: 0, homeCapacity: 0, homeIsImage: false, isRunning: false, defaultHomeGB: defaults.homeImageGB }
             : null;
-          setLoaded({ doc: draft, opened: draft, template: prefs, globalModels, openedGlobal: globalModels, storage,
-            appTaskFinish: (prefs.taskFinish as any) ?? 'merge' });
+          setLoaded({ doc: draft, opened: draft, template: seed, globalModels, openedGlobal: globalModels, storage,
+            appTaskFinish: (prefs.taskFinish as any) ?? 'merge', appTaskCheck: prefs.taskCheck === true });
         }
       }
     })().catch(e => { if (!dead) setError(String(e?.message ?? e)); });
@@ -314,7 +317,7 @@ function EditorBody({ host, target, loaded, close, setTitle, registerCloseGuard,
     credentialRefs: (loaded.opened.configuredCredentialRefs as string[]) ?? [],
     siblings: workspaces.filter(w => w.id !== doc.id).map(w => ({ id: w.id, name: w.name })),
     globalModels, setGlobalModels: isPrefs ? setGlobalModels : undefined,
-    storage, refreshStorage, appTaskFinish: loaded.appTaskFinish,
+    storage, refreshStorage, appTaskFinish: loaded.appTaskFinish, appTaskCheck: loaded.appTaskCheck,
     generateSSH, setGenerateSSH, setInvalid, firewallEdited,
     select: setSelected,
     openPreferences: c => window.dispatchEvent(new CustomEvent('bromure:open', { detail: { what: 'preferences', category: c } })),

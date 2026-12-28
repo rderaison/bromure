@@ -78,6 +78,7 @@
 .bd-card-title.truncate, .bd-card-title.sm.truncate { display: block; -webkit-line-clamp: unset; white-space: nowrap; }
 .l2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .l3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.l4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .l5 { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
 .bd-excerpt { font-size: 11.5px; line-height: 14px; color: var(--label-secondary); overflow-wrap: anywhere; }
 .bd-meta-line { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--label-secondary); min-width: 0; }
@@ -594,3 +595,16 @@
 /* The task board's header is as tall as what's in it, 10 above and below
  * (CodingKanbanView.headerRow: .padding(.vertical, 10)), not a minimum. */
 .bx-tb .bd-header { min-height: 0; }
+
+/* TaskCheckLine: HStack(firstTextBaseline, spacing 5), 10.5 pt medium
+   secondary on a card; 11.5 pt, the title primary and the summary (4 lines)
+   below it in the review. */
+.bd-checkline { display: flex; align-items: baseline; gap: 5px; min-width: 0; font-size: 10.5px; line-height: 13px; color: var(--label-secondary); }
+.bd-checkline.detailed { font-size: 11.5px; line-height: 14px; }
+.bd-checkline-icon { display: inline-flex; align-self: flex-start; padding-top: 1px; flex-shrink: 0; color: var(--label-secondary); }
+.bd-checkline-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bd-checkline-title { font-weight: 500; }
+.bd-checkline.detailed .bd-checkline-title { color: var(--label); }
+.bd-checkline-summary { color: var(--label-secondary); overflow-wrap: anywhere; }
+/* "from the check" on a review comment (AnchoredCommentRow): 9.5 pt semibold secondary. */
+.bx-rv-comment-tag { font-size: 9.5px; font-weight: 600; color: var(--label-secondary); white-space: nowrap; }

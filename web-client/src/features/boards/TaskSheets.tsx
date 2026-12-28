@@ -19,6 +19,7 @@ import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
 import { composing } from '../../ui/keys';
+import { CHECK_EXPLANATION, choiceOf, onOff, stateChecks, workspaceDefaultLabel } from './check';
 
 // The assignee list lives with the board's model (pure, and tested there).
 export type { Choices } from './model';
@@ -161,6 +162,11 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), items);
   };
   const finishLabel = (f?: string) => f === 'pullRequest' ? 'Open a pull request' : 'Merge into the branch';
+  // "Workspace default (On)": the workspace's row says, resolved (its own
+  // choice, else the host's app default). No row says: the host can't check.
+  const checkDefaultLabel = workspaceDefaultLabel(choiceOf(profile?.taskCheck));
+  const hostChecks = stateChecks(st);
+  const checkWork = choiceOf(t.checkWork);
 
   return (
     <Sheet width={720} onClose={busy ? () => {} : onCancel}>
@@ -198,14 +204,26 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
           <span className="bx-te-finish" title="What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.">
             When a task is approved
             <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
-              { label: `Workspace default (${finishLabel((profile as any)?.taskFinish)})`, checked: !t.finish, action: () => set({ finish: undefined }) },
+              { label: `Workspace default (${finishLabel(profile?.taskFinish)})`, checked: !t.finish, action: () => set({ finish: undefined }) },
               { label: 'Merge into the branch', checked: t.finish === 'merge', action: () => set({ finish: 'merge' }) },
               { label: 'Open a pull request', checked: t.finish === 'pullRequest', action: () => set({ finish: 'pullRequest' }) },
             ])}>
-              {t.finish ? finishLabel(t.finish) : `Workspace default (${finishLabel((profile as any)?.taskFinish)})`}
+              {t.finish ? finishLabel(t.finish) : `Workspace default (${finishLabel(profile?.taskFinish)})`}
               <UpDownGlyph />
             </button>
           </span>
+          {hostChecks && <span className="bx-te-finish" title={CHECK_EXPLANATION}>
+            Check finished tasks
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+              // Absent follows the workspace: the key goes, never a false.
+              { label: checkDefaultLabel, checked: checkWork == null, action: () => set({ checkWork: undefined }) },
+              { label: 'On', checked: checkWork === true, action: () => set({ checkWork: true }) },
+              { label: 'Off', checked: checkWork === false, action: () => set({ checkWork: false }) },
+            ])}>
+              {checkWork == null ? checkDefaultLabel : onOff(checkWork)}
+              <UpDownGlyph />
+            </button>
+          </span>}
         </div>
         <div className="bx-te-desc">
           <div className="bx-te-desc-head">
@@ -518,3 +536,4 @@ export function BatchMergeSheet({ titles, targets, agentName, onCancel, onConfir
     </Sheet>
   );
 }
+

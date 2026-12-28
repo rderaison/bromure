@@ -23,6 +23,9 @@ import { KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButt
 import { attachmentsOf, handOverSteps } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
+import { checkOf, checkMenuItem, hostChecks } from './check';
+import { CheckLine } from './CheckLine';
+import { runCheck } from './checkActions';
 import './boards.css';
 
 const post = (host: RemoteHost, id: string, action: string, body?: unknown) => host.send('POST', `/tasks/${seg(id)}/${action}`, body);
@@ -340,6 +343,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                   { label: 'Open Session', action: () => t.delegationID ? A.openAssignee(t) : A.jumpToRun(t) },
                 ];
                 if (t.landing?.phase === 'needsYou') m.push({ label: 'Retry Landing', action: () => A.retryLanding(t.id) });
+                const check = checkMenuItem(t, hostChecks(host, st));
+                if (check) m.push({ label: check.label, action: () => runCheck(host, t.id, check.run) });
                 if (landable) m.push({ label: 'Mark Done', action: () => requestMarkDone(t) });
                 if (batchable(t)) m.push({ label: selReview.has(t.id) ? 'Deselect' : 'Select for a Batch Merge', action: () => toggle(selReview, t.id, setSelReview) });
                 if (!isNoCode(t) && !isLocating(t) && landable) m.push({ label: `Merge into ${landingTarget(t) ?? 'parent'}…`, action: () => A.merge(t.id) });
@@ -626,6 +631,7 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
   const unsent = unsentComments(t);
   const needsYou = t.landing?.phase === 'needsYou';
   const noCode = isNoCode(t);
+  const check = checkOf(t);
   // Its assignee asked while landing: answered here, as on In Progress.
   const asks = needsYou && !!t.pendingQuestion && !!t.pendingAskID;
   const quick = hover && (!t.landing || needsYou) ? <QuickDone onClick={onMarkDone} /> : null;
@@ -654,7 +660,8 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
   } else {
     state = (
       <div className="bd-stack" style={{ gap: 6 }}>
-        <div className="bd-state truncate">{isLocating(t) ? LOCATING_TEXT : noCode ? 'No code changes' : 'Ready to land'}</div>
+        {check ? <CheckLine check={check} />
+          : <div className="bd-state truncate">{isLocating(t) ? LOCATING_TEXT : noCode ? 'No code changes' : 'Ready to land'}</div>}
         <div className="bd-hrow" style={{ gap: 6 }}>
           <span className="bd-review-pill"><SF name={noCode ? 'doc.text' : 'eye'} size={11} weight={600} />{noCode ? 'Read Report' : 'Review Changes'}</span>
           <span className="spacer" />{quick}

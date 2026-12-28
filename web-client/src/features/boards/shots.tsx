@@ -12,6 +12,7 @@ import { WindowHost } from '../../app/windows';
 import { AutomationHubView } from './AutomationHub';
 import { TaskBoardView } from './TaskBoard';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet } from './TaskSheets';
+import { TaskReviewView } from './TaskReview';
 import type { CodingTask, Choices } from './model';
 
 const iso = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString().replace(/\.\d+Z$/, 'Z');
@@ -21,7 +22,10 @@ const id = () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`;
 function fakeHost(state: RemoteState): RemoteHost {
   const base: any = { state, target: { id: 'shot', name: 'Shot' }, onState: () => () => {}, send: () => {}, refreshSoon: () => {},
     // No attachments unless /state says so (the macOS preview's editor has none).
-    request: async (_m: string, p: string) => { if (/\/attachments/.test(p) && !(state as any).taskAttachments) throw new Error('unknown action'); return { ok: true }; } };
+    request: async (_m: string, p: string) => {
+      if (/\/attachments/.test(p) && !(state as any).taskAttachments) throw new Error('unknown action');
+      return { ok: true };
+    } };
   return new Proxy(base, { get: (o, k) => (k in o ? o[k] : () => {}) }) as RemoteHost;
 }
 
@@ -101,6 +105,26 @@ function taskFixture(st: any): any {
   return { ...st, tasks: { tasks }, taskAttachments: true };
 }
 
+/** The Checking step's Review cards: one per phase, one never checked, and
+ *  a phase this client doesn't know (it shows as never checked). */
+function checkFixture(st: any): any {
+  const ws = st.workspaces[0].id;
+  const t = (title: string, extra: any = {}) => ({ id: id(), title, details: '', stage: 'testing', profileID: ws, repoPath: '~/storefront', tool: 'claude', comments: [],
+    createdAt: iso(5), testingAt: iso(0.4), branch: 'wt/' + title.toLowerCase().replace(/\W+/g, '-'), branchSlug: 'x', worktreeDir: '/x', codeChanges: 4, ...extra });
+  const check = (phase: string, checker: string, summary?: string, sentBack = 0) => ({ phase, runID: id(), checker, startedAt: iso(0.3), endedAt: phase === 'running' ? undefined : iso(0.1), sentBack, summary });
+  const tasks = [
+    t('Add CSV export to orders', { check: check('running', 'codex') }),
+    t('Paginate the refunds list', { check: check('passed', 'codex', 'All 214 tests pass; the change does what the brief asks.') }),
+    t('Fix the Safari checkout layout', { check: check('failed', 'codex', 'The fix works in Safari but breaks the iPad layout: the total wraps under the button.', 2),
+      comments: [{ id: id(), text: 'The total wraps under the Pay button at 768 px.', file: 'src/checkout/Pay.tsx', line: 41, fromCheck: true, createdAt: iso(0.1) }] }),
+    t('Rename the refund webhook', { check: check('unfinished', 'kimi', 'The check took more than 45 minutes and was stopped.') }),
+    t('Bump the payment SDK'),
+    t('Cache the shipping rates', { check: check('reviewing', 'codex') }),
+  ];
+  // A host that can check says so in each workspace row (resolved).
+  return { ...st, workspaces: st.workspaces.map((w: any) => ({ ...w, taskCheck: true })), tasks: { tasks } };
+}
+
 const CHOICES: Choices = {
   sessions: [{ id: id(), label: '@api-refactor', workspace: 'Platform', busy: true }, { id: id(), label: '@hotfixes', workspace: 'Platform', busy: false }, { id: id(), label: '@refunds', workspace: 'Payments', busy: false }],
   rooms: [{ id: id(), name: 'payments' }],
@@ -134,6 +158,26 @@ export function BoardShot({ name }: { name: string }) {
         : <TaskEditorSheet host={host} st={{ ...st, taskAttachments: name === 'task-editor-files' }} task={task} isNew={name === 'hub-task-editor'} siblings={[]} choices={CHOICES}
                            onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}} />;
     return wrap(host, sheet);
+  }
+  if (name === 'task-checks') { const host = fakeHost(checkFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
+  if (name === 'task-check-review') {
+    const cs = checkFixture(st), task = cs.tasks.tasks[2];
+    task.comments = [
+      { id: id(), text: 'The total wraps under the Pay button at 768 px: src/checkout/Pay.tsx:41.', fromCheck: true, createdAt: iso(0.1) },
+      { id: id(), text: 'test/checkout.spec.ts has no case for the iPad width.', fromCheck: true, createdAt: iso(0.1) },
+      { id: id(), text: 'Keep the old button colour.', createdAt: iso(0.05) },
+    ];
+    const host = fakeHost(cs);
+    return wrap(host, <div style={{ display: 'flex', flex: 1, flexDirection: 'column', paddingTop: 32 }}><TaskReviewView host={host} id={task.id} close={() => {}} /></div>);
+  }
+  if (name === 'task-editor-check') {
+    const cs = checkFixture(st), task = cs.tasks.tasks[4];
+    const host = fakeHost(cs);
+    return wrap(host, <><style>{`body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#101319}
+       .sheet-backdrop{background:transparent;justify-content:flex-start}
+       .sheet{margin-top:32px;max-height:none;border-radius:0;box-shadow:none;background:var(--shot-window)}
+       .bx-te{height:calc(100vh - 32px)}`}</style>
+      <TaskEditorSheet host={host} st={cs} task={task} isNew={false} siblings={[]} choices={CHOICES} onSave={() => {}} onPlan={() => {}} onDelete={() => {}} onCancel={() => {}} /></>);
   }
   if (name === 'tasks') { const host = fakeHost(taskFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
   const host = fakeHost(st);

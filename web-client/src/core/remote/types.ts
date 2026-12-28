@@ -53,6 +53,11 @@ export interface Workspace {
   sandboxed?: boolean;
   cpuCount?: number; memoryGB?: number;
   comments?: string;
+  /** Coding tasks here, resolved (the workspace's own choice, else the
+   *  host's app default): checked when finished, and what approving does.
+   *  Absent: a host from before (no row with taskCheck: it can't check). */
+  taskCheck?: boolean;
+  taskFinish?: 'merge' | 'pullRequest' | string;
   [k: string]: unknown;
 }
 
