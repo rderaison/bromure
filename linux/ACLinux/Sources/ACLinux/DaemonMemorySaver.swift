@@ -204,7 +204,7 @@ final class LinuxMemorySaver {
     }
 
     // partial: onScreen is always false (a server has no window); the agents' statuses are the session host's, by live tab
-    // @port MemorySaverMonitor.snapshot(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=b8d42f9203f1fe10 @99ddb2bb3
+    // @port MemorySaverMonitor.snapshot(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=8f61f69e5e956671 @b21d77828
     private func snapshot(_ v: Daemon.MemorySaverView) -> MemorySaver.Snapshot {
         let sessions = SessionStores.shared?.sessions.sessions ?? []
         return MemorySaver.Snapshot(
@@ -216,6 +216,7 @@ final class LinuxMemorySaver {
             messageOwed: (SessionStores.shared?.delegationEngine?.holdsWorkspaceAwake(v.id) ?? false)
                 || (LinuxSessionHost.shared?.agentUpdater?.updating.contains(v.id) ?? false),
             switchboardHere: MemorySaver.runsSwitchboard(v.id, in: sessions),
+            taskChecked: SessionStores.shared?.codingTasks.checksWork(in: v.id) ?? false,
             agentStatuses: LinuxSessionHost.shared?.liveAgentStatuses(v.id) ?? [],
             runningContainers: v.runningContainers)
     }
