@@ -58,7 +58,10 @@ struct TaskCheckTests {
     nonisolated static func shell(_ command: String, home: URL) throws -> String {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/bash")
-        p.arguments = ["-c", command]
+        // What the command leaves running in the background mustn't hold
+        // what Foundation (on Linux) waits on to see the shell end: closed,
+        // as agentd's exec closes it (no /proc on macOS: nothing to close).
+        p.arguments = ["-c", #"for f in /proc/$$/fd/*; do n=${f##*/}; case $n in 0|1|2|*[!0-9]*) ;; *) eval "exec $n>&-";; esac; done 2>/dev/null; "# + command]
         p.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                          "GIT_CONFIG_NOSYSTEM": "1", "TERM": "dumb"]
         p.currentDirectoryURL = home
