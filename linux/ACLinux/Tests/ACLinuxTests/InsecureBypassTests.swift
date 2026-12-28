@@ -23,7 +23,7 @@ struct InsecureBypassTests {
     static func forward(_ proxy: MitmProxy, _ pid: UUID, _ value: String) async -> (String, Bool)? {
         var trace: RequestReader.Trace?
         let req = "GET /api HTTP/1.1\r\nHost: \(host)\r\nAuthorization: Bearer \(fake)\r\nX-bromure-insecure: \(value)\r\n\r\n"
-        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, let insecure) =
+        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, let insecure, _) =
                 await RequestReader.rewrite(Data(req.utf8), proxy: proxy, profileID: pid, host: host, port: 443,
                                             tls: true, session: proxy.strictSession(of: pid), trace: &trace) else { return nil }
         return (String(decoding: out, as: UTF8.self), insecure)

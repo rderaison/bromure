@@ -20,7 +20,7 @@ struct UpgradeFilterTests {
         let pid = UUID()
         var trace: RequestReader.Trace?
         let req = "GET /api/v1/namespaces/default/pods/p/exec?command=sh HTTP/1.1\r\nHost: \(host)\r\nConnection: Upgrade\r\n\(headers)\r\n"
-        guard case .forward(let out, _, _, let upgrade, _, _, _, _, _, _, _, _, _) =
+        guard case .forward(let out, _, _, let upgrade, _, _, _, _, _, _, _, _, _, _) =
                 await RequestReader.rewrite(Data(req.utf8), proxy: proxy, profileID: pid, host: host, port: 443,
                                             tls: true, session: proxy.strictSession(of: pid), trace: &trace) else {
             Issue.record("not forwarded"); return ("", false)
@@ -268,7 +268,7 @@ struct ProxySmugglingTests {
         var trace: RequestReader.Trace?
         let req = "GET /ws HTTP/1.1\r\nHost: ws.example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
             + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-bromure-insecure: yes\r\n\r\n"
-        guard case .forward(let out, _, _, let upgrade, _, _, _, _, _, _, _, _, let insecure) =
+        guard case .forward(let out, _, _, let upgrade, _, _, _, _, _, _, _, _, let insecure, _) =
                 await RequestReader.rewrite(Data(req.utf8), proxy: proxy, profileID: pid, host: "ws.example.test", port: 443,
                                             tls: true, session: proxy.strictSession(of: pid), trace: &trace) else {
             Issue.record("not forwarded"); return
@@ -310,7 +310,7 @@ struct StreamedAWSTests {
     }
 
     @Test func s3KeepsTheSDKsHashAndItsLength() async throws {
-        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _) = try await Self.plan(host: "s3.us-east-1.amazonaws.com", sha: Self.sha) else {
+        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _, _) = try await Self.plan(host: "s3.us-east-1.amazonaws.com", sha: Self.sha) else {
             Issue.record("not forwarded"); return
         }
         let head = String(decoding: out, as: UTF8.self)

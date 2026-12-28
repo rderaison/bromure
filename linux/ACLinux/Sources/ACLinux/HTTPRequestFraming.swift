@@ -334,6 +334,9 @@ extension HTTPRequestFraming {
         private(set) var state = State.size
         private var buf = Data()
         static let maxLine = 4096
+        /// false: the data alone comes out, unframed (a reply's body read
+        /// for what it says, as macOS's URLSession hands it over).
+        var reframes = true
 
         /// The upstream's bytes for `bytes` (data chunks re-framed, then the
         /// last chunk once it's seen).
@@ -341,7 +344,10 @@ extension HTTPRequestFraming {
         mutating func feed(_ bytes: Data) -> Data {
             buf.append(bytes)
             var out = Data()
-            func reframed(_ d: Data) { out.append(Data(String(d.count, radix: 16).utf8) + Data("\r\n".utf8) + d + Data("\r\n".utf8)) }
+            let reframes = self.reframes
+            func reframed(_ d: Data) {
+                out.append(reframes ? Data(String(d.count, radix: 16).utf8) + Data("\r\n".utf8) + d + Data("\r\n".utf8) : Data(d))
+            }
             loop: while true {
                 switch state {
                 case .done, .broken:
@@ -377,7 +383,7 @@ extension HTTPRequestFraming {
                     let empty = eol.lowerBound == buf.startIndex
                     buf.removeSubrange(buf.startIndex..<eol.upperBound)
                     if empty {
-                        out.append(Data("0\r\n\r\n".utf8))
+                        if reframes { out.append(Data("0\r\n\r\n".utf8)) }
                         state = .done
                     }
                 }

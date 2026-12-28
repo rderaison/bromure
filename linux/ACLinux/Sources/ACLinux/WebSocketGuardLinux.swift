@@ -28,11 +28,19 @@ final class WSPromptGuard: @unchecked Sendable {
     let path: String
     /// The agent's conversation (the upgrade's session key), for Squelch's ledger.
     let conversation: String?
+    /// The conversation the last turn named, when the upgrade named none
+    /// (macOS: WSTurnConversation).
+    private let turnConversation = NIOLockedValueBox<String?>(nil)
+    /// Its turns are counted and held to their tasks' budgets: not a socket
+    /// the on-host engine serves.
+    let countsSpend: Bool
     private let vaultBox = NIOLockedValueBox<PIIVault?>(nil)
 
     // partial: the vault opened at first use (`vault`), the policies read from the proxy when used
     // @port WSContentGuard.init(host: String, path: String, profileID: UUID, vault: PIIVault, piiPolicy: @escaping@Sendable()->PIIPolicy?, injectionPolicy: @escaping@Sendable()->PromptInjectionPolicy?) h=07b25e3fa8b48463 @ca94b963
-    init(proxy: MitmProxy, profileID: UUID, host: String, path: String = "", conversation: String? = nil) {
+    init(proxy: MitmProxy, profileID: UUID, host: String, path: String = "", conversation: String? = nil,
+         countsSpend: Bool = true) {
+        self.countsSpend = countsSpend
         self.proxy = proxy
         self.profileID = profileID
         self.host = host
@@ -55,7 +63,7 @@ final class WSPromptGuard: @unchecked Sendable {
     /// The guard for an upgrade, or nil when the socket stays an opaque
     /// (compressed) pipe: not a model provider's (WSContentGuard
     /// .isModelSocket), or none of Squelch, prompt injection or PII
-    /// protection on.
+    /// protection on, and no task of the workspace with a budget.
     // partial: isModelSocket's rule inline; nil also when none of Squelch, prompt injection or PII is on
     // @port WSContentGuard.static make(host: String, path: String, profileID: UUID, conversation: String?) h=a1a63b41db12b434 @ca94b963
     // @port WSContentGuard.static isModelSocket(host: String, profileID: UUID) h=bb587db4c24e9a39 @ca94b963
@@ -70,14 +78,27 @@ final class WSPromptGuard: @unchecked Sendable {
         let piOn = proxy.promptInjectionPolicy(for: profileID)?.isActive ?? false
         let piiOn = proxy.piiPolicy(for: profileID)?.isActive ?? false
         let squelchOn = SquelchSettings.policy(for: profileID)?.enabled ?? false
-        guard piOn || piiOn || squelchOn else { return nil }
-        return WSPromptGuard(proxy: proxy, profileID: profileID, host: host, path: path, conversation: conversation)
+        let budgets = !local && proxy.spendLedger.hasBudgets(profileID)
+        guard piOn || piiOn || squelchOn || budgets else { return nil }
+        return WSPromptGuard(proxy: proxy, profileID: profileID, host: host, path: path, conversation: conversation,
+                             countsSpend: !local)
     }
 
     /// The model's messages teach Squelch the calls it makes (what a chained
     /// turn's bare results are matched with), while Squelch is on.
     // @port-skip linux-only: WSContentGuard.server's Squelch half
     var squelchLearns: Bool { SquelchSettings.policy(for: profileID)?.enabled ?? false }
+
+    /// One whole server message: the calls it makes, for Squelch, and its
+    /// usage, when it ends a turn (macOS: WSContentGuard.server's first half).
+    // @port-skip linux-only: WSContentGuard.server's Squelch and spend half
+    func serverMessage(_ payload: Data) {
+        if squelchLearns { SquelchCallRegistry.shared.learn(fromServerEvent: payload, profileID: profileID) }
+        if countsSpend {
+            proxy.spendLedger.record(socketEvent: payload, profileID: profileID,
+                                           conversation: conversation ?? turnConversation.withLockedValue { $0 })
+        }
+    }
 
     /// Whether the model's messages are read to restore PII (macOS reads
     /// them whenever its guard exists, and restores once the vault holds
@@ -88,6 +109,16 @@ final class WSPromptGuard: @unchecked Sendable {
     // @port WSContentGuard.client(_: Data) h=997bea6ecc9bf0a1 @ca94b963
     func client(_ payload: Data) async -> Verdict {
         guard payload.first(where: { !WSMessages.isSpace($0) }) == UInt8(ascii: "{") else { return .forward(nil) }
+        // A task's budget: once it's used up its next turn doesn't go out.
+        if countsSpend, WSMessages.messageType(payload) == "response.create" {
+            if conversation == nil, let o = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
+                let key = SquelchRewriter.sessionKey(root: o["response"] as? [String: Any] ?? o)
+                if let key { turnConversation.withLockedValue { $0 = key } }
+            }
+            if let refusal = proxy.spendLedger.refusal(profileID, conversation ?? turnConversation.withLockedValue({ $0 })) {
+                return .block(reply: refusal.socketEvent)
+            }
+        }
         let pi = proxy.promptInjectionPolicy(for: profileID).flatMap { $0.isActive ? $0 : nil }
         let pii = proxy.piiPolicy(for: profileID).flatMap { $0.isActive ? $0 : nil }
         let squelchOn = SquelchSettings.policy(for: profileID)?.enabled ?? false

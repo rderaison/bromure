@@ -47,14 +47,14 @@ struct MCPBrokeredAuthTests {
         let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
         let pid = UUID()
         let proxy = try Self.proxy(dir, pid)
-        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _) =
+        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _, _) =
                 await Self.plan(proxy, pid, "POST /mcp HTTP/1.1\r\nHost: \(Self.host)\r\nContent-Length: 2\r\n\r\n{}") else {
             Issue.record("not forwarded"); return
         }
         let text = String(decoding: out, as: UTF8.self)
         #expect(text.contains("\r\nAuthorization: Bearer \(Self.real)\r\n"), "\(text)")
         #expect(text.hasSuffix("\r\n\r\n{}"), "the body intact")
-        guard case .forward(let kept, _, _, _, _, _, _, _, _, _, _, _, _) =
+        guard case .forward(let kept, _, _, _, _, _, _, _, _, _, _, _, _, _) =
                 await Self.plan(proxy, pid, "GET /mcp HTTP/1.1\r\nHost: \(Self.host)\r\nAuthorization: Bearer theirs\r\n\r\n") else {
             Issue.record("not forwarded"); return
         }
@@ -85,7 +85,7 @@ struct OpenShellPlaceholderProxyTests {
         // placeholder check).
         guard case .answer(let refused) = await plan("evil.example.test") else { Issue.record("sent"); return }
         #expect(!String(decoding: refused, as: UTF8.self).contains(ph))
-        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _) = await plan("api.github.com") else {
+        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _, _) = await plan("api.github.com") else {
             Issue.record("refused on its own host"); return
         }
         #expect(String(decoding: out, as: UTF8.self).contains("Bearer the-real-github-token"))

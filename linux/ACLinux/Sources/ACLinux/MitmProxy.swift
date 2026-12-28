@@ -32,6 +32,9 @@ final class MitmProxy: @unchecked Sendable {
     static let vsockPort: UInt32 = 8443
     /// A request body is held in memory up to this (macOS spools to disk).
     static let maxBody = 256 << 20
+    /// What model turns cost, and the tasks' budgets (ModelSpendLedger;
+    /// a test's own).
+    var spendLedger: ModelSpendLedger = .shared
 
     let ca: BromureCA
     let caNIO: NIOSSLCertificate
@@ -1078,6 +1081,9 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     private var streamLeft: Int?
     /// A streamed chunked body, decoded and framed again as it goes.
     private var chunks: HTTPRequestFraming.ChunkStream?
+    /// A model turn's body held whole before it's streamed: only it names
+    /// the conversation its task's budget is kept for (MitmSpend.swift).
+    private var spendHold: SpendHold?
     static let inlineCap = 8 << 20
     /// This connection's cut at its workspace's quarantine (WorkspaceQuarantine).
     private var quarantineCut: UUID?
@@ -1167,7 +1173,23 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
             let decision = Self.streamsBody(head, buffered: buf.readableBytes - head.count)
             if decision.stream {
-                startStreaming(context, head: head, length: decision.length)
+                if spendHold == nil, Self.spendNeedsBody(head, host: host) {
+                    spendHold = SpendHold(head: head, length: decision.length)
+                }
+                guard spendHold != nil else {
+                    startStreaming(context, head: head, length: decision.length)
+                    return
+                }
+                switch spendHold!.take(Data(buf.readableBytesView.dropFirst(head.count))) {
+                case .more:
+                    if buf.readableBytes > MitmProxy.maxBody { reply(context, Self.simple(413, "Payload Too Large")) }
+                case .broken:
+                    reply(context, Self.simple(400, "Bad Request"))
+                case .done:
+                    let conversation = Self.spendConversation(head: head, body: spendHold!.body)
+                    spendHold = nil
+                    startStreaming(context, head: head, length: decision.length, spendConversation: conversation)
+                }
                 return
             }
         }
@@ -1224,7 +1246,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// The head through the policy (spooled: the steps macOS's 5z skips
     /// aren't run), the body held (reads paused) until the upstream is up.
     // @port-skip linux-only: HTTPMitmConnection.driveTLS's 5z step, on the Linux request chain
-    private func startStreaming(_ context: ChannelHandlerContext, head: Data, length: Int?) {
+    private func startStreaming(_ context: ChannelHandlerContext, head: Data, length: Int?, spendConversation: String? = nil) {
         started = true
         streaming = true
         streamLeft = length
@@ -1247,7 +1269,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                 Trace(session: $0, profileID: pid, host: host, port: port, start: start, request: head)
             }
             let plan = await Self.rewrite(head, proxy: proxy, profileID: pid, host: host, port: port, tls: tls,
-                                          session: session, trace: &trace, identity: identity, spooled: true)
+                                          session: session, trace: &trace, identity: identity, spooled: true,
+                                          spendConversation: spendConversation)
             loop.execute { self.send(plan, trace: trace, channel: channel, host: host, port: port, tls: tls, session: session) }
         }
     }
@@ -1301,7 +1324,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                      mint: CredentialMint.Kind? = nil, ws: WSPromptGuard? = nil, pii: PIIVault? = nil,
                      supplyChain: SupplyChainRewrite? = nil, dial: (host: String, port: Int)? = nil,
                      local: Bool = false, wsPolicy: ProxyPolicy.WebSocketPolicy? = nil, squelchLearn: Bool = false,
-                     insecure: Bool = false)
+                     insecure: Bool = false, spend: String? = nil)
     }
 
     /// What a traced request's record is made of, besides its response.
@@ -1327,7 +1350,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     // @port HTTPMitmConnection.driveTLS(host: String, port: Int, t0: Date, cleartext: Bool, prefix: Data) h=8fbde494297915ee @7bba07fcc
     static func rewrite(_ raw: Data, proxy: MitmProxy, profileID: UUID, host: String, port: Int, tls: Bool,
                         session: UInt64, trace: inout Trace?,
-                        identity: OpenShellPolicy.BinaryIdentity? = nil, spooled: Bool = false) async -> Plan {
+                        identity: OpenShellPolicy.BinaryIdentity? = nil, spooled: Bool = false,
+                        spendConversation held: String? = nil) async -> Plan {
         var req = origin(raw)
         // A quarantined workspace's requests go nowhere.
         if WorkspaceQuarantine.shared.contains(profileID) {
@@ -1450,6 +1474,17 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
         }
         let dial = depiKey.map { _ in (host: DepiRegistry.host, port: DepiRegistry.port) }
+        // A task's budget: once it's used up its next turn doesn't go out (the
+        // reply under way was never cut). A turn the on-host engine serves
+        // costs nothing and goes on. A streamed body was read for its
+        // conversation before it came here (spendNeedsBody).
+        var spendConversation: String?
+        if !local, !upgrade, method.uppercased() == "POST", TraceLevel.isAIHost(host) {
+            spendConversation = held ?? ModelSpendLedger.conversation(request: req)
+            if let refusal = proxy.spendLedger.refusal(profileID, spendConversation) {
+                return .answer(refusal.httpResponse)
+            }
+        }
         // A package fetch has no body: a streamed one would go by the checks
         // below unseen (macOS 2ae353910).
         if spooled, method == "GET" || method == "HEAD", SupplyChainRegistry.isRegistryRequest(host: host, path: path) {
@@ -1553,7 +1588,9 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // guest behind macOS's URLSession gets; nothing here decodes gzip or br).
         let tracedBodies = !upgrade && trace.map({ $0.session.level.capturesBodyForHost(host) }) == true
         // A reply PII restores is read too (macOS's URLSession decodes it).
-        if capture == nil, tracedBodies || pii.vault != nil || UnmanagedCredentialGuard.shared.isEnabled(for: profileID) {
+        // A counted turn's too: its usage is read off the reply.
+        if capture == nil, tracedBodies || pii.vault != nil || spendConversation != nil
+            || UnmanagedCredentialGuard.shared.isEnabled(for: profileID) {
             req = HTTPRequestFraming.replacingHeaders(req, drop: ["accept-encoding"], add: "Accept-Encoding: identity")
         }
         // An OpenShell `protocol: websocket` route (macOS: driveTLS's
@@ -1646,7 +1683,8 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         // 6d. Fusion, a cloud turn's alternative to the relay (macOS: after
         // the routing and PII steps, before the forward).
         if !local, dial == nil, !upgrade, !spooled, mint == nil, capture == nil, supplyChain == nil {
-            switch await fusionAnswer(out, proxy: proxy, profileID: profileID, host: host, port: port, trace: trace) {
+            switch await fusionAnswer(out, proxy: proxy, profileID: profileID, host: host, port: port, trace: trace,
+                                      spendConversation: spendConversation) {
             case .notRun: break
             case .fused(let reply): return .answer(reply)
             case .failed:
@@ -1657,7 +1695,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
         }
         return .forward(out, injected, capture: capture, upgrade: upgrade, mint: mint, ws: ws, pii: pii.vault,
                         supplyChain: supplyChain, dial: dial, local: local && dial == nil, wsPolicy: wsPolicy,
-                        squelchLearn: squelchLearnOnPump, insecure: insecure)
+                        squelchLearn: squelchLearnOnPump, insecure: insecure, spend: spendConversation)
 
     }
 
@@ -1677,7 +1715,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             write(reply, to: channel, close: true)
             if let trace { proxy.emitTrace(trace, response: reply, wireBytes: reply.count, truncated: false) }
         case .forward(let req, let injected, let capture, let upgrade, let mint, let ws, let pii, let supplyChain, let dial, let local,
-                      let wsPolicy, let squelchLearn, let insecure):
+                      let wsPolicy, let squelchLearn, let insecure, let spend):
             // Where it's dialed: the guest's destination, or Depi (TLS, its
             // own name: nothing the guest pinned) for a re-routed request.
             proxy.connectUpstream(host: dial?.host ?? host, port: dial?.port ?? port, tls: dial != nil || tls,
@@ -1696,6 +1734,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                                               mint: mint.map { (self.proxy.credentialMinter, $0) }, strictSession: session,
                                               ws: ws, pii: pii, supplyChain: supplyChain,
                                               squelchLearnFor: squelchLearn ? self.profileID : nil,
+                                              spendConversation: upgrade ? nil : spend,
                                               // An HTTP/1.0 guest gets a restored body up to the close, not chunks.
                                               guestHTTP11: !Self.isHTTP10(req))
                     relay.onUpstreamWritable = { [weak self] in self?.readGuestIfAllowed(channel) }
@@ -1948,6 +1987,9 @@ final class ResponseRelay: ChannelInboundHandler {
     /// A socket on the OpenShell policy pump with Squelch on: the model's
     /// messages read for its call registry (macOS: squelchLearnFor).
     private let squelchLearnFor: UUID?
+    /// A counted turn's reply, read as it goes by (MitmSpend.swift); recorded
+    /// once, when the upstream ends or the guest hangs up.
+    private var spend: SpendReplyFeed?
     /// The reply PII protection restores (its stand-ins put back), if any.
     private let pii: PIIRelay?
     /// A package fetch's reply the supply-chain policy rewrites, read whole.
@@ -2022,7 +2064,15 @@ final class ResponseRelay: ChannelInboundHandler {
     }
 
     // @port-skip linux-only: NIO plumbing of the Linux proxy
-    func handlerRemoved(context: ChannelHandlerContext) { self.context = nil; stallCheck?.cancel() }
+    func handlerRemoved(context: ChannelHandlerContext) { self.context = nil; stallCheck?.cancel(); recordSpend() }
+
+    /// This reply's spend, once.
+    // @port-skip linux-only: relayUpstream's deferred record of its spendTap
+    private func recordSpend() {
+        guard let s = spend else { return }
+        spend = nil
+        s.record(profileID: profileID, in: proxy?.spendLedger ?? .shared)
+    }
 
     /// The one decision on reading the upstream again, whichever pause ends
     /// (the guest draining, room in the budget): only when the guest can take
@@ -2106,9 +2156,10 @@ final class ResponseRelay: ChannelInboundHandler {
          capture: SignInCapture?, upgrade: Bool, proxy: MitmProxy? = nil, trace: RequestReader.Trace? = nil,
          host: String = "", mint: (CredentialMinter, CredentialMint.Kind)? = nil, strictSession: UInt64 = 0,
          ws: WSPromptGuard? = nil, pii: PIIVault? = nil, supplyChain: SupplyChainRewrite? = nil,
-         squelchLearnFor: UUID? = nil,
+         squelchLearnFor: UUID? = nil, spendConversation: String? = nil,
          guestHTTP11: Bool = true, budget: SupplyChainBudget? = nil) {
         self.squelchLearnFor = squelchLearnFor
+        self.spend = spendConversation.map { SpendReplyFeed(conversation: $0) }
         self.guest = guest
         self.budget = budget ?? proxy?.supplyChainBudget ?? Self.supplyChainBudget
         self.supplyChain = supplyChain
@@ -2143,6 +2194,8 @@ final class ResponseRelay: ChannelInboundHandler {
     // @port relayUpstream(rawRequest: Data, host: String, port: Int, session: URLSession, tls: MitmServerStream, upstreamScheme: String, bodyFile: URL?, insecureBypassAllowed: Bool, profileID: UUID, responseRestorer: ((String)->PIIResponseRestorer)?) h=a4accd632c93bac6 @7bba07fcc
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var b = unwrapInboundIn(data)
+        // Before any write: a guest that hung up still had this said to it.
+        if spend != nil { spend!.feed(Data(b.readableBytesView)) }
         if capture != nil || mint != nil || supplyChain != nil {
             if supplyChain != nil {
                 guard !overflowed, !stalled else { return }
@@ -2275,7 +2328,7 @@ final class ResponseRelay: ChannelInboundHandler {
                                               // protection or Squelch turned on mid-socket
                                               // applies from the next message.
                                               makeRestorer: { ws.restoresReplies ? WSServerRestorer(vault: ws.vault) : nil },
-                                              learn: { if ws.squelchLearns { SquelchCallRegistry.shared.learn(fromServerEvent: $0, profileID: pid) } })
+                                              learn: { ws.serverMessage($0) })
                     wsServer = server
                     guard let read = server.feed(rest) else { context.close(promise: nil); return }
                     early = read
@@ -2527,6 +2580,7 @@ final class ResponseRelay: ChannelInboundHandler {
     func channelInactive(context: ChannelHandlerContext) {
         // The hooks into the request side go with the upstream.
         defer { onUpstreamWritable = nil; onSwitched = nil }
+        recordSpend()
         // This reply's share of the read-whole budget goes back on every
         // path, unless the rewrite took it (it releases it when it's done).
         let ticket = supplyChainTicket

@@ -70,7 +70,7 @@ extension RequestReader {
     // partial: the Codex-subscription leg's WebSocket is checked first but dialled by name (no URLProtocol pins a WebSocket task); none in e2e mode (no real upstream)
     // @port-skip linux-only: HTTPMitmConnection.driveTLS's 6d step, on the Linux request chain
     static func fusionAnswer(_ request: Data, proxy: MitmProxy, profileID: UUID, host: String, port: Int,
-                             trace: Trace?) async -> FusionStep {
+                             trace: Trace?, spendConversation: String? = nil) async -> FusionStep {
         guard !proxy.refusesRealUpstreams, proxy.fusionEngaged(for: profileID),
               let config = proxy.fusionConfig(for: profileID) else { return .notRun }
         // Fusion.run's own eligibility, before any leg is checked.
@@ -106,6 +106,7 @@ extension RequestReader {
             return .failed
         }
         guard let outcome else { return .notRun }
+        recordFusionSpend(outcome.subCalls, profileID: profileID, conversation: spendConversation, in: proxy.spendLedger)
         if let trace {
             for sc in outcome.subCalls { proxy.emitFusionCall(trace, sc) }
         }

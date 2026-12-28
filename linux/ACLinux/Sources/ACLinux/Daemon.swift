@@ -3282,9 +3282,10 @@ public actor Daemon {
         // A stopping daemon leaves nothing for a next one to take back (each
         // VM's teardown drops its fd store entries).
         unwireWatchdog()
-        // Squelch's numbers written out (macOS: quit's flush), and the
+        // Squelch's and the budgets' numbers written out (macOS: quit's flushes), and the
         // defaults (DaemonDefaults.swift).
         SquelchLedger.shared.flush()
+        ModelSpendLedger.shared.flush()
         Self.flushDefaults()
         // Each running workspace ends as it says (macOS: quit drains them by
         // their close action), within the stop's budget; what's left is killed.
