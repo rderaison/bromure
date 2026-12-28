@@ -2517,6 +2517,11 @@ private struct InProgressTaskCard: View {
                             CardStatusPill(text: Self.couldntStartTitle, tint: .red,
                                            systemImage: "exclamationmark.triangle.fill")
                                 .layoutPriority(2)
+                        } else if task.budget?.isStopped == true, status != .working {
+                            // Never a green "Ready": it waits for the user.
+                            CardStatusPill(text: NSLocalizedString("Budget used up", comment: "task budget"), tint: .red,
+                                           systemImage: "pause.fill")
+                                .layoutPriority(2)
                         } else if let status, status != .asleep, status != .ended {
                             CardStatusPill(text: status.title, tint: status.tint,
                                            spinning: status == .working,
@@ -2674,11 +2679,6 @@ struct TaskBudgetLine: View {
                 }
                 .frame(height: 3)
                 .accessibilityHidden(true)
-            }
-            if budget.isStopped {
-                Label(NSLocalizedString("Budget used up", comment: "task budget"), systemImage: "pause.circle.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.red)
             }
             Text(budget.text)
                 .font(.system(size: 10.5).monospacedDigit())
@@ -4184,3 +4184,50 @@ enum TaskDraftDefaults {
         UserDefaults.standard.set(map, forKey: foldersKey)
     }
 }
+
+#if os(macOS)
+/// `__shot-ui task-cards`: a budget at each stage, and a check at each.
+enum TaskCardsPreview {
+    @MainActor static func view() -> (AnyView, NSSize) {
+        func task(_ title: String, dollars: Double? = nil, output: Int = 0, model: String = "claude-opus-5-6",
+                  stopped: Bool = false, uncounted: Bool? = nil, check: TaskCheck.Phase? = nil) -> CodingTask {
+            var t = CodingTask(title: title, profileID: UUID())
+            t.stage = check == nil ? .inProgress : .testing
+            t.startedAt = Date().addingTimeInterval(-1500)
+            if let dollars {
+                var b = TaskBudget(dollars: dollars)
+                b.spend = ModelSpend(.init(output: output), model: model)
+                b.uncounted = uncounted
+                if stopped { b.stoppedAt = Date() }
+                t.budget = b
+            }
+            if let check {
+                t.check = TaskCheck(phase: check, runID: UUID(), checker: "codex", startedAt: Date(), sentBack: 0)
+            }
+            return t
+        }
+        func running(_ t: CodingTask, _ s: SessionBucket = .working) -> InProgressTaskCard {
+            InProgressTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", status: s, onOpen: {},
+                               onRaiseBudget: { _ in }, onStop: {})
+        }
+        func review(_ t: CodingTask) -> TestingTaskCard {
+            TestingTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", onOpen: {})
+        }
+        let v = HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 10) {
+                running(task("Add CSV export to the reports page", dollars: 5, output: 62_000))
+                running(task("Move the job queue to the new scheduler", dollars: 5, output: 216_000))
+                running(task("Rewrite the onboarding e-mails", dollars: 5, output: 253_000, stopped: true), .idle)
+            }.frame(width: 260)
+            VStack(spacing: 10) {
+                running(task("Translate the help pages", dollars: 2, output: 480_000, model: "kimi-k3"))
+                running(task("Tidy the release scripts", dollars: 2, uncounted: true))
+                review(task("Fix the login redirect", dollars: 5, output: 90_000, check: .passed))
+                review(task("Cache the search results", check: .running))
+            }.frame(width: 260)
+        }
+        .padding(18)
+        return (AnyView(v), NSSize(width: 580, height: 640))
+    }
+}
+#endif

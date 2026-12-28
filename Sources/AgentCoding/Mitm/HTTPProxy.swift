@@ -1392,12 +1392,30 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                    host: host, port: port, method: reqMethod, path: reqPath)
                 return
             }
+            // A long conversation gets this big too (its pictures travel with
+            // every turn): the task's budget holds here as it does below.
+            let conversation = reqMethod.uppercased() == "POST" && Self.isAIHost(host)
+                ? ModelSpendLedger.conversation(request: toForward, bodyFile: bodyFile) : nil
+            if let refusal = ModelSpendLedger.shared.refusal(profileID, conversation) {
+                let response = refusal.httpResponse
+                try? tls.write(response)
+                await emitTrace(host: host, port: port, preSwapRequest: request, upstreamResponse: response,
+                                upstreamWireBytes: response.count, responseTruncated: false, swaps: swap.swaps,
+                                leaks: leaks, latencyMs: Date().timeIntervalSince(t0) * 1000)
+                return
+            }
+            let spendTap = conversation == nil ? nil : ModelSpendTap()
+            defer {
+                if let spendTap {
+                    ModelSpendLedger.shared.record(spendTap.finish(), profileID: profileID, conversation: conversation)
+                }
+            }
             let relay = try await relayUpstream(
                 rawRequest: toForward, host: host, port: port,
                 session: session, tls: tls,
                 upstreamScheme: upstreamScheme, bodyFile: bodyFile,
                 insecureBypassAllowed: insecureBypassAllowed,
-                profileID: profileID)
+                profileID: profileID, spendTap: spendTap)
             let elapsed = Date().timeIntervalSince(t0) * 1000
             await emitTrace(host: host, port: port, preSwapRequest: request,
                             upstreamResponse: relay.buffer,
@@ -1809,11 +1827,8 @@ final class HTTPMitmConnection: @unchecked Sendable {
         // (the reply under way was never cut). A turn the on-device engine
         // serves costs nothing and goes on.
         var spendConversation: String?
-        if routedBackend == .cloud, reqMethod.uppercased() == "POST", bodyFile == nil, Self.isAIHost(host),
-           let split = toForward.range(of: Data("\r\n\r\n".utf8)) {
-            spendConversation = SquelchRewriter.sessionKey(
-                headers: String(decoding: toForward.subdata(in: 0..<split.upperBound), as: UTF8.self),
-                body: toForward.subdata(in: split.upperBound..<toForward.count))
+        if routedBackend == .cloud, reqMethod.uppercased() == "POST", bodyFile == nil, Self.isAIHost(host) {
+            spendConversation = ModelSpendLedger.conversation(request: toForward)
             if let refusal = ModelSpendLedger.shared.refusal(profileID, spendConversation) {
                 let response = refusal.httpResponse
                 try? tls.write(response)

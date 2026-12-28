@@ -103,4 +103,18 @@ struct ModelSpendLedgerTests {
         let o = try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
         #expect(o["type"] as? String == "response.failed")
     }
+
+    @Test("a request too big for memory is told by its headers, else by the body on disk")
+    func bigRequest() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("spend-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data((#"{"prompt_cache_key":"cccc-3333","input":""# + String(repeating: "x", count: 9 << 20) + #""}"#).utf8).write(to: file)
+        let head = "POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\n"
+        // The request keeps only the start of the body: not JSON on its own.
+        let cut = Data((head + "\r\n" + #"{"prompt_cache_key":"cccc-3333","inp"#).utf8)
+        #expect(ModelSpendLedger.conversation(request: cut) == nil)
+        #expect(ModelSpendLedger.conversation(request: cut, bodyFile: file) == "cccc-3333")
+        let named = Data((head + "session_id: DDDD-4444\r\n\r\n{").utf8)
+        #expect(ModelSpendLedger.conversation(request: named, bodyFile: file) == "dddd-4444")
+    }
 }

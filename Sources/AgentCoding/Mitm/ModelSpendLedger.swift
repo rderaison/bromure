@@ -7,6 +7,17 @@ import Foundation
 /// The proxy asks `refusal` before it forwards a turn. A reply under way is
 /// never cut, so a task can end a little past its budget.
 final class ModelSpendLedger: @unchecked Sendable {
+    /// The conversation an HTTP request belongs to: its headers say, else its
+    /// body, which is in `bodyFile` when it was too big to keep in memory.
+    static func conversation(request: Data, bodyFile: URL? = nil) -> String? {
+        guard let split = request.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let headers = String(decoding: request.subdata(in: request.startIndex..<split.upperBound), as: UTF8.self)
+        if let id = SquelchRewriter.sessionKey(headers: headers) { return id }
+        let body = bodyFile.map { (try? Data(contentsOf: $0, options: .mappedIfSafe)) ?? Data() }
+            ?? request.subdata(in: split.upperBound..<request.endIndex)
+        return SquelchRewriter.sessionKey(headers: "", body: body)
+    }
+
     /// Persisted in the support folder, except in a test run (as SquelchLedger).
     static let shared = ModelSpendLedger(file: isTestRun() ? nil : FileManager.default
         .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

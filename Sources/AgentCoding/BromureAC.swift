@@ -240,6 +240,8 @@ struct BromureAC: ParsableCommand {
                 (view, size) = AutomationHubPreview.view(w)
             case let w where w.hasPrefix("subagents"):
                 (view, size) = SubagentsPreview.view(w)
+            case "task-cards":
+                (view, size) = TaskCardsPreview.view()
             case let w where w.hasPrefix("teleport"):
                 (view, size) = TeleportPreview.view(w)
             case let w where w.hasPrefix("inbox"):
