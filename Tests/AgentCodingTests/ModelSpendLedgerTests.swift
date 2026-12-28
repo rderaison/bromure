@@ -1,6 +1,10 @@
 import Foundation
 import Testing
+#if canImport(ACLinux)
+@testable import ACLinux
+#else
 @testable import bromure_ac
+#endif
 
 /// Task budgets as the proxy holds them: what conversations used, and the
 /// turn that no longer goes out.
@@ -85,6 +89,9 @@ struct ModelSpendLedgerTests {
         #expect(((o["error"] as? [String: Any])?["message"] as? String)?.contains("$5.02 of $5.00") == true)
     }
 
+    // WSContentGuard is the Mac's: the Linux socket guard has its own test
+    // (MitmSpendLinuxTests).
+    #if os(macOS)
     @Test("Codex's socket: turns are counted as they end, and the one past the budget fails there",
           arguments: [true, false])
     func socket(conversationInUpgrade: Bool) async throws {
@@ -103,6 +110,7 @@ struct ModelSpendLedgerTests {
         let o = try #require(JSONSerialization.jsonObject(with: reply) as? [String: Any])
         #expect(o["type"] as? String == "response.failed")
     }
+    #endif
 
     @Test("a request too big for memory is told by its headers, else by the body on disk")
     func bigRequest() throws {
