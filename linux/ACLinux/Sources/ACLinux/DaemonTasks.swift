@@ -240,10 +240,15 @@ extension SessionStores {
             let summary = body["summary"] as? String ?? ""
             let pr = body["prURL"] as? String
             Task { @MainActor in _ = await engine.reportLanding(id, status: status, summary: summary, prURL: pr) }
+        case "size":
+            // {size: small|medium|large}; without it, the agent's own model.
+            engine.setSize(id, (body["size"] as? String).flatMap(TaskSize.init(rawValue:)),
+                           sendBack: body["sendBack"] as? Bool == true)
         case "budget":
             // {dollars: n}; without it (or null), no limit.
             let dollars = (body["dollars"] as? NSNumber)?.doubleValue
-            if !engine.setBudget(id, dollars: dollars) { return ["ok": false, "error": "Not a budget"] }
+            let size = (body["size"] as? String).flatMap(TaskSize.init(rawValue:))
+            if !engine.setBudget(id, dollars: dollars, size: size) { return ["ok": false, "error": "Not a budget"] }
         case "check":
             // {run: false}: stop waiting for the one under way.
             if body["run"] as? Bool == false { engine.skipCheck(id); break }

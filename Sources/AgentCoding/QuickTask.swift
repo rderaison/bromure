@@ -36,7 +36,7 @@ final class QuickTaskPanel {
         let profiles: [Profile]
         /// The agents a workspace can run, for the full editor's picker.
         var toolSpecs: (Profile) -> [Profile.ToolSpec] = { $0.allToolSpecs }
-        /// Its board has task budgets (an older host doesn't).
+        /// Its board has task budgets and sizes (an older host doesn't).
         var hasBudgets = true
         let choices: TaskAssigneeChoices
         /// The session in front of the user there, if any.
@@ -604,7 +604,7 @@ struct QuickTaskView: View {
             TaskEditorSheet(
                 task: draft, profiles: profiles, toolSpecs: toolSpecs, siblings: [], isNew: true,
                 onSave: onAddTask, onPlan: onPlanTask, onDelete: { _ in }, onCancel: onClose,
-                assignees: choices, canAssign: true, glass: true, offersBudgets: offersBudgets)
+                assignees: choices, canAssign: true, glass: true, offersBudgets: offersBudgets, offersSizes: offersBudgets)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
         } else {
             quick

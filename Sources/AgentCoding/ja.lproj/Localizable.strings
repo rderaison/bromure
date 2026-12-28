@@ -5281,3 +5281,12 @@
 "%@ tokens have no known price and don't count toward the budget" = "%@トークンは価格が不明なため、予算に含まれません";
 "Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "モデルの定価で計算しています。サブスクリプションの場合は請求額ではなく目安です。";
 "When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "タスクがこの金額に達するとエージェントが停止し、カードで確認を求めます。サブスクリプションでもモデルの定価で計算します。";
+"Small" = "小";
+"Large" = "大";
+"Agent's own model" = "エージェント自身のモデル";
+"The model a task's agent starts on, by the task's size. Leave one empty to use the agent's own model." = "タスクのサイズに応じて、エージェントが起動時に使うモデルです。空欄にするとエージェント自身のモデルを使います。";
+"Task sizes: %@" = "タスクのサイズ: %@";
+"Add %1$@ on %2$@" = "%2$@で%1$@を追加";
+"Go on with a smaller model, which costs less." = "より小さく安価なモデルで続行します。";
+"Try on %@" = "%@で試す";
+"Send what the check found back to the agent, on a stronger model." = "チェックで見つかった問題を、より強力なモデルでエージェントに戻します。";

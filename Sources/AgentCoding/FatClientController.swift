@@ -2774,6 +2774,21 @@ final class RemoteHostController {
     /// Mirrored profiles in source-list order (the automation editor's
     /// workspace picker + default owner rely on a stable order).
     /// The host can check finished tasks (an older one has no such thing).
+    var sizesTasks: Bool { profilesByID.values.contains { $0.taskModels != nil } }
+
+    func setTaskBudget(_ id: UUID, _ dollars: Double?, _ size: TaskSize?) {
+        var body: [String: Any] = [:]
+        if let dollars { body["dollars"] = dollars }
+        if let size { body["size"] = size.rawValue }
+        taskCommand(id, "budget", body: body)
+    }
+
+    func setTaskSize(_ id: UUID, _ size: TaskSize?, sendBack: Bool) {
+        var body: [String: Any] = ["sendBack": sendBack]
+        if let size { body["size"] = size.rawValue }
+        taskCommand(id, "size", body: body)
+    }
+
     var checksTasks: Bool { profilesByID.values.contains { $0.taskCheck != nil } }
     var profiles: [Profile] { listModel.profileRows.compactMap { profilesByID[$0.id] } }
     func tabsModel(for id: Profile.ID) -> TabsModel? { tabsModels[id] }
@@ -6913,7 +6928,9 @@ final class RemoteHostWindow: NSWindow {
                     openAssignee: { [weak self] task in self?.openAssignee(task) },
                     retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
                     check: { c.taskCommand($0, "check", body: ["run": $1]) },
-                    setBudget: { c.taskCommand($0, "budget", body: $1.map { ["dollars": $0] } ?? [:]) },
+                    setBudget: { c.setTaskBudget($0, $1, $2) },
+                    setSize: { c.setTaskSize($0, $1, sendBack: $2) },
+                    offersSizes: { c.sizesTasks },
                     offersBudgets: { c.hostHasBudgets },
                     offersChecks: { c.checksTasks }),
                 sessionStore: c.sessionStore)

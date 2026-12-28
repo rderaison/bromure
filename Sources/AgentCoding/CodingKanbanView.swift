@@ -452,7 +452,13 @@ struct CodingKanbanView: View {
         /// waiting for the check under way (false).
         var check: ((_ id: UUID, _ run: Bool) -> Void)? = nil
         /// Set what a saved task may spend, in dollars (nil: no limit).
-        var setBudget: ((_ id: UUID, _ dollars: Double?) -> Void)? = nil
+        /// `size`: and go on with that size's model (nil: as it was).
+        var setBudget: ((_ id: UUID, _ dollars: Double?, _ size: TaskSize?) -> Void)? = nil
+        /// Set a saved task's size (nil: its agent's own model); `sendBack`:
+        /// and send a reviewed one back to the agent on it.
+        var setSize: ((_ id: UUID, _ size: TaskSize?, _ sendBack: Bool) -> Void)? = nil
+        /// Whether this board's host has sizes (a remote one may be older).
+        var offersSizes: () -> Bool = { true }
         /// Whether this board's host has budgets (a remote one may be older).
         var offersBudgets: () -> Bool = { true }
         /// Whether this board's host can (a remote one may be older).
@@ -585,7 +591,7 @@ struct CodingKanbanView: View {
                 onSave: { saved in
                     TaskDraftDefaults.remember(saved)
                     actions.save(saved)
-                    saveBudget(of: saved, opened: task)
+                    saveBudget(of: saved, opened: task); saveSize(of: saved, opened: task)
                     // A queued task (or a new one under the board's standing
                     // choice) goes to its assignee's queue now.
                     if saved.stage == .backlog, let a = saved.assignment, let assign = actions.assign {
@@ -595,7 +601,7 @@ struct CodingKanbanView: View {
                 },
                 onPlan: { draft in
                     actions.save(draft)
-                    saveBudget(of: draft, opened: task)
+                    saveBudget(of: draft, opened: task); saveSize(of: draft, opened: task)
                     actions.plan(draft.id)
                     editing = nil
                 },
@@ -605,11 +611,12 @@ struct CodingKanbanView: View {
                 canAssign: actions.assign != nil,
                 offersChecks: actions.offersChecks(),
                 offersBudgets: actions.offersBudgets(),
+                offersSizes: actions.offersSizes(),
                 onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
                     { saved, add, remove, then in
                         TaskDraftDefaults.remember(saved)
                         editing = nil
-                        saveBudget(of: saved, opened: task)
+                        saveBudget(of: saved, opened: task); saveSize(of: saved, opened: task)
                         saveFiles(saved, add, remove) { why in
                             if let why { attachmentError = why }
                             // Queued only once its files are there: the
@@ -1071,7 +1078,19 @@ struct CodingKanbanView: View {
     /// leaves it alone (a new one's carries it).
     private func saveBudget(of saved: CodingTask, opened: CodingTask) {
         guard saved.budget?.dollars != opened.budget?.dollars, store.task(saved.id) != nil else { return }
-        actions.setBudget?(saved.id, saved.budget?.dollars)
+        actions.setBudget?(saved.id, saved.budget?.dollars, nil)
+    }
+
+    /// Likewise its size.
+    private func saveSize(of saved: CodingTask, opened: CodingTask) {
+        guard saved.size != opened.size, store.task(saved.id) != nil else { return }
+        actions.setSize?(saved.id, saved.size, false)
+    }
+
+    /// The sizes' models where a task runs; nil: its host has no sizes.
+    private func models(for task: CodingTask) -> TaskModels? {
+        guard actions.offersSizes(), actions.setSize != nil, task.delegationID == nil else { return nil }
+        return profilesProvider().first { $0.id == task.profileID }?.models
     }
 
     private var inProgressColumn: some View {
@@ -1104,7 +1123,8 @@ struct CodingKanbanView: View {
                     onStartOver: { actions.startOver(task.id) },
                     onMarkDone: { requestMarkDone(task) },
                     onMoveToReview: { actions.moveToTesting(task.id) },
-                    onRaiseBudget: actions.setBudget.map { set in { set(task.id, $0) } },
+                    onRaiseBudget: actions.setBudget.map { set in { set(task.id, $0, $1) } },
+                    cheaper: models(for: task)?.cheaper(for: task),
                     onStop: { actions.stop(task.id) },
                     menu: CardMenuItem.list([
                         .init(title: NSLocalizedString("Open Session", comment: "task card")) {
@@ -1213,6 +1233,8 @@ struct CodingKanbanView: View {
                     onToggleSelect: { toggleReview(task.id) },
                     onAnswer: { await actions.answer(task.id, $0, $1, $2) },
                     attachmentLimit: actions.answerAttachmentLimit,
+                    stronger: models(for: task)?.stronger(for: task),
+                    onStronger: actions.setSize.map { set in { set(task.id, $0, true) } },
                     menu: testingMenu(task))
                     .draggable(task.id.uuidString)
                     .modifier(RemovableCard(title: task.title, stage: task.stage,
@@ -2485,7 +2507,9 @@ private struct InProgressTaskCard: View {
     var onMarkDone: () -> Void = {}
     var onMoveToReview: () -> Void = {}
     /// Its budget is used up: more dollars, or stop it.
-    var onRaiseBudget: ((Double) -> Void)? = nil
+    var onRaiseBudget: ((Double, TaskSize?) -> Void)? = nil
+    /// A size down it could go on with.
+    var cheaper: TaskModels.Choice? = nil
     var onStop: (() -> Void)? = nil
     /// The card's menu (built by the column: it knows every action).
     var menu: [CardMenuItem] = []
@@ -2583,7 +2607,7 @@ private struct InProgressTaskCard: View {
                             CardErrorLine(text: err)
                         }
                         if let budget = task.budget {
-                            TaskBudgetLine(budget: budget, onRaise: onRaiseBudget, onStop: onStop)
+                            TaskBudgetLine(budget: budget, onRaise: onRaiseBudget, cheaper: cheaper, onStop: onStop)
                         }
                         if stoppedWithoutHandIn, task.budget?.isStopped != true {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -2670,7 +2694,9 @@ private struct InProgressTaskCard: View {
 struct TaskBudgetLine: View {
     let budget: TaskBudget
     /// Raise the limit to this many dollars; nil: can't from here.
-    var onRaise: ((Double) -> Void)? = nil
+    var onRaise: ((Double, TaskSize?) -> Void)? = nil
+    /// ... and go on with a smaller model, when there's one.
+    var cheaper: TaskModels.Choice? = nil
     var onStop: (() -> Void)? = nil
 
     private var tint: Color {
@@ -2705,8 +2731,15 @@ struct TaskBudgetLine: View {
                 HStack(spacing: 6) {
                     if let onRaise {
                         Button(String(format: NSLocalizedString("Add %@", comment: "task budget: button; %@ = dollars"),
-                                      ModelSpend.dollarText(budget.step))) { onRaise(Self.raised(budget)) }
+                                      ModelSpend.dollarText(budget.step))) { onRaise(Self.raised(budget), nil) }
                             .buttonStyle(.borderedProminent)
+                        if let cheaper {
+                            Button(String(format: NSLocalizedString("Add %1$@ on %2$@", comment: "task budget: button; dollars, then a model's name"),
+                                          ModelSpend.dollarText(budget.step), cheaper.model)) {
+                                onRaise(Self.raised(budget), cheaper.size)
+                            }
+                            .help(NSLocalizedString("Go on with a smaller model, which costs less.", comment: "task budget"))
+                        }
                     }
                     if let onStop {
                         Button(NSLocalizedString("Stop", comment: "task budget: button"), action: onStop)
@@ -3061,6 +3094,9 @@ private struct TestingTaskCard: View {
     /// Answer the question its assignee asked while landing it.
     var onAnswer: (UUID?, String, [DroppedFile]) async -> Bool = { _, _, _ in false }
     var attachmentLimit: Int? = nil
+    /// Checks sent it back as often as they may: a size up to try it on.
+    var stronger: TaskModels.Choice? = nil
+    var onStronger: ((TaskSize) -> Void)? = nil
     /// The card's menu (built by the column).
     var menu: [CardMenuItem] = []
     @State private var hovering = false
@@ -3249,6 +3285,12 @@ private struct TestingTaskCard: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if let stronger, let onStronger {
+                    Button(String(format: NSLocalizedString("Try on %@", comment: "task card: send it back to the agent on this model"),
+                                  stronger.model)) { onStronger(stronger.size) }
+                        .controlSize(.small)
+                        .help(NSLocalizedString("Send what the check found back to the agent, on a stronger model.", comment: "task card"))
+                }
                 if let budget = task.budget { TaskBudgetLine(budget: budget) }
                 HStack(spacing: 6) {
                     ViewThatFits(in: .horizontal) {
@@ -3363,6 +3405,8 @@ struct TaskEditorSheet: View {
     var offersChecks = true
     /// ... and has budgets.
     var offersBudgets = true
+    /// ... and sizes.
+    var offersSizes = true
     /// Save with attachment changes — the task, files to attach, attachments
     /// to take off, and what to do once they're saved — instead of `onSave`,
     /// when there are any. nil: attaching isn't offered here (the files
@@ -3755,6 +3799,17 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(TaskChecking.explanation)
+        }
+        if offersSizes, TaskModels.tools.contains(task.tool) {
+        Picker(NSLocalizedString("Size", comment: "task size preference"), selection: $task.size) {
+            Text(NSLocalizedString("Agent's own model", comment: "task size preference")).tag(TaskSize?.none)
+            ForEach(TaskSize.allCases, id: \.self) { s in
+                Text((selectedProfile?.models ?? .appDefault).label(task.tool, s)).tag(TaskSize?.some(s))
+            }
+        }
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help(TaskSize.explanation)
         }
         if offersBudgets {
         Picker(NSLocalizedString("Budget", comment: "task budget preference"), selection: Binding(
@@ -4224,10 +4279,12 @@ enum TaskCardsPreview {
         }
         func running(_ t: CodingTask, _ s: SessionBucket = .working) -> InProgressTaskCard {
             InProgressTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", status: s, onOpen: {},
-                               onRaiseBudget: { _ in }, onStop: {})
+                               onRaiseBudget: { _, _ in }, cheaper: .init(size: .medium, model: "sonnet"), onStop: {})
         }
         func review(_ t: CodingTask) -> TestingTaskCard {
-            TestingTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", onOpen: {})
+            TestingTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", onOpen: {},
+                            stronger: t.check?.phase == .failed ? .init(size: .large, model: "opus") : nil,
+                            onStronger: { _ in })
         }
         let v = HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 10) {
@@ -4240,10 +4297,11 @@ enum TaskCardsPreview {
                 running(task("Tidy the release scripts", dollars: 2, uncounted: true))
                 review(task("Fix the login redirect", dollars: 5, output: 90_000, check: .passed))
                 review(task("Cache the search results", check: .running))
+                review(task("Speed up the nightly import", check: .failed))
             }.frame(width: 260)
         }
         .padding(18)
-        return (AnyView(v), NSSize(width: 580, height: 640))
+        return (AnyView(v), NSSize(width: 580, height: 720))
     }
 }
 #endif

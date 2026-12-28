@@ -742,7 +742,9 @@ struct CodingBoardScreen: View {
                 recall: { controller.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                 retryLanding: { controller.taskCommand($0, "retry-landing") },
                 check: { controller.taskCommand($0, "check", body: ["run": $1]) },
-                setBudget: { controller.taskCommand($0, "budget", body: $1.map { ["dollars": $0] } ?? [:]) },
+                setBudget: { controller.setTaskBudget($0, $1, $2) },
+                    setSize: { controller.setTaskSize($0, $1, sendBack: $2) },
+                    offersSizes: { controller.sizesTasks },
                     offersBudgets: { controller.hostHasBudgets },
                     offersChecks: { controller.checksTasks }),
             sessionStore: controller.sessionStore)

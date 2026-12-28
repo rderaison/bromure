@@ -5284,3 +5284,12 @@
 "%@ tokens have no known price and don't count toward the budget" = "%@ 個 token 沒有已知價格，不計入預算";
 "Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "依模型的定價計算。使用訂閱時，這不是帳單，只是參考。";
 "When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "任務用到此金額後，代理會停止，卡片會詢問您。依模型定價計算，訂閱也是如此。";
+"Small" = "小";
+"Large" = "大";
+"Agent's own model" = "代理自己的模型";
+"The model a task's agent starts on, by the task's size. Leave one empty to use the agent's own model." = "任務的代理啟動時使用的模型，取決於任務大小。留空則使用代理自己的模型。";
+"Task sizes: %@" = "任務大小：%@";
+"Add %1$@ on %2$@" = "增加 %1$@，改用 %2$@";
+"Go on with a smaller model, which costs less." = "改用較小、較便宜的模型繼續。";
+"Try on %@" = "用 %@ 再試";
+"Send what the check found back to the agent, on a stronger model." = "將檢查發現的問題交還給代理，並改用更強的模型。";

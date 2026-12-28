@@ -24,7 +24,10 @@ struct TaskCheckTests {
 
         /// Called before each guest command that isn't the check's own.
         var onOther: (() -> Void)?
+        /// Answers guest commands instead of a shell.
+        var answer: ((String) -> String)?
         func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String {
+            if let answer { return answer(command) }
             if !command.contains(".bromure/checks/") { onOther?() }
             let home = home
             return try await Task.detached { try TaskCheckTests.shell(command, home: home) }.value

@@ -95,7 +95,8 @@ extension Profile {
     /// with `taskCheck` also says the host can check tasks at all.
     var taskRowFields: [String: Any] {
         ["taskFinish": (taskFinish ?? TaskFinish.appDefault).rawValue,
-         "taskCheck": taskCheck ?? TaskChecking.appDefault]
+         "taskCheck": taskCheck ?? TaskChecking.appDefault,
+         "taskModels": models.row]
     }
 
     /// The same, read back into a client's mirrored workspace. An older host
@@ -104,7 +105,11 @@ extension Profile {
     mutating func applyTaskFields(from row: [String: Any]) {
         taskFinish = (row["taskFinish"] as? String).flatMap(TaskFinish.init(rawValue:)) ?? .merge
         taskCheck = row["taskCheck"] as? Bool
+        taskModels = row["taskModels"] as? [String: [String: String]]
     }
+
+    /// The model of each task size here.
+    var models: TaskModels { taskModels.map { TaskModels($0) } ?? .appDefault }
 }
 
 /// What a check answered.

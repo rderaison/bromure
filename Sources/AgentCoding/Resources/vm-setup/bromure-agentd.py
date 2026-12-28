@@ -5755,7 +5755,7 @@ def _grok_legacy_settings_remove(workdir, name, shim):
 
 
 def _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=False,
-                     task=False, background=False, base="", host_flags="",
+                     task=False, background=False, base="", host_flags="", model="",
                      review=False):
     _ensure_seed_current()
     if prompt_b64 == "-":
@@ -5816,6 +5816,7 @@ def _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=False,
     if not yolo and host_flags:
         flags = host_flags.strip()
     if task:
+        flags += _model_flag(tool, model)
         flags += _task_mcp_setup(branch, tool, wt_dir)
     if review:
         _review_mcp_setup(tool, wt_dir)
@@ -5897,8 +5898,18 @@ _RESUME_FLAGS = {
 }
 
 
+def _model_flag(tool, model):
+    """The host's model for this launch (a task's size), as a flag; "" for
+    none, an agent without one, or anything but a plain model name (the
+    flags are word-split by the shell, unquoted)."""
+    if tool not in ("claude", "codex") or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}", model or ""):
+        return ""
+    return " --model " + model
+
+
 def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
-                 resume=False):
+                 resume=False, model=""):
     """Coding-board review feedback: reopen an agent tab in an EXISTING
     worktree checkout (no new worktree) with a follow-up prompt. Yolo —
     a task run is unattended until its next review. The host only sends
@@ -5919,7 +5930,8 @@ def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
         worktree_err("task-resume: no worktree checkout for %s" % branch)
         return
     env = {"BROMURE_AC_WT_TOOL": tool, "BROMURE_AC_WT_PROMPT": prompt_b64}
-    flags = _YOLO_FLAGS.get(tool, "") + _task_mcp_setup(branch, tool, wt_dir)
+    flags = (_YOLO_FLAGS.get(tool, "") + _model_flag(tool, model)
+             + _task_mcp_setup(branch, tool, wt_dir))
     _delegation_mcp_setup(tool, wt_dir)
     if resume and _RESUME_FLAGS.get(tool):
         # Resume flags FIRST (codex's is a subcommand).
@@ -6235,15 +6247,18 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
     _bg(_wait)
 
 
-def _automation_run(cwd, slug, display, tool, prompt_b64, mode="", base=""):
+def _automation_run(cwd, slug, display, tool, prompt_b64, mode="", base="",
+                    model=""):
     _RUN_CTX.slug = slug
     try:
-        _automation_run_body(cwd, slug, display, tool, prompt_b64, mode, base)
+        _automation_run_body(cwd, slug, display, tool, prompt_b64, mode, base,
+                             model)
     finally:
         _RUN_CTX.slug = None
 
 
-def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base=""):
+def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base="",
+                         model=""):
     """Automation fire: a worktree when cwd is inside a git repo, a plain
     agent tab otherwise (the host can't tell — the guest decides here).
     Unattended, so the agent launches in yolo mode (no trust/permission
@@ -6281,7 +6296,7 @@ def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base="")
                 return
         _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=True,
                          task=(mode == "task"), base=start,
-                         review=(mode == "review"))
+                         review=(mode == "review"), model=model)
     elif mode == "task":
         # A plain tab has no branch, so the card could never leave In
         # Progress — refuse instead of degrading silently.
@@ -7785,10 +7800,11 @@ def _dispatch_command(action, arg):
         # ("task" = coding-board task -> the run gets the board MCP tools).
         # Optional 7th (base64): the commit / origin ref a review run's
         # worktree starts from.
-        f = _fields(arg, 7)
+        # Optional 8th (base64): the model a task's agent starts on.
+        f = _fields(arg, 8)
         _bg(_automation_run, _b64d(f[0]), _b64d(f[1]), _b64d(f[2]),
             _b64d(f[3]), f[4], _b64d(f[5]) if f[5] else "",
-            _b64d(f[6]) if f[6] else "")
+            _b64d(f[6]) if f[6] else "", _b64d(f[7]) if f[7] else "")
     elif action == "automation-finish":
         f = _fields(arg, 1)
         _bg(_automation_finish, _b64d(f[0]))
@@ -7806,9 +7822,11 @@ def _dispatch_command(action, arg):
         # follow-up prompt. Fields 1-5 base64, field 6 the raw prompt b64.
         # Optional 7th, raw: "continue" — resume the agent's own
         # conversation (landing an approved task) instead of a fresh one.
-        f = _fields(arg, 7)
+        # Optional 8th (base64): the model it runs on.
+        f = _fields(arg, 8)
         _bg(_task_resume, _b64d(f[0]), _b64d(f[1]), _b64d(f[2]),
-            _b64d(f[3]), _b64d(f[4]), f[5], f[6] == "continue")
+            _b64d(f[3]), _b64d(f[4]), f[5], f[6] == "continue",
+            _b64d(f[7]) if f[7] else "")
     elif action == "worktree-merge":
         # Optional 6th field: merge mode ("merge" default, "squash");
         # optional 7th: autonomy ("ask" default, "auto" = board merges,

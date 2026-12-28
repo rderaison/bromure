@@ -4896,3 +4896,12 @@
 "%@ tokens have no known price and don't count toward the budget" = "%@ tokens have no known price and don't count toward the budget";
 "Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick.";
 "When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription.";
+"Small" = "Small";
+"Large" = "Large";
+"Agent's own model" = "Agent's own model";
+"The model a task's agent starts on, by the task's size. Leave one empty to use the agent's own model." = "The model a task's agent starts on, by the task's size. Leave one empty to use the agent's own model.";
+"Task sizes: %@" = "Task sizes: %@";
+"Add %1$@ on %2$@" = "Add %1$@ on %2$@";
+"Go on with a smaller model, which costs less." = "Go on with a smaller model, which costs less.";
+"Try on %@" = "Try on %@";
+"Send what the check found back to the agent, on a stronger model." = "Send what the check found back to the agent, on a stronger model.";

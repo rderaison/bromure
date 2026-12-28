@@ -46,6 +46,7 @@ SHARED = [
     "CodingTasks.swift",
     "TaskCheck.swift",          # a task's check (CodingTasks)
     "TaskBudget.swift",         # a task's budget (CodingTasks)
+    "TaskSize.swift",           # and its size
     "ModelUsage.swift",         # its tokens
     "ModelPrices.swift",        # and dollars
     "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)

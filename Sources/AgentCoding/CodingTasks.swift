@@ -218,6 +218,10 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     var check: TaskCheck? = nil
     /// What it may spend, and spent (see TaskBudget.swift). nil: no limit.
     var budget: TaskBudget? = nil
+    /// How much model it needs (see TaskSize.swift). nil: its agent's own.
+    var size: TaskSize? = nil
+    /// The model its agent was last started on; nil: the agent's own.
+    var launchedModel: String? = nil
 
     /// Waiting to start: in the Backlog (or Planning), and no start being
     /// checked. A start captures the card's workspace while it is still in
@@ -1003,6 +1007,8 @@ final class CodingTaskStore {
             // before it, or from a client that doesn't know budgets, would
             // take it away.
             t.budget = tasks[i].budget
+            t.size = tasks[i].size   // likewise (`setSize`)
+            t.launchedModel = tasks[i].launchedModel
             let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
             Self.settleComments(before: tasks[i], after: &t)
@@ -1015,6 +1021,7 @@ final class CodingTaskStore {
             t.attachments = nil
             t.check = nil
             t.budget = TaskBudget.merged(edited: t.budget, stored: nil)
+            t.launchedModel = nil
             tasks.insert(t, at: 0)
         }
         save()
@@ -3570,8 +3577,9 @@ final class CodingTaskEngine {
             // input is up.
             let brief = Self.prompt(for: current, attached: staged.paths, notAttached: staged.failed)
             let typedBrief = AgentPaneProbe.typesOpeningMessage(current.tool) ? brief : nil
+            let model = self.model(for: current)
             let args = Self.launchArgs(guestPath: guestPath, slug: slug, task: current,
-                                       brief: typedBrief == nil ? brief : "")
+                                       brief: typedBrief == nil ? brief : "", model: model)
             // Checks passed: In Progress, on the branch the launch makes.
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
@@ -3583,6 +3591,7 @@ final class CodingTaskEngine {
                 $0.startingAt = nil
                 $0.lastError = nil
                 $0.pendingRefusal = nil   // an earlier run's
+                $0.launchedModel = model
             }
             guard delegate.automationWorktreeCommand(
                 profileNameOrID: profileID.uuidString, action: "run", args: args) else {
@@ -3606,8 +3615,9 @@ final class CodingTaskEngine {
     }
 
     /// The guest worktree-run's arguments for a task's launch.
-    nonisolated static func launchArgs(guestPath: String, slug: String, task: CodingTask, brief: String) -> [String] {
-        [guestPath, slug, task.title, task.tool.rawValue, brief, "task"]
+    nonisolated static func launchArgs(guestPath: String, slug: String, task: CodingTask, brief: String,
+                                       model: String? = nil) -> [String] {
+        [guestPath, slug, task.title, task.tool.rawValue, brief, "task"] + (model.map { ["", $0] } ?? [])
     }
 
     /// Copy a task's attached files into its workspace (the drop folder, as
@@ -4469,7 +4479,7 @@ final class CodingTaskEngine {
             $0.explicitHandIn = true   // feedbackPrompt carries the directives
             $0.turnEndedAt = nil
         }
-        if await deliverToConversation(taskID, branch: branch, text: feedback) {
+        if await deliverToConversation(taskID, branch: branch, text: feedback, atRest: true) {
             markCommentsSent(taskID, ids)
             BACDebug.log("tasks", "“\(task.title)”: \(unsent.count) comment(s) sent back")
         } else {
@@ -4505,7 +4515,9 @@ final class CodingTaskEngine {
     /// first. A tab that can't be asked is never killed on a guess. True
     /// once delivered: typed into the running agent. Failures put their
     /// reason in `lastError`; a delivery clears a stale one.
-    func deliverToConversation(_ taskID: UUID, branch: String, text: String) async -> Bool {
+    /// `atRest`: the agent is known to be between turns, so it may be moved
+    /// to the task's model first (`closeForOtherModel`).
+    func deliverToConversation(_ taskID: UUID, branch: String, text: String, atRest: Bool = false) async -> Bool {
         guard let delegate, let task = store.task(taskID) else { return false }
         let profileID = task.profileID
         let run = Self.runMark(task)
@@ -4515,7 +4527,12 @@ final class CodingTaskEngine {
         // Stopped while the tab was probed: nothing is typed for it.
         guard stillRun(taskID, run) else { return false }
         let ok: Bool
-        switch AgentPaneProbe.route(window: idx, state: state) {
+        var route = AgentPaneProbe.route(window: idx, state: state)
+        if atRest, case .type = route, await closeForOtherModel(task, branch: branch) {
+            guard stillRun(taskID, run) else { return false }
+            route = .relaunch(closeWindow: nil)
+        }
+        switch route {
         case .type:
             // By the task's branch, re-checked in the guest right before each
             // keystroke batch: the index probed a moment ago may be another
@@ -4615,6 +4632,7 @@ final class CodingTaskEngine {
             delegate.agentSessionStore.setArchived(sid, false)
         }
         let typed = AgentPaneProbe.typesOpeningMessage(task.tool)
+        let model = store.task(taskID).flatMap { self.model(for: $0) }
         // Last look before the agent is launched (and the archived session
         // brought back for it, above).
         guard stillRun(taskID, run) else {
@@ -4624,10 +4642,11 @@ final class CodingTaskEngine {
         guard delegate.automationWorktreeCommand(
             profileNameOrID: profileID.uuidString, action: "task-resume",
             args: [root, branch, store.task(taskID)?.parentBranch ?? "",
-                   task.title, task.tool.rawValue, typed ? "" : prompt, "continue"]) else {
+                   task.title, task.tool.rawValue, typed ? "" : prompt, "continue"] + (model.map { [$0] } ?? [])) else {
             fail(NSLocalizedString("Couldn't reach the workspace — is it running?", comment: "task start"))
             return false
         }
+        store.mutate(taskID) { $0.launchedModel = model }
         // The message rides the launch for agents that take one on their
         // command line: delivered once the agent is seen up. Kimi gets it
         // typed in once its input is ready.
@@ -4785,6 +4804,12 @@ final class CodingTaskEngine {
     nonisolated static func killShellTabCommand(branch: String) -> String {
         PaneTypeGuard.prelude(.task(branch: branch, foreground: .shell))
             + "if _bg; then tmux kill-window -t \"$_bt\"; fi"
+    }
+
+    /// Close the task's tab with its agent in it (it's resumed in another).
+    nonisolated static func closeAgentTabCommand(branch: String) -> String {
+        PaneTypeGuard.prelude(.task(branch: branch, foreground: .agent))
+            + "if _bg; then tmux kill-window -t \"$_bt\" && echo closed; fi"
     }
 
     /// Wait until the pane shows something and stops changing (two equal
@@ -4948,7 +4973,7 @@ final class CodingTaskEngine {
     /// the branch; a missing branch or repository is reported on the task
     /// with `restartNeeded` (the page then offers Start over) instead of
     /// failing silently inside the guest.
-    func resumeSession(_ taskID: UUID) {
+    func resumeSession(_ taskID: UUID, atRest: Bool = false) {
         guard let task = store.task(taskID),
               task.stage == .inProgress || task.stage == .testing || task.stage == .done,
               let branch = task.branch ?? task.branchSlug.map({ "wt/" + $0 }) else { return }
@@ -4984,7 +5009,9 @@ final class CodingTaskEngine {
             }
             let text = !unsent.isEmpty ? Self.feedbackPrompt(comments: unsent)
                 : alive ? Self.nudgePrompt : Self.resumePrompt(for: task)
-            guard await self.deliverToConversation(taskID, branch: branch, text: text) else { return }
+            guard await self.deliverToConversation(
+                taskID, branch: branch, text: text,
+                atRest: atRest || task.turnEndedAt != nil || task.stage != .inProgress) else { return }
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
                 $0.startedAt = Date()   // restart the session-gone clock

@@ -55,15 +55,19 @@ extension CodingTaskEngine {
     }
 
     /// The user's limit for a task (nil: none). Raised above what a stopped
-    /// task spent, its agent goes on where it was. False: not a limit.
+    /// task spent, its agent goes on where it was, on `size`'s model when one
+    /// is given. False: not a limit.
     @discardableResult
-    func setBudget(_ taskID: UUID, dollars: Double?) -> Bool {
+    func setBudget(_ taskID: UUID, dollars: Double?, size: TaskSize? = nil) -> Bool {
         guard let t = store.task(taskID) else { return false }
         if let dollars, !(dollars.isFinite && TaskBudget.range.contains(dollars)) { return false }
+        if let size { store.mutate(taskID) { $0.size = size } }
         let wasStopped = t.budget?.isStopped == true
         store.mutate(taskID) { $0.budget = TaskBudget.merged(edited: dollars.map { TaskBudget(dollars: $0) }, stored: $0.budget) }
         syncBudgets()
-        if wasStopped, t.stage == .inProgress, store.task(taskID)?.budget?.isStopped != true { resumeSession(taskID) }
+        if wasStopped, t.stage == .inProgress, store.task(taskID)?.budget?.isStopped != true {
+            resumeSession(taskID, atRest: true)   // its turn was refused
+        }
         return true
     }
 }

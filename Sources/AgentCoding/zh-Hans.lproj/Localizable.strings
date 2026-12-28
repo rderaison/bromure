@@ -5281,3 +5281,12 @@
 "%@ tokens have no known price and don't count toward the budget" = "%@ 个 token 没有已知价格，不计入预算";
 "Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "按模型的标价计算。使用订阅时，这不是账单，只是参考。";
 "When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "任务用到此金额后，智能体会停止，卡片会询问您。按模型标价计算，订阅也是如此。";
+"Small" = "小";
+"Large" = "大";
+"Agent's own model" = "智能体自己的模型";
+"The model a task's agent starts on, by the task's size. Leave one empty to use the agent's own model." = "任务的智能体启动时使用的模型，取决于任务大小。留空则使用智能体自己的模型。";
+"Task sizes: %@" = "任务大小：%@";
+"Add %1$@ on %2$@" = "增加 %1$@，改用 %2$@";
+"Go on with a smaller model, which costs less." = "改用更小、更便宜的模型继续。";
+"Try on %@" = "用 %@ 再试";
+"Send what the check found back to the agent, on a stronger model." = "将检查发现的问题交还给智能体，并改用更强的模型。";

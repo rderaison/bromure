@@ -5283,3 +5283,12 @@
 "%@ tokens have no known price and don't count toward the budget" = "%@ tokens no tienen precio conocido y no cuentan para el presupuesto";
 "Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick." = "Se cuenta a los precios de lista de los modelos. Con una suscripción no es una factura, sino una referencia.";
 "When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription." = "Cuando la tarea ha usado esta cantidad, su agente se detiene y la tarjeta te pregunta. Se cuenta a los precios de lista de los modelos, también con una suscripción.";
+"Small" = "Pequeña";
+"Large" = "Grande";
+"Agent's own model" = "Modelo propio del agente";
+"The model a task's agent starts on, by the task's size. Leave one empty to use the agent's own model." = "El modelo con el que empieza el agente de una tarea, según el tamaño de la tarea. Déjalo vacío para usar el modelo propio del agente.";
+"Task sizes: %@" = "Tamaños de tarea: %@";
+"Add %1$@ on %2$@" = "Añadir %1$@ con %2$@";
+"Go on with a smaller model, which costs less." = "Continuar con un modelo más pequeño, que cuesta menos.";
+"Try on %@" = "Probar con %@";
+"Send what the check found back to the agent, on a stronger model." = "Devolver al agente lo que encontró la revisión, con un modelo más potente.";

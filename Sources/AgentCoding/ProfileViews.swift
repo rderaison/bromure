@@ -1568,6 +1568,7 @@ struct ProfileEditorView: View {
             taskFinishPicker
 
             taskCheckPicker
+            taskModelRows
 
             kimiApprovalsPicker
 
@@ -1700,6 +1701,43 @@ struct ProfileEditorView: View {
             } label: { label }
             .pickerStyle(.menu)
         }
+    }
+
+    /// The model each task size means, by agent: the app's choice, in
+    /// Preferences.
+    @ViewBuilder
+    private var taskModelRows: some View {
+        if draft.id == ProfileStore.templateID {
+            ForEach(TaskModels.tools, id: \.self) { tool in
+                LabeledContent {
+                    HStack(spacing: 6) {
+                        ForEach(TaskSize.allCases, id: \.self) { size in
+                            TextField(size.label, text: taskModel(tool, size),
+                                      prompt: Text(size.label))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 110)
+                                .help(size.label)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(String(format: NSLocalizedString("Task sizes: %@", comment: "task size preference; %@ = agent name"), tool.displayName))
+                        InfoTip(verbatim: TaskSize.explanation)
+                    }
+                }
+            }
+        }
+    }
+
+    private func taskModel(_ tool: Profile.Tool, _ size: TaskSize) -> Binding<String> {
+        Binding(get: { draft.taskModels?[tool.rawValue]?[size.rawValue]
+                        ?? TaskModels.defaults[tool.rawValue]?[size.rawValue] ?? "" },
+                set: {
+                    var m = TaskModels(draft.taskModels)
+                    m.set(tool, size, $0)
+                    draft.taskModels = m.chosen
+                })
     }
 
     /// How much Kimi Code asks before acting in this workspace. Never Ask

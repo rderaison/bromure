@@ -3943,7 +3943,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         guard let engine = self?.acDelegate?.codingTaskEngine else { return }
                         run ? engine.checkNow(id) : engine.skipCheck(id)
                     },
-                    setBudget: { [weak self] in self?.acDelegate?.codingTaskEngine.setBudget($0, dollars: $1) }),
+                    setBudget: { [weak self] in self?.acDelegate?.codingTaskEngine.setBudget($0, dollars: $1, size: $2) },
+                    setSize: { [weak self] in self?.acDelegate?.codingTaskEngine.setSize($0, $1, sendBack: $2) }),
                 sessionStore: delegate.homeSessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []

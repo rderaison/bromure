@@ -45,6 +45,8 @@
     "Sources/AgentCoding/TaskCheck.swift",
     "Sources/AgentCoding/TaskBudget.swift",
     "Sources/AgentCoding/CodingTaskBudget.swift",
+    "Sources/AgentCoding/TaskSize.swift",
+    "Sources/AgentCoding/CodingTaskSize.swift",
     "Sources/AgentCoding/ModelUsage.swift",
     "Sources/AgentCoding/ModelPrices.swift",
     "Sources/AgentCoding/Mitm/ModelSpendLedger.swift",
