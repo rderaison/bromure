@@ -65,6 +65,23 @@ no space. With one it's a second image, sharing its blocks on btrfs or XFS;
 elsewhere it takes the image's size again (several GB), and it isn't kept
 when there's no room for it.
 
+### Suspending needs room for the workspace's memory
+
+A suspend writes all of the guest's memory to disk, and one that ran out of
+room partway ended the VM. It's now refused unless the memory fits (and that
+of other workspaces being suspended at the same time), with the VM left
+running and the reason in the reply; before, 1 GB free was enough to try. When
+the daemon stops, a workspace or cluster machine that can't be suspended is
+shut down cleanly instead, with its usual time to power off.
+
+### A stopped workspace's proposals and notes go with it
+
+As on macOS, a stop or a suspend clears the policy advisor's pending
+proposals, the notes telling agents what was blocked, the sandbox status, and
+the stand-in keys for subscription sign-ins. They used to stay until the
+daemon restarted, so a workspace started again could show the last session's
+proposals, or not tell an agent about a block it had told the last one about.
+
 ### Coding tasks: attached files, hand-ins, Cancel
 
 A task takes files (20 at most), kept in `task-attachments` beside the

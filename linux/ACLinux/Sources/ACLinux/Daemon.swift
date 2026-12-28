@@ -288,6 +288,9 @@ public actor Daemon {
     var bootClock: [String: ContinuousClock.Instant] = [:]
     /// VMs whose suspend (RAM snapshot) is being written.
     var suspending: Set<String> = []
+    /// What each suspend under way writes for its guest's memory, in bytes
+    /// (suspendRefusal: two at once must both fit).
+    var suspendBytes: [String: UInt64] = [:]
     /// A stop asked for while the VM's boot had nothing to stop yet: the VM
     /// is stopped the way asked once it's up (macOS: BootsInFlight's pendingStops).
     var pendingStops: [String: String] = [:]
@@ -1417,11 +1420,13 @@ public actor Daemon {
 
     /// Suspend: a full snapshot of the running VM (its virtiofsds' state with
     /// it), its two disks' identities recorded, then the VM ends suspended.
-    /// The RAM snapshot needs room: below the free-space floor the suspend
-    /// is refused (409, why) before anything is touched, and the VM keeps
-    /// running (macOS: stopSession's floor check).
+    /// The RAM snapshot needs room: below the free-space floor, or without
+    /// room for all of the guest's memory, the suspend is refused (409, why)
+    /// before anything is touched, and the VM keeps running (macOS:
+    /// stopSession's floor check, and its resume after a snapshot that ran
+    /// out of room: Firecracker's can't be resumed, so it's never begun).
     // @port UbuntuSandboxVM.suspend() h=f3b02b7d4a7d5afb @132bb730
-    // partial: same free-space floor refusal. No tabs.json save (resume keeps the guest's tmux). Snapshot failure is a 500, not resume-and-keep-running
+    // partial: the refusal also counts the guest's memory, as a snapshot that fails partway ends the VM (a 500). No tabs.json save (resume keeps the guest's tmux)
     // @port ACAppDelegate.stopSession(_: Profile.ID, action: Profile.CloseAction) / case .suspend: h=d7733ab22c876c3d @d3ebbda2
     // partial: refusal logged and returned as 409, no alert
     // @port ACAppDelegate.reportSuspendRefused(name: String, _: String) h=9f3a4453d066bea6 @d3ebbda2
@@ -1429,13 +1434,18 @@ public actor Daemon {
         guard let l = live[rec.id] else {
             return .error(409, "VM '\(rec.name)' is \(rec.state.rawValue)", ["state": .string(rec.state.rawValue)])
         }
-        if let why = Self.suspendRefusal(vmDir: vmDir(rec.id), floor: floor) {
+        let memory = UInt64(max(0, l.config.memoryMiB)) << 20
+        if let why = Self.suspendRefusal(vmDir: vmDir(rec.id), floor: floor, memory: memory, others: othersSuspendBytes()) {
             FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': suspend refused: \(why)\n".utf8))
             return .error(409, why)
         }
         explicitStops.insert(rec.id)
         suspending.insert(rec.id)
-        defer { suspending.remove(rec.id) }
+        suspendBytes[rec.id] = memory
+        defer {
+            suspending.remove(rec.id)
+            suspendBytes[rec.id] = nil
+        }
         let dir = snapshotDir(rec.id)
         try? FileManager.default.removeItem(atPath: dir)
         do {
@@ -1446,21 +1456,47 @@ public actor Daemon {
             // Its shared folders too: a resume against another set is refused.
             try Self.writeSnapshotShares(Self.launchedShares(l.config), dir: dir)
         } catch {
-            // A VM the snapshot ended (a refusal past the rings' stop) is
-            // stopped: no half state is kept.
-            if live[rec.id] == nil { try? FileManager.default.removeItem(atPath: dir) } else { explicitStops.remove(rec.id) }
-            return .error(500, "Suspend failed: \(error)")
+            // Measured before the partial snapshot goes: deleting it frees
+            // the very space whose lack failed the save.
+            let full = (try? EphemeralDisk.checkDiskSpace(at: vmDir(rec.id), minimumFreeBytes: floor)) == nil
+            // No half state is kept, whether the VM runs on or ended (a
+            // refusal past the rings' stop).
+            try? FileManager.default.removeItem(atPath: dir)
+            if case .stopped(let info) = await l.machine.state {
+                await vmStopped(rec.id, info)
+            } else {
+                explicitStops.remove(rec.id)
+            }
+            return .error(500, "Suspend failed: \(error)" + (full ? " (the disk is almost full)" : ""))
         }
         await vmStopped(rec.id, await l.machine.waitUntilStopped())
         return ControlResponse(200, ["status": "suspended"])
     }
 
-    /// Why a suspend can't save its RAM snapshot under `vmDir` now (under
-    /// the free-space floor), or nil.
+    /// Why a suspend can't save its RAM snapshot under `vmDir` now, or nil:
+    /// under the free-space floor, or without room for `memory` (the guest's,
+    /// written whole) beside what `others` being saved have left to write.
     // @port-skip linux-only: stopSession's suspend floor check, testable
-    static func suspendRefusal(vmDir: String, floor: UInt64 = EphemeralDisk.minimumFreeBytes) -> String? {
+    static func suspendRefusal(vmDir: String, floor: UInt64 = EphemeralDisk.minimumFreeBytes,
+                               memory: UInt64 = 0, others: UInt64 = 0) -> String? {
         do { try EphemeralDisk.checkDiskSpace(at: vmDir, minimumFreeBytes: floor) } catch { return error.localizedDescription }
+        // A little over, for the device state and the filesystem's own blocks.
+        let need = memory + others + (memory > 0 ? 64 << 20 : 0)
+        do { try EphemeralDisk.checkDiskSpace(at: vmDir, minimumFreeBytes: need) } catch {
+            return error.localizedDescription + " Suspending saves the workspace's \(memory >> 20) MB of memory"
+                + (others > 0 ? ", and other workspaces are being suspended." : ".")
+        }
         return nil
+    }
+
+    /// What the suspends under way have still to write for their guests' memory.
+    // @port-skip linux-only: suspendRefusal's `others`
+    private func othersSuspendBytes() -> UInt64 {
+        suspendBytes.reduce(0) { sum, e in
+            var st = stat()
+            let written = stat(snapshotDir(e.key) + "/vm.mem", &st) == 0 ? UInt64(max(0, st.st_blocks)) * 512 : 0
+            return sum + (e.value > written ? e.value - written : 0)
+        }
     }
 
     /// The snapshot in `dir` still pairs with the VM's disks and folders
@@ -1655,9 +1691,9 @@ public actor Daemon {
     // @port ACAppDelegate.suspendProfile(_: Profile.ID) h=9aa598e2c097d5df @d3ebbda2
     // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onStopVM h=1ba6936f0333cca3 @d3ebbda2
     // @port ACAppDelegate.automationStopVM(idOrName: String, action: String) h=f9652ea3c5ef2297 @d3ebbda2
-    // partial: one 20 s shutdown grace for every VM (macOS gives cluster nodes and registries 60 s), see summary
+    // partial: a workspace's shutdown grace is 20 s (macOS 15 s), a cluster machine's 60 s (shutdownGrace)
     // @port ACAppDelegate.stopSession(_: Profile.ID, action: Profile.CloseAction) h=dcc197d77385d4a2 @d3ebbda2
-    // partial: action shutdown (machine.stop, 20 s)
+    // partial: action shutdown (machine.stop, shutdownGrace)
     // @port ACAppDelegate.stopSession(_: Profile.ID, action: Profile.CloseAction) / case .shutdown: h=bad5b6cc68b39aec @d3ebbda2
     // partial: DELETE /vms/<id> is the request (awaited, not fire-and-forget)
     // @port ACAppDelegate.requestStopSession(_: Profile.ID, action: Profile.CloseAction) h=3a7abc982669f3ec @d3ebbda2
@@ -2029,8 +2065,10 @@ public actor Daemon {
     /// A VM's state in the proxy, gone with the VM (finishStop) or with a
     /// launch that failed: its trace session, SSH keys, static and minted
     /// AWS keys (macOS: MitmEngine.unregister), prompt-injection policy,
-    /// swap map and kube trust, and its local engine route.
-    // partial: subscription bogus keys aren't unregistered at stop (only when an automation clone is destroyed, DaemonClones.swift); no browser/MCP bridge teardown here (owned by Live)
+    /// swap map and kube trust, its subscription stand-ins and its local
+    /// engine route; and what its session alone had: the sandbox's status,
+    /// the advisor's proposals, the steering's agents and notes.
+    // partial: no browser/MCP bridge teardown here (owned by Live), nor the plan streams' (finishStop's teardown)
     // @port ACAppDelegate.cleanupSessionRegistrations(for: Profile) h=57bb8ed973fe5696 @419a8ef59
     // partial: BinaryIdentityService.shared.dropBridge(pid)?.stop() at session teardown; no VZ listener to remove
     // @port BinaryIdentityService.detach(profileID: UUID, socketDevice: VZVirtioSocketDevice?) h=2557c1fe1aa481a4 @7a039834
@@ -2056,7 +2094,15 @@ public actor Daemon {
         await MainActor.run { GuestLinkRelay.shared.clear(pid) }
         // Fusion starts disengaged with the next session (macOS: unregister).
         mitm?.clearFusionEngaged(for: pid)
+        InferenceRepairProxy.shared.clearActiveModel(pid)
         InferenceRepairProxy.shared.setExternalEngine(pid, nil)
+        // Its subscription stand-ins: another workspace's request can't use
+        // them any more. The next launch (a resume too) registers its own.
+        mitm?.claudeStore.unregisterBogusKeys(for: pid)
+        mitm?.codexStore.unregisterBogusKeys(for: pid)
+        mitm?.grokStore.unregisterBogusKeys(for: pid)
+        mitm?.kimiStore.unregisterBogusKeys(for: pid)
+        mitm?.nousStore.unregisterBogusKeys(for: pid)
         // "Allow for the rest of the session" ends with the session, for every
         // consent broker, and the imported-key approvals and host-agent keys
         // with it (macOS: MitmEngine.unregister).
@@ -2080,6 +2126,14 @@ public actor Daemon {
         BinaryIdentityService.shared.dropBridge(pid)?.stop()
         // The kernel sentry's too (macOS: KernelSentryService.detach at teardown).
         KernelSentryService.shared.dropBridge(pid)?.closeChannel()
+        // After its channels: no late report refills it. A resumed guest is
+        // asked again (watchSandboxStatus, the binary gate).
+        GuestSandboxStatusStore.shared.reset(profileID: pid)
+        // The advisor's proposals, denials and package requests, and the
+        // steering's agents, unsent notes and "already told", are this
+        // session's: tab 2 of the next one is another agent.
+        OpenShellAdvisor.shared.reset(profileID: pid)
+        PolicySteering.shared.reset(profileID: pid)
         // The watchdog's window and baseline start over with the next session,
         // and no question holds the VM any more.
         AgentWatchdog.shared.reset(profileID: pid)
@@ -3074,7 +3128,7 @@ public actor Daemon {
     /// says (Ask and Run in the Background: suspend), and cluster machines
     /// suspended (theirs is always suspend), in parallel, for at most
     /// `budget` (inside the unit's TimeoutStopSec); a sign-in or rescue VM
-    /// is killed after.
+    /// is killed after. One that can't be suspended is shut down.
     // partial: bounded by the systemd stop budget; a VM still going after it is stopped, then killed (macOS: forceStop)
     // @port ACAppDelegate.drainRunningVMs() h=8a6454a5bf4582a2 @d3ebbda2
     func drainRunningVMs(budget: Duration = .seconds(80)) async {
@@ -3083,7 +3137,16 @@ public actor Daemon {
         FileHandle.standardError.write(Data("bromure-ac daemon: stopping: \(plan.count) workspace(s) by their close action\n".utf8))
         let drain = Task { [self] in
             await withTaskGroup(of: Void.self) { group in
-                for (rec, action) in plan { group.addTask { _ = await self.deleteVM(rec, action: action) } }
+                for (rec, action) in plan {
+                    group.addTask {
+                        let reply = await self.deleteVM(rec, action: action)
+                        // It can't keep running: a suspend refused (no room
+                        // for its memory) is a clean shutdown instead.
+                        guard action == "suspend", reply.status >= 400, await self.live[rec.id] != nil else { return }
+                        FileHandle.standardError.write(Data("bromure-ac daemon: '\(rec.name)': shutting down instead of suspending\n".utf8))
+                        _ = await self.deleteVM(rec, action: "shutdown")
+                    }
+                }
             }
         }
         // Whichever comes first: a stop that never returns doesn't hold the exit.

@@ -1,4 +1,5 @@
 import Foundation
+import Glibc
 import SandboxEngine
 import Testing
 @testable import ACLinux
@@ -41,5 +42,23 @@ struct DiskSpaceFloorTests {
         let why = try #require(Daemon.suspendRefusal(vmDir: dir, floor: .max))
         #expect(!why.isEmpty)
         #expect(Daemon.suspendRefusal(vmDir: dir, floor: 0) == nil)
+    }
+
+    /// Over the floor but without room for the guest's memory: refused too,
+    /// since a snapshot that runs out of room partway ends the VM. Another
+    /// suspend under way counts for what it has left to write.
+    @Test func aSuspendWithoutRoomForTheMemoryIsRefused() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let free = try #require(EphemeralDisk.freeBytes(at: dir))
+        let twice = free * 2
+        let why = try #require(Daemon.suspendRefusal(vmDir: dir, floor: 0, memory: twice))
+        #expect(why.contains("\(twice >> 20) MB of memory"))
+        #expect(Daemon.suspendRefusal(vmDir: dir, floor: 0, memory: 1 << 20) == nil)
+        #expect(Daemon.suspendRefusal(vmDir: dir, floor: 0, memory: 1 << 20, others: twice) != nil)
+        // Free means free to this user: not the blocks kept for root.
+        var fs = statvfs()
+        #expect(statvfs(dir, &fs) == 0)
+        let available = UInt64(fs.f_bavail) * UInt64(fs.f_frsize)
+        #expect(free <= available + (256 << 20))
     }
 }
