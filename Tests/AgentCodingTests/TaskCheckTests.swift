@@ -288,6 +288,27 @@ struct TaskCheckTests {
         r.engine.skipCheck(r.task.id)
     }
 
+    @Test("a checker deaf to TERM gets its 2 s under the guest's sh too, then is killed")
+    func stopWaitsUnderSh() async throws {
+        // Its `sleep 0.1` is gone by the time the stop looks again: a list
+        // with one PID gone must not end the wait (dash's `kill -0 a b` did).
+        let r = try rig(agent: "trap '' TERM; echo $$ > \"$HOME/deaf\"; while :; do sleep 0.1; done")
+        let run = UUID()
+        _ = try Self.shell(CodingTaskEngine.checkStartCommand(run: run, dir: r.task.worktreeDir!, tool: .claude,
+                                                              prompt: "VERDICT-W: PASS or FAIL"), home: r.home)
+        let deaf = r.home.appendingPathComponent("deaf")
+        await settle { (try? String(contentsOf: deaf, encoding: .utf8))?.hasSuffix("\n") == true }
+        let pid = try #require(Int32(try String(contentsOf: deaf, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let started = Date()
+        // As agentd runs it: /bin/sh -c.
+        _ = try Self.shell("exec /bin/sh -c " + CodingTaskEngine.shellQuote(CodingTaskEngine.checkStopCommand(run: run)),
+                           home: r.home)
+        #expect(Date().timeIntervalSince(started) >= 1.5)
+        await settle { kill(pid, 0) != 0 }
+        #expect(kill(pid, 0) != 0)
+    }
+
     @Test("a check under way when the app quit is followed again")
     func resumes() async throws {
         let r = try rig(agent: "sleep 1\n" + pass, on: nil)

@@ -416,7 +416,11 @@ extension CodingTaskEngine {
             + "t() { echo \"$1\"; for c in $(pgrep -P \"$1\" 2>/dev/null); do t \"$c\"; done; }; "
             + "l=$(t \"$p\"); [ -d /proc/self ] && l=\"$l $(pgrep -s \"$p\" 2>/dev/null)\"; "
             + "kill $l 2>/dev/null; i=0; "
-            + "while [ $i -lt 10 ] && kill -0 $l 2>/dev/null; do sleep 0.2; i=$((i+1)); done; "
+            // One by one: the guest's sh (dash) fails `kill -0 a b` when any
+            // of them is gone, which a list holds (what the TERM ended, a
+            // short-lived child), and the wait ended at once.
+            + "a() { for x in $l; do kill -0 \"$x\" 2>/dev/null && return 0; done; return 1; }; "
+            + "while [ $i -lt 10 ] && a; do sleep 0.2; i=$((i+1)); done; "
             + "kill -9 $l 2>/dev/null; fi; rm -rf \"$d\"; true"
     }
 }
