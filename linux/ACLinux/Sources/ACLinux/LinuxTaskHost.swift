@@ -5,6 +5,7 @@ import Foundation
 /// automationWorktreeCommand, profile(for:), unattendedLaunchRefusal and
 /// tabsModel(for:) are the session host's (LinuxSessionHost).
 extension LinuxSessionHost: CodingTaskHost, AutomationHost {
+    // @port ACAppDelegate.readyAgents(for: Profile.ID) h=2e49808478518a1f @09b2d21ad
     func readyAgents(for id: Profile.ID) -> [Profile.Tool] { profile(for: id).map(agentUpdateReadyTools) ?? [] }
 
     // MARK: The guest
