@@ -1,10 +1,26 @@
 ---
 title: "Supply-Chain Protection"
-description: "How Bromure Agentic Coding vets, rewrites, and blocks package installs before the agent ever sees them."
+titleTag: "How to stop AI coding agents from installing malicious packages"
+description: "Stop an AI coding agent from installing malicious packages: Bromure Agentic Coding checks each package on the host before the agent gets it."
 order: 9
 ---
 
 # Supply-Chain Protection
+
+## How do you stop an AI coding agent from installing malicious packages?
+
+To stop an AI coding agent from installing malicious packages, vet each package before it reaches the agent: hold back brand-new versions, block versions with known vulnerabilities or malware verdicts, and remove the install scripts that run code during installation. Bromure Agentic Coding does this on the host, in the proxy that all traffic from a sandboxed session passes through, so nothing running inside the agent's VM can loosen the rules.
+
+Bromure Agentic Coding checks downloads from npm, PyPI, Cargo, RubyGems, Maven Central, NuGet, Go modules, and Packagist. Each machine has its own policy, with four layers:
+
+1. **Age gate** (on by default, 2 days): versions younger than the cutoff are removed from the version listing, so the package manager installs the newest version that is old enough. The age gate covers npm, PyPI, Cargo, RubyGems, and Packagist.
+2. **OSV vulnerability check** (off by default): a version with a published advisory at or above the severity you choose is blocked, in all eight ecosystems.
+3. **Package filtering** (off by default, with your own socket.dev or Depi key): packages that the service flags as malware or compromised are blocked.
+4. **Install-script stripping** (off by default): the preinstall, install, postinstall, and prepare hooks are removed from npm tarballs in unpinned installs.
+
+A blocked download returns an HTTP 451 error that names the reason, so both the agent and you can see why an install failed. When an enabled reputation check cannot reach a verdict, the download waits for your decision instead of going through unchecked. Every package fetch appears in the Security Timeline.
+
+In December 2026, a malicious release of the zotero-mcp-server package was on PyPI for under four hours. With the age gate at its default 2-day minimum, that version never appeared in the version listing, so the package manager installed the previous release, and a request that named the malicious version directly was refused with HTTP 451 (see “Four hours on PyPI” on the Bromure blog, Dec 15, 2026).
 
 An autonomous coding agent installs packages constantly — scaffolding a project pulls in hundreds of dependencies without a human ever reading a name, let alone a changelog. That makes the package registry the single widest channel for hostile code to enter the sandbox: a typosquatted name, a freshly hijacked release, or a malicious `postinstall` script runs with the agent's full permissions the moment `npm install` finishes. Bromure Agentic Coding treats every package fetch as untrusted input and applies a per-machine policy to it on the host, before a single byte reaches the VM.
 
