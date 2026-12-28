@@ -67,15 +67,65 @@ struct MitmSpendLinuxTests {
         guard case .forward(_, _, _, _, _, _, _, _, _, _, _, _, _, nil) = elsewhere else { Issue.record("\(elsewhere)"); return }
     }
 
-    @Test func aBigBodyIsReadForItsConversationOnlyWhenTheHeadDoesntSay() throws {
-        let named = Data("POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nx-claude-code-session-id: aaaa-1111\r\n\r\n".utf8)
-        let bare = Data("POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
-        #expect(!RequestReader.spendNeedsBody(named, host: "api.anthropic.com"))
-        #expect(RequestReader.spendNeedsBody(bare, host: "api.openai.com"))
-        #expect(!RequestReader.spendNeedsBody(bare, host: "registry.example.test"), "not a model provider")
-        let put = Data("PUT /v2/blobs HTTP/1.1\r\nHost: api.openai.com\r\nContent-Length: 9\r\n\r\n".utf8)
-        #expect(!RequestReader.spendNeedsBody(put, host: "api.openai.com"))
-        // Chunked, in pieces: done at the last chunk, the data alone kept.
+    @Test func onlyWhatCanBeAModelTurnIsHeld() {
+        func head(_ extra: String, path: String = "/v1/responses") -> Data {
+            Data("POST \(path) HTTP/1.1\r\nHost: api.openai.com\r\n\(extra)\r\n".utf8)
+        }
+        let json = head("Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n")
+        #expect(RequestReader.spendNeedsBody(json, host: "api.openai.com", length: nil))
+        #expect(RequestReader.spendNeedsBody(head("Content-Type: application/json; charset=utf-8\r\n"), host: "api.openai.com", length: 9 << 20))
+        #expect(!RequestReader.spendNeedsBody(json, host: "registry.example.test", length: nil), "not a model provider")
+        #expect(!RequestReader.spendNeedsBody(head("x-claude-code-session-id: aaaa-1111\r\nContent-Type: application/json\r\n"),
+                                              host: "api.openai.com", length: 9 << 20), "the head names it")
+        // An upload is never a turn: it streams at once.
+        #expect(!RequestReader.spendNeedsBody(head("Content-Type: multipart/form-data; boundary=x\r\n", path: "/v1/files"),
+                                              host: "api.openai.com", length: 9 << 20))
+        #expect(!RequestReader.spendNeedsBody(head("Content-Type: application/octet-stream\r\n"), host: "api.openai.com", length: 9 << 20))
+        #expect(!RequestReader.spendNeedsBody(head(""), host: "api.openai.com", length: 9 << 20), "no type")
+        #expect(!RequestReader.spendNeedsBody(head("Content-Type: application/json\r\nContent-Encoding: zstd\r\n"),
+                                              host: "api.openai.com", length: 9 << 20), "encoded: nothing here reads it")
+        #expect(!RequestReader.spendNeedsBody(head("Content-Type: application/json\r\n"), host: "api.openai.com",
+                                              length: SpendHold.maxRead + 1), "past what the conversation is read from")
+        let put = Data("PUT /v1/x HTTP/1.1\r\nHost: api.openai.com\r\nContent-Type: application/json\r\n\r\n".utf8)
+        #expect(!RequestReader.spendNeedsBody(put, host: "api.openai.com", length: 9 << 20))
+    }
+
+    @Test func theScanFindsWhatTheParserWouldAndNothingElse() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let head = Data("POST /v1/messages HTTP/1.1\r\nHost: api.anthropic.com\r\nContent-Type: application/json\r\n\r\n".utf8)
+        let id = "0b9e2c55-6a1f-4d8e-9c3b-7f2a1e4d5c6b"
+        let bodies: [String] = [
+            #"{"model":"m","metadata":{"user_id":"user_abc_account__session_\#(id)"},"messages":[]}"#,
+            // Claude's JSON user_id: escaped quotes in the value.
+            #"{"metadata":{"user_id":"{\"device_id\":\"d\",\"session_id\":\"\#(id)\"}"},"x":1}"#,
+            #"{"input":[{"prompt_cache_key":"decoy-key-111"}],"prompt_cache_key":"cccc-3333-4444"}"#,
+            // Decoys only: nested deeper, inside a string, in an array.
+            #"{"messages":[{"metadata":{"user_id":"user_a_account__session_\#(id)"}}],"t":"\"prompt_cache_key\":\"zzzz-9999-0000\""}"#,
+            #"{"a":{"b":{"metadata":{"user_id":"user_a_account__session_\#(id)"}}}}"#,
+            #"[{"prompt_cache_key":"cccc-3333-4444"}]"#,
+            #"not json"#,
+            #"{"prompt_cache_key":"has space"}"#,
+            #"{"metadata":{"user_id":"user_a_account__session_\#(id)","prompt_cache_key":"nested-not-top"}}"#,
+        ]
+        for (i, json) in bodies.enumerated() {
+            let body = Data(json.utf8)
+            let hold = SpendHold(head: head, length: body.count, spool: try #require(SpendSpool(directory: dir + "/spool")))
+            #expect(hold.take(body) == .done)
+            let parsed = SquelchRewriter.sessionKey(headers: "", body: body)
+            #expect(hold.conversation() == parsed, "body \(i): \(json)")
+            let names = [0, 1, 2, 8].contains(i)   // 8: its user_id (the nested cache key is the decoy)
+            #expect((parsed != nil) == names, "body \(i) is \(names ? "one that names" : "a decoy for") a conversation")
+        }
+        // Split anywhere: the same answer.
+        let body = Data(bodies[1].utf8)
+        var scan = TurnKeyScan()
+        for i in 0..<body.count { body.withUnsafeBytes { scan.feed(UnsafeRawBufferPointer(rebasing: $0[i..<i + 1])) } }
+        #expect(scan.root.flatMap(SquelchRewriter.sessionKey(root:)) == id)
+    }
+
+    @Test func aHeldBodyIsOnDiskDeChunkedAndGoneWithItsHold() throws {
+        let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
+        let head = Data("POST /v1/responses HTTP/1.1\r\nHost: api.openai.com\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
         let json = #"{"prompt_cache_key":"cccc-3333","input":"# + "\"" + String(repeating: "x", count: 5000) + "\"}"
         let j = Data(json.utf8)
         var wire = Data()
@@ -84,19 +134,27 @@ struct MitmSpendLinuxTests {
             wire += Data((String(c.count, radix: 16) + ";ext=1\r\n").utf8) + c + Data("\r\n".utf8)
         }
         wire += Data("0\r\n\r\n".utf8)
-        var hold = SpendHold(head: bare, length: nil)
-        #expect(hold.take(wire.prefix(2500)) == .more)
-        #expect(hold.take(wire.prefix(wire.count - 3)) == .more)
-        #expect(hold.take(wire) == .done)
-        #expect(hold.body == j)
-        #expect(RequestReader.spendConversation(head: bare, body: hold.body) == "cccc-3333")
-        var broken = SpendHold(head: bare, length: nil)
-        #expect(broken.take(Data("zz\r\nabc".utf8)) == .broken)
-        // A declared length: what's past it isn't the body.
-        var sized = SpendHold(head: bare, length: j.count)
-        #expect(sized.take(j.prefix(10)) == .more)
-        #expect(sized.take(j + Data("GET / HTTP/1.1\r\n".utf8)) == .done)
-        #expect(sized.body == j)
+        let before = SpendSpool.openCount(in: dir + "/spool")
+        do {
+            let hold = SpendHold(head: head, length: nil, spool: try #require(SpendSpool(directory: dir + "/spool")))
+            #expect(SpendSpool.openCount(in: dir + "/spool") == before + 1)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir + "/spool").isEmpty, "nameless: nothing to leave behind")
+            #expect(hold.take(wire.prefix(2500)) == .more)
+            #expect(hold.take(wire.dropFirst(2500).dropLast(3)) == .more)
+            #expect(hold.take(wire.suffix(3)) == .done)
+            var back = Data()
+            while let d = hold.spool.next(700) { back += d }
+            #expect(back == j, "the data alone")
+            #expect(hold.conversation() == "cccc-3333")
+            let broken = SpendHold(head: head, length: nil, spool: try #require(SpendSpool(directory: dir + "/spool")))
+            #expect(broken.take(Data("zz\r\nabc".utf8)) == .broken)
+            // A declared length: what's past it isn't the body.
+            let sized = SpendHold(head: head, length: j.count, spool: try #require(SpendSpool(directory: dir + "/spool")))
+            #expect(sized.take(j.prefix(10)) == .more)
+            #expect(sized.take(j.dropFirst(10) + Data("GET / HTTP/1.1\r\n".utf8)) == .done)
+            #expect(sized.spool.size == j.count)
+        }
+        #expect(SpendSpool.openCount(in: dir + "/spool") == before, "closed with their holds")
     }
 
     static let sse = """

@@ -35,6 +35,9 @@ final class MitmProxy: @unchecked Sendable {
     /// What model turns cost, and the tasks' budgets (ModelSpendLedger;
     /// a test's own).
     var spendLedger: ModelSpendLedger = .shared
+    /// Where a model turn's body is held while its conversation is read
+    /// (SpendSpool; the daemon's own folder).
+    var spoolDirectory = NSTemporaryDirectory() + "bromure-spool"
 
     let ca: BromureCA
     let caNIO: NIOSSLCertificate
@@ -1081,9 +1084,14 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     private var streamLeft: Int?
     /// A streamed chunked body, decoded and framed again as it goes.
     private var chunks: HTTPRequestFraming.ChunkStream?
-    /// A model turn's body held whole before it's streamed: only it names
-    /// the conversation its task's budget is kept for (MitmSpend.swift).
+    /// A model turn's body held whole (on disk) before it's streamed: only
+    /// it names the conversation its task's budget is kept for (MitmSpend.swift).
     private var spendHold: SpendHold?
+    /// A held body, sent upstream from its spool once the upstream is up;
+    /// what the guest sends after it isn't (the body was whole).
+    private var spoolOut: SpendSpool?
+    private var spoolChunked = false
+    private var bodyComplete = false
     static let inlineCap = 8 << 20
     /// This connection's cut at its workspace's quarantine (WorkspaceQuarantine).
     private var quarantineCut: UUID?
@@ -1150,6 +1158,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             pending.append(b)
             return
         }
+        if spendHold != nil { holdProgress(context, spendHold!.take(Data(b.readableBytesView))); return }
         buf.writeBuffer(&b)
         // Under an OpenShell policy the read is strict (OpenShell's framing
         // rules, as macOS's readRequestSpooling): a violation is a 400 that
@@ -1173,23 +1182,21 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             }
             let decision = Self.streamsBody(head, buffered: buf.readableBytes - head.count)
             if decision.stream {
-                if spendHold == nil, Self.spendNeedsBody(head, host: host) {
-                    spendHold = SpendHold(head: head, length: decision.length)
-                }
-                guard spendHold != nil else {
+                guard Self.spendNeedsBody(head, host: host, length: decision.length) else {
                     startStreaming(context, head: head, length: decision.length)
                     return
                 }
-                switch spendHold!.take(Data(buf.readableBytesView.dropFirst(head.count))) {
-                case .more:
-                    if buf.readableBytes > MitmProxy.maxBody { reply(context, Self.simple(413, "Payload Too Large")) }
-                case .broken:
-                    reply(context, Self.simple(400, "Bad Request"))
-                case .done:
-                    let conversation = Self.spendConversation(head: head, body: spendHold!.body)
-                    spendHold = nil
-                    startStreaming(context, head: head, length: decision.length, spendConversation: conversation)
+                guard let spool = SpendSpool(directory: proxy.spoolDirectory) else {
+                    reply(context, ProxyPolicy.beforePolicyAnswer(
+                        status: 503, error: "budget_hold_failed",
+                        detail: "Bromure: this request's conversation couldn't be read for its task's budget (no room to hold it).",
+                        host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http"))
+                    return
                 }
+                spendHold = SpendHold(head: head, length: decision.length, spool: spool)
+                let body = Data(buf.readableBytesView.dropFirst(head.count))
+                buf = ByteBuffer()
+                holdProgress(context, spendHold!.take(body))
                 return
             }
         }
@@ -1246,12 +1253,20 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// The head through the policy (spooled: the steps macOS's 5z skips
     /// aren't run), the body held (reads paused) until the upstream is up.
     // @port-skip linux-only: HTTPMitmConnection.driveTLS's 5z step, on the Linux request chain
-    private func startStreaming(_ context: ChannelHandlerContext, head: Data, length: Int?, spendConversation: String? = nil) {
+    private func startStreaming(_ context: ChannelHandlerContext, head: Data, length: Int?, held: SpendHold? = nil) {
         started = true
         streaming = true
-        streamLeft = length
-        if length == nil { chunks = HTTPRequestFraming.ChunkStream() }
-        buf.moveReaderIndex(forwardBy: head.count)
+        if let held {
+            // Whole, in its spool: sent from there (de-chunked, so framed
+            // again as it goes), and nothing after it.
+            spoolOut = held.spool
+            spoolChunked = length == nil
+            bodyComplete = true
+        } else {
+            streamLeft = length
+            if length == nil { chunks = HTTPRequestFraming.ChunkStream() }
+            buf.moveReaderIndex(forwardBy: head.count)
+        }
         if buf.readableBytes > 0 {
             pending.append(buf)
             pendingBytes += buf.readableBytes
@@ -1268,9 +1283,10 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
             var trace = proxy.traceSession(for: pid).map {
                 Trace(session: $0, profileID: pid, host: host, port: port, start: start, request: head)
             }
+            let conversation = held?.conversation()
             let plan = await Self.rewrite(head, proxy: proxy, profileID: pid, host: host, port: port, tls: tls,
                                           session: session, trace: &trace, identity: identity, spooled: true,
-                                          spendConversation: spendConversation)
+                                          spendConversation: conversation)
             loop.execute { self.send(plan, trace: trace, channel: channel, host: host, port: port, tls: tls, session: session) }
         }
     }
@@ -1278,8 +1294,61 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     /// The streamed body's next bytes upstream, no further than its length
     /// (what follows a request isn't another one here); the guest read
     /// again only while the upstream takes more.
+    /// A held body's progress: on, refused, or whole (streamed on from its
+    /// spool). Past `maxBody`: a 413, as a body held in memory gets.
+    // @port-skip linux-only: see RequestReader.spendNeedsBody
+    private func holdProgress(_ context: ChannelHandlerContext, _ p: SpendHold.Progress) {
+        guard let hold = spendHold else { return }
+        switch p {
+        case .more:
+            if hold.spool.size > MitmProxy.maxBody { spendHold = nil; reply(context, Self.simple(413, "Payload Too Large")) }
+        case .broken:
+            spendHold = nil
+            reply(context, Self.simple(400, "Bad Request"))
+        case .failed:
+            spendHold = nil
+            reply(context, ProxyPolicy.beforePolicyAnswer(
+                status: 503, error: "budget_hold_failed",
+                detail: "Bromure: this request's conversation couldn't be read for its task's budget (no room to hold it).",
+                host: host, port: port, profileID: profileID, scheme: tls ? "https" : "http"))
+        case .done:
+            spendHold = nil
+            startStreaming(context, head: hold.head, length: hold.length, held: hold)
+        }
+    }
+
+    /// The upstream can take more: the rest of a held body first, else the guest.
+    // @port-skip linux-only: NIO plumbing of the Linux proxy
+    private func upstreamWritable(_ guest: Channel) {
+        if spoolOut != nil, let upstream { pumpSpool(to: upstream, guest: guest) } else { readGuestIfAllowed(guest) }
+    }
+
+    /// A held body upstream from its spool, as far as the upstream takes it;
+    /// the rest when it's writable again. A chunked one is framed again
+    /// (macOS sends a spooled body with its length; the head here kept its
+    /// chunked framing).
+    // @port-skip linux-only: relayUpstream's upload of a spooled body, on NIO
+    private func pumpSpool(to upstream: Channel, guest: Channel) {
+        guard let spool = spoolOut else { return }
+        while upstream.isWritable {
+            guard let d = spool.next(256 << 10) else {
+                if spoolChunked { upstream.write(upstream.allocator.buffer(string: "0\r\n\r\n"), promise: nil) }
+                upstream.flush()
+                spoolOut = nil
+                readGuestIfAllowed(guest)
+                return
+            }
+            let out = spoolChunked ? Data((String(d.count, radix: 16) + "\r\n").utf8) + d + Data("\r\n".utf8) : d
+            // Flushed piece by piece: a TLS upstream holds unflushed writes
+            // where its writability doesn't see them (the whole body would
+            // pile up there).
+            upstream.writeAndFlush(upstream.allocator.buffer(bytes: out), promise: nil)
+        }
+    }
+
     // @port-skip linux-only: relayUpstream's upload of a spooled body, on NIO
     private func forwardStreamed(_ b: ByteBuffer, to upstream: Channel, guest: Channel) {
+        guard !bodyComplete else { return }
         var b = b
         if chunks != nil {
             // Chunked: decoded and framed again; nothing past the last chunk
@@ -1307,6 +1376,9 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     // @port-skip linux-only: NIO plumbing of the Linux proxy
     func channelInactive(context: ChannelHandlerContext) {
         if let quarantineCut { WorkspaceQuarantine.shared.remove(quarantineCut, for: profileID) }
+        // A held body goes with the guest (its spool's file with it).
+        spendHold = nil
+        spoolOut = nil
         wsFilter?.cancel()           // a scan, and an ask it's waiting on, dropped
         upstream?.close(promise: nil)
         relay = nil
@@ -1711,9 +1783,11 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
     // @port HTTPMitmConnection.handleWebSocketUpgrade(serverTLS: MitmServerStream, rawRequest: Data, host: String, port: Int, cleartext: Bool, captureBody: Bool, messagePolicy: ((String)->OpenShellWebSocket.MessageVerdict)?, messageTransform: ((String)->OpenShellWebSocket.MessageTransform)?, onViolation: @escaping@Sendable(String,Bool)->Void, binaryPolicy: (()->OpenShellWebSocket.MessageVerdict)?, contentGuard: WSContentGuard?, squelchLearnFor: UUID?, onUpstreamMessage: (@Sendable(WSMessage)->Void)?) h=f179bad651faf075 @7bba07fcc
     private func send(_ plan: Plan, trace: Trace?, channel: Channel, host: String, port: Int, tls: Bool, session: UInt64) {
         switch plan {
+        // @port-skip linux-only: the Linux request chain's Plan
         case .answer(let reply):
             write(reply, to: channel, close: true)
             if let trace { proxy.emitTrace(trace, response: reply, wireBytes: reply.count, truncated: false) }
+        // @port-skip linux-only: the Linux request chain's Plan
         case .forward(let req, let injected, let capture, let upgrade, let mint, let ws, let pii, let supplyChain, let dial, let local,
                       let wsPolicy, let squelchLearn, let insecure, let spend):
             // Where it's dialed: the guest's destination, or Depi (TLS, its
@@ -1737,7 +1811,7 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                                               spendConversation: upgrade ? nil : spend,
                                               // An HTTP/1.0 guest gets a restored body up to the close, not chunks.
                                               guestHTTP11: !Self.isHTTP10(req))
-                    relay.onUpstreamWritable = { [weak self] in self?.readGuestIfAllowed(channel) }
+                    relay.onUpstreamWritable = { [weak self] in self?.upstreamWritable(channel) }
                     if upgrade { relay.requestedUpgrade = ResponseRelay.upgradeToken(SubscriptionAuthRewrite.rawHeaderSection(of: req) ?? "") }
                     // The upgrade's held bytes follow the 101; anything else's are dropped.
                     relay.onSwitched = { [weak self, weak relay] switched, server in
@@ -1809,6 +1883,10 @@ final class RequestReader: ChannelInboundHandler, RemovableChannelHandler {
                         self.relay = relay
                         self.awaitingUpgrade = upgrade
                         up.writeAndFlush(up.allocator.buffer(bytes: req), promise: nil)
+                        if self.spoolOut != nil {
+                            self.pumpSpool(to: up, guest: channel)
+                            return
+                        }
                         if self.streaming {
                             // The body so far, then the guest read again.
                             for p in self.pending { self.forwardStreamed(p, to: up, guest: channel) }

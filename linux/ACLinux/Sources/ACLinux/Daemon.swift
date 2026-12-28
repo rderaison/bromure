@@ -604,6 +604,9 @@ public actor Daemon {
             mitm = try MitmProxy(caDirectory: URL(fileURLWithPath: config.stateDir + "/mitm", isDirectory: true),
                                  extraRoots: Self.testUpstreamRoots())
             mitm?.blocksHostAddresses = config.multiUser
+            // A model turn's body held while its conversation is read: in the
+            // daemon's own (0700) state folder, on disk (the runtime one is memory).
+            mitm?.spoolDirectory = config.stateDir + "/spool"
             // The workspaces' ssh-agent sockets: in the 0700 runtime directory.
             mitm?.sshAgentDirectory.withLockedValue { $0 = config.runtimeDir + "/ssh-agents" }
             // A crashed ssh-add's askpass (a passphrase in it) goes first.
