@@ -1264,9 +1264,10 @@ final class CodingTaskStore {
         defer { closedir(dir) }
         var out: [String] = []
         while let e = readdir(dir) {
-            let name = withUnsafeBytes(of: e.pointee.d_name) { raw in
-                String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
-            }
+            // Read in place, as DirEntry.name (not in the iOS app) does: a
+            // copy of the whole d_name field can run off readdir's buffer.
+            let name = String(cString: UnsafeRawPointer(e).advanced(by: MemoryLayout<dirent>.offset(of: \.d_name)!)
+                .assumingMemoryBound(to: CChar.self))
             if name != ".", name != ".." { out.append(name) }
         }
         return out

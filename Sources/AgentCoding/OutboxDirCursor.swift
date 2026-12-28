@@ -38,9 +38,7 @@ final class OutboxDirCursor {
                 dir = nil
                 break
             }
-            let name = withUnsafePointer(to: ent.pointee.d_name) {
-                String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self))
-            }
+            let name = DirEntry.name(ent)
             if name == "." || name == ".." { continue }
             seen += 1
             if match(name) { names.append(name) }
@@ -53,5 +51,17 @@ final class OutboxDirCursor {
     func reset() {
         if let dir { closedir(dir) }
         dir = nil
+    }
+}
+
+/// What readdir returned, read where it is. An entry is only as long as its
+/// name, not the whole `dirent`: `ent.pointee.d_name` copies all of the field
+/// (256 bytes, 1024 on macOS), past the end of the folder's buffer for the
+/// last entries in it -- a crash when nothing is mapped there.
+enum DirEntry {
+    private static let nameOffset = MemoryLayout<dirent>.offset(of: \.d_name)!
+
+    static func name(_ ent: UnsafeMutablePointer<dirent>) -> String {
+        String(cString: UnsafeRawPointer(ent).advanced(by: nameOffset).assumingMemoryBound(to: CChar.self))
     }
 }

@@ -91,7 +91,7 @@ enum SecureDir {
                 if errno != 0 { throw Untrusted(path: path, why: "listing it failed: \(String(cString: strerror(errno)))") }
                 break
             }
-            let name = withUnsafePointer(to: e.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            let name = DirEntry.name(e)
             if name == "." || name == ".." { continue }
             let entry = path + "/" + name
             var st = stat()

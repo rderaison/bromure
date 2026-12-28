@@ -106,7 +106,7 @@ enum EditorScratch {
         defer { closedir(d) }
         var stale: [String] = []
         while let e = readdir(d) {
-            let name = withUnsafePointer(to: e.pointee.d_name) { String(cString: UnsafeRawPointer($0).assumingMemoryBound(to: CChar.self)) }
+            let name = DirEntry.name(e)
             let parts = name.split(separator: "-")
             guard name.hasPrefix("bromure-workspace-"), parts.count > 2, let pid = Int32(parts[2]) else { continue }
             if kill(pid, 0) != 0 && errno == ESRCH { stale.append(name) }

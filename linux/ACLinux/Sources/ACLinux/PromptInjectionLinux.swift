@@ -140,10 +140,17 @@ enum InjectionRuntime {
 
 extension PromptInjectionClassifier {
     /// The text's sentences, each split at its line breaks, trimmed, the
-    /// empty ones dropped. corelibs Foundation has no sentence enumeration:
-    /// a sentence ends at `.`, `!` or `?` followed by whitespace, or at a
-    /// line break.
-    // partial: an approximation of Foundation's sentence boundaries (abbreviations like "e.g. " end a sentence here); the fine pass's windows can differ slightly from macOS's
+    /// empty ones dropped. corelibs Foundation has no sentence enumeration
+    /// (macOS: ICU's, Unicode's UAX #29), so the rules that matter here:
+    /// - a terminator (`.`, `!`, `?` and every script's own: 。！？ । ؟ …)
+    ///   takes the terminators, closing quotes and brackets after it along;
+    /// - whitespace after that ends the sentence, and so does nothing at all
+    ///   after a terminator that isn't ASCII: Chinese and Japanese put no
+    ///   space there, and a paragraph read as one sentence hides whatever is
+    ///   past the fine window's cap;
+    /// - without whitespace, an ASCII one ends it only before a letter that
+    ///   can't continue a name, a number or a URL ("v1.2", "x.sh/?a=b").
+    // partial: UAX #29's main rules, not ICU's; a sentence also ends at ". " before a lowercase letter ("e.g. this"; ICU goes on), as lowercase text would otherwise be one capped window
     // partial: own splitter instead of enumerateSubstrings(.bySentences)
     // @port PromptInjectionClassifier.static sentences(in: String) h=7a163982cc701c18 @90004c7f
     static func sentences(in body: String) -> [String] {
@@ -153,14 +160,48 @@ extension PromptInjectionClassifier {
             if !t.isEmpty { out.append(t) }
         }
         for line in body.split(whereSeparator: \.isNewline) {
-            var cur = "", ended = false
+            var cur = ""
+            var ended: Character?  // the last terminator, only closers since
             for ch in line {
-                if ended, ch.isWhitespace { push(cur); cur = ""; ended = false; continue }
+                if let t = ended {
+                    if isSentenceTerminator(ch) {
+                        ended = ch
+                    } else if !isSentenceCloser(ch) {
+                        if endsSentence(t, before: ch) { push(cur); cur = "" }
+                        ended = nil
+                    }
+                } else if isSentenceTerminator(ch) {
+                    ended = ch
+                }
                 cur.append(ch)
-                ended = ch == "." || ch == "!" || ch == "?"
             }
             push(cur)
         }
         return out
+    }
+
+    // @port-skip linux-only: sentences(in:)'s terminators (Unicode's Sentence_Terminal, and the full-width dot)
+    private static func isSentenceTerminator(_ ch: Character) -> Bool {
+        if ch.isASCII { return ch == "." || ch == "!" || ch == "?" }
+        return ch == "\u{FF0E}" || ch.unicodeScalars.first?.properties.isSentenceTerminal == true
+    }
+
+    // @port-skip linux-only: sentences(in:)'s closing (UAX #29's Close) characters
+    private static func isSentenceCloser(_ ch: Character) -> Bool {
+        if ch == "\"" || ch == "'" { return true }
+        switch ch.unicodeScalars.first?.properties.generalCategory {
+        case .closePunctuation, .finalPunctuation: return true
+        default: return false
+        }
+    }
+
+    /// Whether the sentence that `terminator` closed ends before `next`.
+    // @port-skip linux-only: sentences(in:)'s break rule
+    private static func endsSentence(_ terminator: Character, before next: Character) -> Bool {
+        if next.isWhitespace { return true }
+        // A comma or a colon goes on with it (UAX #29's SContinue).
+        if !terminator.isASCII { return !",;:-、，；：､－–—،".contains(next) }
+        guard next.isLetter, !next.isLowercase else { return false }
+        return terminator == "." ? !next.isUppercase : true
     }
 }

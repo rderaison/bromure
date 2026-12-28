@@ -299,9 +299,11 @@ enum FindCommand {
             defer { closedir(dir) }
             let fd = dirfd(dir)
             while let ent = readdir(dir) {
-                let entName: [UInt8] = withUnsafeBytes(of: ent.pointee.d_name) { raw in
-                    Array(raw.prefix(Int(ent.pointee.d_namlen)))
-                }
+                // Read in place: an entry is only as long as its name, and
+                // copying the whole d_name field can run off the buffer.
+                let entName = [UInt8](UnsafeRawBufferPointer(
+                    start: UnsafeRawPointer(ent).advanced(by: MemoryLayout<dirent>.offset(of: \.d_name)!),
+                    count: Int(ent.pointee.d_namlen)))
                 if entName == [46] || entName == [46, 46] { continue }   // . and ..
                 var cst = stat()
                 let flags: Int32 = follow ? 0 : AT_SYMLINK_NOFOLLOW

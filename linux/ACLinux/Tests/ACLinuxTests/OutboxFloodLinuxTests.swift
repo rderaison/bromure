@@ -93,6 +93,24 @@ extension DaemonGlobalSuites {
             }
         }
 
+        /// readdir's last entry in its buffer, with nothing mapped after it:
+        /// copying the whole d_name field crashed the daemon there.
+        @Test("a name is read without going past its entry")
+        func aNameAtTheEndOfItsBuffer() throws {
+            let page = Int(sysconf(Int32(_SC_PAGESIZE)))
+            let map = try #require(mmap(nil, page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0))
+            try #require(map != MAP_FAILED)
+            defer { munmap(map, page * 2) }
+            try #require(mprotect(map + page, page, PROT_NONE) == 0)
+            let name = Array("url-1.txt".utf8) + [0]
+            let offset = try #require(MemoryLayout<dirent>.offset(of: \.d_name))
+            // As getdents lays it out: 8-aligned, the name up to the end.
+            let size = (offset + name.count + 7) & ~7
+            let entry = map + page - size
+            (entry + offset).copyMemory(from: name, byteCount: name.count)
+            #expect(DirEntry.name(entry.assumingMemoryBound(to: dirent.self)) == "url-1.txt")
+        }
+
         @Test("a folder replaced by a link is not listed, and its cursor starts over")
         func aLinkIsNotListed() async throws {
             try await withOutbox { host, pid, outbox in

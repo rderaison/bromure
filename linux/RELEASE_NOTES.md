@@ -65,6 +65,14 @@ no space. With one it's a second image, sharing its blocks on btrfs or XFS;
 elsewhere it takes the image's size again (several GB), and it isn't kept
 when there's no room for it.
 
+### Prompt injection: sentences in every script
+
+The detector's closer look goes sentence by sentence. Only `.`, `!` and `?`
+followed by a space ended one, so a long line of Chinese or Japanese counted
+as a single sentence, cut at 720 characters: an instruction planted further
+along never got that look. Every script's own full stops, question and
+exclamation marks now count, with or without a space after them, as on macOS.
+
 ### Suspending needs room for the workspace's memory
 
 A suspend writes all of the guest's memory to disk, and one that ran out of
@@ -188,6 +196,13 @@ The server looks at a bounded number of the files a workspace leaves for it
 (status reports, pages to open, errors) at a time, as on macOS. A workspace
 that piles up thousands no longer slows the server down, and can't hide a real
 sign-in page or status behind them.
+
+### A folder's listing no longer crashes the server
+
+Reading the last names in a folder's listing could read past the end of its
+buffer and take the daemon down, most likely with thousands of files in a
+workspace's outbox, which its guest can put there. Names are now read only as
+far as they go.
 
 ### Workspaces a power cut took down are offered back
 
