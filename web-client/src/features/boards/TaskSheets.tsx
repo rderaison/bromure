@@ -10,7 +10,7 @@ import { SF } from '../../ui/icons';
 import { QuestionBubble } from '../../ui/QuestionBubble';
 import { Button, Checkbox, Popover, Segmented, Sheet, Spinner, cx, useMenu, type MenuItem } from '../../ui/kit';
 import { isMod } from '../../platform';
-import { UpDownGlyph, ChevronDownGlyph, BranchGlyph, Switch2Glyph, PersonCircleFillGlyph, Grid2x2FillGlyph } from './glyphs';
+import { ChevronDownGlyph, BranchGlyph, Switch2Glyph, PersonCircleFillGlyph, Grid2x2FillGlyph } from './glyphs';
 import { type CodingTask, type Assignment, assignmentIcon, toolName, NEW_AGENT, SWITCHBOARD, type Choices, tasksOf, movedOn, rebaseDraft } from './model';
 import { attachmentsOf, canChangeAttachments, checkAdd, errorText, formatSize, isUnsupported, probeAttachments, hostSaysAttachments,
          saveTaskWithFiles } from './attachments';
@@ -163,6 +163,9 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
       <SF name={icon} size={11} weight={600} /><span className="truncate">{text}</span><ChevronDownGlyph size={6.5} weight={1.6} style={{ opacity: 0.6, margin: '0 1.5px 0 2.5px' }} />
     </button>
   );
+  /** The Mac's optionChip: "Budget: $5.00", tinted once it's the task's own choice. */
+  const option = (icon: string, name: string, value: string, own: boolean, title: string, items: () => MenuItem[]) =>
+    chip(icon, `${name}: ${value}`, e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), items()), { active: own, tint: 'var(--accent)', title });
   const assigneeMenu = (e: React.MouseEvent) => {
     const items: MenuItem[] = [
       { label: 'Unassigned — I\'ll start it', icon: 'tray', action: () => set({ assignment: undefined }) },
@@ -221,64 +224,35 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
           </span>
         </div>
         {t.lastError && !isNew && <div className="bx-te-error"><SF name="exclamationmark.triangle.fill" size={11} /><span>{t.lastError}</span></div>}
-        <div className="bx-te-options">
+        <div className="bx-te-chips bx-te-options">
+          {models && offersModel(models, t.tool) && option('sparkles', 'Model', pickLabel(picked, t.tool, models), !!(picked.model || picked.size), MODEL_HELP,
+            () => modelMenu(t.tool, models, groups, picked, p => set({ size: p.size, model: p.model }),
+              (group, now) => setTyping({ group, now, use: model => set({ size: undefined, model }) })))}
+          {models && groups && !decided && !t.parentTaskID && t.stage === 'backlog' && option('list.bullet.clipboard', 'Plan with', leadLabel(lead, models, toolName), !!lead, LEAD_HELP,
+            () => leadMenu(lead, tools, models, groups, toolName, l => set({ lead: l }),
+              (tool, group, now) => setTyping({ group, now, use: model => set({ lead: { tool, model, ...(lead?.helpers != null ? { helpers: lead.helpers } : {}) } }) })))}
+          {budgets && option('dollarsign.circle', 'Budget', budgetLabel, budget != null, BUDGET_EDITOR_HELP, () => [
+            { label: 'No limit', checked: budget == null, action: () => set({ budget: undefined }) },
+            ...budgetChoices(budget).map(d => ({ label: dollarText(d), checked: budget === d,
+              action: () => set({ budget: { ...((t.budget as object) ?? {}), dollars: d } }) })),
+          ])}
+          {hostChecks && option('checkmark.shield', 'Check', onOff(checkWork ?? choiceOf(profile?.taskCheck) ?? false), checkWork != null, CHECK_EXPLANATION, () => [
+            // Absent follows the workspace: the key goes, never a false.
+            { label: checkDefaultLabel, checked: checkWork == null, action: () => set({ checkWork: undefined }) },
+            { label: 'On', checked: checkWork === true, action: () => set({ checkWork: true }) },
+            { label: 'Off', checked: checkWork === false, action: () => set({ checkWork: false }) },
+          ])}
+          {option('arrow.triangle.merge', 'Once approved', finishLabel(t.finish ?? (profile?.taskFinish as string | undefined)), !!t.finish,
+            'What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.', () => [
+              { label: `Workspace default (${finishLabel(profile?.taskFinish)})`, checked: !t.finish, action: () => set({ finish: undefined }) },
+              { label: 'Merge into the branch', checked: t.finish === 'merge', action: () => set({ finish: 'merge' }) },
+              { label: 'Open a pull request', checked: t.finish === 'pullRequest', action: () => set({ finish: 'pullRequest' }) },
+            ])}
           {!decided && (
             <span title="Make the folder and an empty git repository when they don't exist yet — tasks run on their own branch.">
               <Checkbox checked={!!t.initRepo} onChange={v => set({ initRepo: v ? true : undefined })}>Create folder &amp; git repo if needed</Checkbox>
             </span>
           )}
-          <span className="bx-te-finish" title="What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.">
-            When a task is approved
-            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
-              { label: `Workspace default (${finishLabel(profile?.taskFinish)})`, checked: !t.finish, action: () => set({ finish: undefined }) },
-              { label: 'Merge into the branch', checked: t.finish === 'merge', action: () => set({ finish: 'merge' }) },
-              { label: 'Open a pull request', checked: t.finish === 'pullRequest', action: () => set({ finish: 'pullRequest' }) },
-            ])}>
-              {t.finish ? finishLabel(t.finish) : `Workspace default (${finishLabel(profile?.taskFinish)})`}
-              <UpDownGlyph />
-            </button>
-          </span>
-          {hostChecks && <span className="bx-te-finish" title={CHECK_EXPLANATION}>
-            Check finished tasks
-            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
-              // Absent follows the workspace: the key goes, never a false.
-              { label: checkDefaultLabel, checked: checkWork == null, action: () => set({ checkWork: undefined }) },
-              { label: 'On', checked: checkWork === true, action: () => set({ checkWork: true }) },
-              { label: 'Off', checked: checkWork === false, action: () => set({ checkWork: false }) },
-            ])}>
-              {checkWork == null ? checkDefaultLabel : onOff(checkWork)}
-              <UpDownGlyph />
-            </button>
-          </span>}
-          {models && offersModel(models, t.tool) && <span className="bx-te-finish" title={MODEL_HELP}>
-            Model
-            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(),
-              modelMenu(t.tool, models, groups, picked, p => set({ size: p.size, model: p.model }),
-                (group, now) => setTyping({ group, now, use: model => set({ size: undefined, model }) })))}>
-              {pickLabel(picked, t.tool, models)}
-              <UpDownGlyph />
-            </button>
-          </span>}
-          {models && groups && !decided && !t.parentTaskID && t.stage === 'backlog' && <span className="bx-te-finish" title={LEAD_HELP}>
-            Plan with
-            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(),
-              leadMenu(lead, tools, models, groups, toolName, l => set({ lead: l }),
-                (tool, group, now) => setTyping({ group, now, use: model => set({ lead: { tool, model, ...(lead?.helpers != null ? { helpers: lead.helpers } : {}) } }) })))}>
-              {leadLabel(lead, models, toolName)}
-              <UpDownGlyph />
-            </button>
-          </span>}
-          {budgets && <span className="bx-te-finish" title={BUDGET_EDITOR_HELP}>
-            Budget
-            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
-              { label: 'No limit', checked: budget == null, action: () => set({ budget: undefined }) },
-              ...budgetChoices(budget).map(d => ({ label: dollarText(d), checked: budget === d,
-                action: () => set({ budget: { ...((t.budget as object) ?? {}), dollars: d } }) })),
-            ])}>
-              {budgetLabel}
-              <UpDownGlyph />
-            </button>
-          </span>}
         </div>
         <div className="bx-te-desc">
           <div className="bx-te-desc-head">

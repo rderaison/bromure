@@ -128,7 +128,8 @@ function checkFixture(st: any): any {
 /** Budgets, as the Mac's `__shot-ui task-cards`: one at each stage. */
 function budgetFixture(st: any): any {
   const ws = { id: id(), name: 'web', accentHex: '#3B82F6', tool: 'claude', taskCheck: false,
-    taskModels: { claude: { small: 'haiku', medium: 'sonnet', large: 'opus' }, codex: { small: '', medium: '', large: '' } } };
+    taskModels: { claude: { small: 'haiku', medium: 'sonnet', large: 'opus' }, codex: { small: '', medium: '', large: '' } },
+    taskModelOptions: [{ place: 'server', name: 'Custom server', models: ['qwen3-coder:30b', 'glm-5-air'] }, { place: 'openrouter', name: 'OpenRouter', models: ['z-ai/glm-5'] }] };
   const vm = { id: ws.id, state: 'running', tabs: [] as any[] };
   const sessions: any[] = [];
   const priced = (output: number, dollars: number) => ({ usage: { input: 0, output, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 }, dollars, unpricedTokens: 0 });
@@ -189,7 +190,7 @@ export function BoardShot({ name }: { name: string }) {
   }
   if (name === 'task-budgets') { const host = fakeHost(budgetFixture(st)); return wrap(host, <TaskBoardView host={host} />); }
   if (name === 'task-editor-budget') {
-    const cs = budgetFixture(st), task = { ...cs.tasks.tasks[0], stage: 'backlog', budget: { dollars: 7.5, spend: { dollars: 0 } }, size: 'small' };
+    const cs = budgetFixture(st), task = { ...cs.tasks.tasks[0], stage: 'backlog', budget: { dollars: 7.5, spend: { dollars: 0 } }, tool: 'omp', model: '@server:qwen3-coder:30b', lead: { tool: 'claude', size: 'large', helpers: 3 } };
     const host = fakeHost(cs);
     return wrap(host, <><style>{`body{background:var(--shot-window)}:root{--shot-window:#fff}:root[data-theme="dark"]{--shot-window:#101319}
        .sheet-backdrop{background:transparent;justify-content:flex-start}
