@@ -28,11 +28,15 @@ extension Daemon {
         let env: String
         if let profile {
             // A workspace's: macOS's lines (shared), its tokens' fakes, local
-            // models and own variables with them. Always cooperative: Linux
-            // has no transparent interception to fall back on.
+            // models and own variables with them. The proxy variables by
+            // macOS's rule: none for a strict sandbox or an OpenShell policy,
+            // whose connections go through the switch's interception, where
+            // the program behind each is known (through the proxy bridge it
+            // isn't, and a rule with `binaries` refused them all). With the
+            // interception off there is only the proxy.
             env = SessionDisk.proxyEnvLines(profile: profile, tokenPlan: tokenPlan, proxyPort: port,
                                             extraNoProxy: Array(noProxy.dropFirst(3)),
-                                            extraInsecureRegistries: registries, cooperativeAlways: true)
+                                            extraInsecureRegistries: registries, cooperativeAlways: !sw.egress.intercepts)
                 .joined(separator: "\n") + "\n"
             // The registries dockerd may talk plain HTTP to (agentd →
             // /etc/docker/daemon.json); written even when empty, so a removal lands.

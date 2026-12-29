@@ -983,9 +983,10 @@ struct OnePasswordRefreshTests {
 /// vars, never a real value.
 @Suite("Guest credential environment")
 struct GuestEnvTests {
-    /// Through the daemon's writer: the shared lines, always cooperative
-    /// (no transparent interception on Linux), the VM subnet and the
-    /// cluster addresses off the proxy, the registries for dockerd.
+    /// Through the daemon's writer: the shared lines, the proxy variables by
+    /// macOS's rule (none for a strict sandbox or an OpenShell policy, unless
+    /// the switch's interception is off), the VM subnet and the cluster
+    /// addresses off the proxy, the registries for dockerd.
     @Test func theDaemonWritesAWorkspacesProxyEnv() async throws {
         let (d, _, dir) = try await DaemonRepairGateTests.daemon()
         defer { try? FileManager.default.removeItem(atPath: dir) }
@@ -994,11 +995,26 @@ struct GuestEnvTests {
         var p = Profile(name: "strict", tool: .claude, authMode: .token)
         p.strictSandbox = true
         p.environmentVariables = [EnvironmentVariable(name: "MY_FLAG", value: "on")]
-        try await d.writeProxyMeta(meta, profile: p, tokenPlan: nil, extraNoProxy: ["192.168.64.7"],
-                                   registries: ["192.168.64.9:5000"])
-        let env = try String(contentsOf: meta.appendingPathComponent("proxy.env"), encoding: .utf8)
-        #expect(env.contains("export HTTPS_PROXY=http://127.0.0.1:\(Daemon.guestProxyPort)"), "always cooperative")
-        #expect(env.contains("192.168.64.0/24") && env.contains("192.168.64.7"))
+        func written(_ p: Profile) async throws -> String {
+            try await d.writeProxyMeta(meta, profile: p, tokenPlan: nil, extraNoProxy: ["192.168.64.7"],
+                                       registries: ["192.168.64.9:5000"])
+            return try String(contentsOf: meta.appendingPathComponent("proxy.env"), encoding: .utf8)
+        }
+        let proxied = "export HTTPS_PROXY=http://127.0.0.1:\(Daemon.guestProxyPort)"
+        let egress = await d.sw.egress
+        #expect(egress.intercepts, "a daemon with a proxy intercepts")
+        let env = try await written(p)
+        #expect(!env.contains(proxied), "a strict sandbox's connections go through the switch, attributed")
+        var policy = Profile(name: "policy", tool: .claude, authMode: .token)
+        policy.networkPolicy = "version: 1\nnetwork_policies: {}\n"
+        #expect(policy.usesOpenShellPolicy)
+        #expect(try await !written(policy).contains(proxied))
+        policy.disableTransparentProxy = true
+        #expect(try await written(policy).contains(proxied), "not intercepted: the proxy is all there is")
+        #expect(try await written(Profile(name: "plain", tool: .claude, authMode: .token)).contains(proxied))
+        egress.setInterception(nil)
+        #expect(try await written(p).contains(proxied), "the interception is off: the proxy is all there is")
+        #expect(env.contains("# dockerd NO_PROXY=") && env.contains("192.168.64.0/24") && env.contains("192.168.64.7"))
         #expect(env.contains("export MY_FLAG='on'") && env.contains("export BROMURE_REGISTRY='192.168.64.9:5000'"))
         #expect(try String(contentsOf: meta.appendingPathComponent("docker-registries.txt"), encoding: .utf8) == "192.168.64.9:5000\n")
         await d.shutdown()

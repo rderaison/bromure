@@ -65,6 +65,19 @@ no space. With one it's a second image, sharing its blocks on btrfs or XFS;
 elsewhere it takes the image's size again (several GB), and it isn't kept
 when there's no room for it.
 
+### Strict sandboxes and OpenShell policies: no proxy variables
+
+A workspace with the strict sandbox or an OpenShell policy no longer gets
+`HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, as on macOS: its web traffic is
+intercepted at the network instead, where the program behind each connection
+is known. Through the proxy it wasn't, so in a strict sandbox a policy rule
+limited to some `binaries` refused every program that honours the variables
+(curl, git, npm, the agents). It applies at the next start; when a running
+workspace is given a policy, a shell that is already open keeps its
+variables. Other workspaces keep them, and so do all of them when the daemon
+runs with `BROMURE_NO_TRANSPARENT`, and a workspace that turned the
+interception off (unless it has the strict sandbox or strict credentials).
+
 ### Prompt injection: sentences in every script
 
 The detector's closer look goes sentence by sentence. Only `.`, `!` and `?`

@@ -1932,7 +1932,7 @@ struct LocalModelTests {
         #expect(!env(Profile(name: "cloud", tool: .claude, authMode: .subscription)).contains("ANTHROPIC_MODEL"))
     }
 
-    @Test("proxy.env: a forge token's fake, the user's variables, the proxy always (no transparent path here)")
+    @Test("proxy.env: a forge token's fake, the user's variables, the proxy variables by the workspace's sandbox")
     func proxyEnvTokensAndVariables() throws {
         let dir = try shortTempDir(); defer { try? FileManager.default.removeItem(atPath: dir) }
         let proxy = try MitmProxy(caDirectory: URL(fileURLWithPath: dir + "/mitm", isDirectory: true))
@@ -1951,8 +1951,13 @@ struct LocalModelTests {
         #expect(!text.contains("ghp_REALTOKEN"))
         #expect(text.contains("export MY_FLAG='on'"))
         #expect(text.contains("export HTTPS_PROXY=http://127.0.0.1:65534") && text.contains("192.168.64.0/24"),
-                "a strict sandbox still gets the proxy on Linux")
-        #expect(!env(always: false).contains("HTTPS_PROXY"), "macOS's rule, unchanged: transparent interception there")
+                "with the interception off, a strict sandbox still gets the proxy")
+        let strict = env(always: false)
+        #expect(!strict.lowercased().contains("export https_proxy") && !strict.contains("export NO_PROXY"))
+        #expect(strict.contains("# dockerd NO_PROXY=localhost,127.0.0.1,::1,192.168.64.0/24"))
+        #expect(strict.contains("export GH_TOKEN='\(fake)'"))
+        p.strictSandbox = false
+        #expect(env(always: false).contains("export HTTPS_PROXY=http://127.0.0.1:65534"), "any other workspace has it")
     }
 
     @Test("localModels reports the memory and no built-in models")

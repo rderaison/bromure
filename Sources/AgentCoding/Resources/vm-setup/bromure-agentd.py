@@ -10120,12 +10120,13 @@ def _meta_no_proxy():
     """NO_PROXY as the host wrote it into proxy.env (VM subnet, cluster
     nodes, registries) — dockerd must skip the proxy for those too, or a
     `docker push` to a registry on the VM LAN would be sent to the host
-    proxy, which can't reach the guests."""
+    proxy, which can't reach the guests. A workspace with no proxy variables
+    (strict sandbox, OpenShell policy) has the list in a comment instead."""
     try:
         with open(os.path.join(META, "proxy.env")) as f:
             for line in f:
                 line = line.strip()
-                if line.startswith("export NO_PROXY="):
+                if line.startswith(("export NO_PROXY=", "# dockerd NO_PROXY=")):
                     return line.split("=", 1)[1].strip().strip("'\"")
     except OSError:
         pass

@@ -171,6 +171,11 @@ final class SwitchEgressFirewall: @unchecked Sendable {
     // @port VMNetSwitch.setInterceptor(_: VMNetTCPInterceptor?, ports: Set<UInt16>) h=3118b73b19e18a1d @49959cbb
     func setInterception(_ i: Interception?) { lock.withLock { interception = i } }
 
+    /// Whether session VMs' web traffic is diverted into the MiTM at all
+    /// (off with BROMURE_NO_TRANSPARENT).
+    // @port-skip linux-only: BROMURE_NO_TRANSPARENT's effect, for proxy.env
+    var intercepts: Bool { lock.withLock { interception != nil } }
+
     /// Divert `ports` too for the VMs of workspace `profileID` (empty
     /// clears). Used for the database proxy: a workspace with a brokered
     /// Postgres server on :5432 hands those flows to the interceptor, others

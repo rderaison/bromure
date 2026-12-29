@@ -184,7 +184,8 @@ extension SessionDisk {
     /// agents, Kimi's region and the user's own variables. macOS's session
     /// disk and the Linux daemon both write the file from these.
     /// `cooperativeAlways`: the proxy variables are set whatever the
-    /// workspace (a host with no transparent interception: Linux's).
+    /// workspace (a host whose transparent interception is off: a Linux
+    /// daemon run with BROMURE_NO_TRANSPARENT).
     static func proxyEnvLines(profile: Profile, tokenPlan: SessionTokenPlan?, proxyPort: Int,
                               extraNoProxy: [String], extraInsecureRegistries: [String],
                               cooperativeAlways: Bool = false) -> [String] {
@@ -269,8 +270,8 @@ extension SessionDisk {
         //   asserts it), and the transparent path enforces the same rules.
         let cooperativeProxy = cooperativeAlways || (!profile.effectiveStrictSandbox
             && !(profile.usesOpenShellPolicy && !profile.effectiveDisableTransparentProxy))
+        let noProxy = (["localhost", "127.0.0.1", "::1"] + extraNoProxy).joined(separator: ",")
         if cooperativeProxy {
-            let noProxy = (["localhost", "127.0.0.1", "::1"] + extraNoProxy).joined(separator: ",")
             proxyLines += [
                 "export http_proxy=http://127.0.0.1:\(proxyPort)",
                 "export https_proxy=http://127.0.0.1:\(proxyPort)",
@@ -279,6 +280,11 @@ extension SessionDisk {
                 "export NO_PROXY=\(noProxy)",
                 "export no_proxy=\(noProxy)",
             ]
+        } else {
+            // A comment to a shell. dockerd goes through the proxy bridge
+            // either way, and agentd reads here what it must reach directly
+            // (_meta_no_proxy: registries and cluster nodes on the VM LAN).
+            proxyLines.append("# dockerd NO_PROXY=\(noProxy)")
         }
         proxyLines += [
             "export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/bromure-ca.pem",
