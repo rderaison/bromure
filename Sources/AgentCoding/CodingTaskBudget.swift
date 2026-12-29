@@ -32,7 +32,9 @@ extension CodingTaskEngine {
             if counted {
                 b.conversations = Array(Set(b.conversations).union(conversations(of: t))).sorted()
                 b.spend = spendLedger.spend(t.profileID, b.conversations)
-                if !free { held[t.id] = .init(profileID: t.profileID, conversations: Set(b.conversations), dollars: b.dollars) }
+                // Free too: what costs nothing isn't asked about, and an agent
+                // still on (or back on) a paid model is.
+                held[t.id] = .init(profileID: t.profileID, conversations: Set(b.conversations), dollars: b.dollars)
             }
             if !counted || free || b.spend.dollars < b.dollars {
                 b.stoppedAt = nil
@@ -52,6 +54,8 @@ extension CodingTaskEngine {
         var ids = delegate.agentSessionStore.sessions
             .filter { $0.profileID == t.profileID && ($0.id == t.sessionID || (branch != nil && $0.worktreeBranch == branch)) }
             .compactMap { $0.agentTranscriptID?.lowercased() }
+        // What went to another source's model, by the task's own key.
+        if !t.routes(delegate.profile(for: t.profileID)?.models ?? .appDefault).isEmpty { ids.append(CodingTask.spendKey(t.id)) }
         // The check's own conversation (Claude is told which id to use).
         if let run = t.check?.runID { ids.append(run.uuidString.lowercased()) }
         return ids

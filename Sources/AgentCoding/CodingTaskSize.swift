@@ -19,7 +19,9 @@ extension CodingTaskEngine {
         let route = TaskRoute(model)
         store.mutate(taskID) { $0.size = route == nil ? size : nil; $0.model = route?.text }
         syncBudgets()
-        if t.budget?.isStopped == true, t.stage == .inProgress, store.task(taskID)?.budget?.isStopped != true {
+        // Moved to one that costs nothing, it's still held until its agent is there.
+        let free = store.task(taskID).flatMap { TaskRoute(self.model(for: $0)) }?.isFree == true
+        if t.budget?.isStopped == true, t.stage == .inProgress, free || store.task(taskID)?.budget?.isStopped != true {
             resumeSession(taskID, atRest: true)   // its turn was refused
             return
         }
@@ -38,7 +40,7 @@ extension CodingTaskEngine {
         guard ready?.contains("yes") == true else {
             return (nil, NSLocalizedString("Restart the workspace once to run its tasks on other models.", comment: "task start"))
         }
-        guard let argument = await delegate.prepareTaskRoute(route, for: t.profileID) else {
+        guard let argument = await delegate.prepareTaskRoute(route, for: t) else {
             return (nil, String(format: NSLocalizedString("“%@” isn't available — check its source in Preferences › Models, or pick another model for the task.", comment: "task start; %@ = a model's name"), route.model))
         }
         return (argument, nil)

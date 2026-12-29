@@ -76,6 +76,12 @@ describe('saving and sending', () => {
     expect(sizeSave(task(), t, false, true).set).toEqual({});
     expect(sizeSave(task({ size: 'small' }), t, false, true).set).toEqual({ size: 'small' });
   });
+  it('a planner taken off is said: left out, the host would keep it', () => {
+    const led = task({ lead: { tool: 'claude' } });
+    expect(sizeSave({ ...led, lead: undefined }, led, false, true).doc.lead).toBeNull();
+    expect('lead' in sizeSave(task(), task(), false, true).doc).toBe(false);
+    expect(sizeSave(led, led, false, true).doc.lead).toEqual({ tool: 'claude' });
+  });
   it('POST /tasks/<id>/size {model}', async () => {
     const host = { request: vi.fn(async () => ({ ok: true })), refreshSoon: vi.fn() } as any;
     await setSize(host, 'T1', undefined, false, vi.fn(), '@server:glm-5');

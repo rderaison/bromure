@@ -95,6 +95,9 @@ final class InferenceRepairProxy: @unchecked Sendable {
         modelMapLock.lock(); defer { modelMapLock.unlock() }; return externalEngineByProfile[profileID]
     }
 
+    /// Counts what tasks spend on another source's paid model.
+    var spendLedger: ModelSpendLedger = .shared
+
     /// Where tasks on a model of their own go, by workspace and route
     /// (`EngineKey.forRoute`).
     private var taskRoutes: [UUID: [String: TaskRouteTarget]] = [:]
@@ -409,6 +412,16 @@ final class InferenceRepairProxy: @unchecked Sendable {
                                     body: (try? JSONSerialization.data(withJSONObject: body)) ?? Data())
             }
         }
+        // Its budget is used up: refused as a paid model's turn is on its way
+        // out (ModelSpendLedger). A model that costs nothing isn't asked about.
+        let spendKey = task?.spendKey
+        if let pid, req.method == "POST", let refusal = shared.spendLedger.refusal(pid, spendKey) { return refusal.httpResponse }
+        let spent: ([String: Any]) -> Void = { chat in
+            guard let pid, let spendKey, let usage = chat["usage"] else { return }
+            var m = ModelUsageMeter()
+            m.read(["model": task?.model ?? "", "usage": usage])
+            shared.spendLedger.record(m, profileID: pid, conversation: spendKey)
+        }
         let external = task != nil ? task?.engine : pid.flatMap { shared.externalEngine(for: $0) }
 
         // Anything that isn't a repairable inference POST: transparent proxy.
@@ -448,7 +461,7 @@ final class InferenceRepairProxy: @unchecked Sendable {
         let sendUpstream: ([String: Any]) -> (Data?, Int)
         if let ext = external {
             let wire = api.wire
-            sendUpstream = { p in externalSend(p, wire: wire, config: ext) }
+            sendUpstream = { p in externalSend(p, wire: wire, config: ext, spent: spent) }
         } else {
             // API.of already guaranteed an origin-form `/v1/...` path, but build
             // the upstream URL through the same guarded path as passthrough so the
@@ -502,7 +515,7 @@ final class InferenceRepairProxy: @unchecked Sendable {
             let handled: Bool
             if let ext = external {
                 handled = streamConversation(req: req, payload: payload, api: api,
-                                             pid: pid, ext: ext, clientFD: streamFD)
+                                             pid: pid, ext: ext, clientFD: streamFD, spent: spent)
             } else {
                 handled = streamBuiltinConversation(req: req, payload: payload, api: api,
                                                     pid: pid, enginePort: enginePort,
@@ -649,7 +662,8 @@ final class InferenceRepairProxy: @unchecked Sendable {
     private static func streamConversation(req: Request, payload: [String: Any],
                                            api: API, pid: UUID,
                                            ext: ExternalEngine.Config,
-                                           clientFD: Int32) -> Bool {
+                                           clientFD: Int32,
+                                           spent: @escaping ([String: Any]) -> Void) -> Bool {
         let wire = api.wire
         let dbg = ProcessInfo.processInfo.environment["BROMURE_REPAIR_DEBUG"] != nil
         let emitter = LocalStreamEmitter(fd: clientFD, wire: wire,
@@ -679,12 +693,13 @@ final class InferenceRepairProxy: @unchecked Sendable {
             emitter.fail(message: "External engine failed mid-stream (status \(status)) — retry.")
             return true
         }
+        spent(chat)
         let message = ExternalEngine.wireResponse(from: chat, wire: wire)
         finishStreamedTurn(req: req, payload: payload, api: api, pid: pid,
                            message: message, emitter: emitter, t0: t0,
                            engineID: ext.base.absoluteString.lowercased(),
                            ttfbSeconds: firstByte.at.map { $0.timeIntervalSince(t0) },
-                           contSend: { p in externalSend(p, wire: wire, config: ext) })
+                           contSend: { p in externalSend(p, wire: wire, config: ext, spent: spent) })
         return true
     }
 
@@ -839,7 +854,8 @@ final class InferenceRepairProxy: @unchecked Sendable {
     /// return the reply re-shaped for `wire`. Always returns a body: errors
     /// come back wire-enveloped so the agent surfaces the server's reason.
     private static func externalSend(_ payload: [String: Any], wire: Wire,
-                                     config: ExternalEngine.Config) -> (Data?, Int) {
+                                     config: ExternalEngine.Config,
+                                     spent: ([String: Any]) -> Void) -> (Data?, Int) {
         var r = URLRequest(url: config.base.appendingPathComponent("v1/chat/completions"))
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -858,6 +874,7 @@ final class InferenceRepairProxy: @unchecked Sendable {
             return ((try? JSONSerialization.data(withJSONObject: body)),
                     status == 200 ? 502 : status)
         }
+        spent(chat)
         let out = ExternalEngine.wireResponse(from: chat, wire: wire)
         return ((try? JSONSerialization.data(withJSONObject: out)), 200)
     }

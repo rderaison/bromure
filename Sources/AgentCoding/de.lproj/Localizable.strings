@@ -5312,3 +5312,4 @@
 "Agents at once" = "Agenten gleichzeitig";
 "A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "Ein starker Agent plant die Aufgabe und teilt sie in Phasen; der günstigere Agent der Aufgabe führt sie aus, mehrere gleichzeitig. Jede Phase kommt zur Prüfung.";
 "%1$@, %2$d helpers" = "%1$@, %2$d Helfer";
+"%@ is still busy in the task's session, so it wasn't moved to the other model — try again in a moment." = "%@ ist in der Sitzung der Aufgabe noch beschäftigt und wurde deshalb nicht auf das andere Modell umgestellt — versuche es gleich noch einmal.";

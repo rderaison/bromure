@@ -1016,6 +1016,8 @@ final class CodingTaskStore {
             t.size = tasks[i].size   // likewise (`setSize`)
             t.model = tasks[i].model
             t.runsPlan = tasks[i].runsPlan
+            // Its phases are being carried out: how many at once stands.
+            if t.runsPlan == true { t.lead = tasks[i].lead }
             t.launchedModel = tasks[i].launchedModel
             let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
@@ -1023,6 +1025,7 @@ final class CodingTaskStore {
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t
             if checking, t.check == nil { onCheckDropped?(t.id) }
+            if before.takesHelper, !t.takesHelper { onHelperFree?() }
             noteBudget(before, t)
         } else {
             var t = task
@@ -1414,9 +1417,11 @@ final class CodingTaskStore {
     func upsert(doc: [String: Any], decode: ([String: Any]) -> CodingTask?) -> Result<CodingTask, TaskAttachmentError> {
         var doc = doc
         let wire = (doc.removeValue(forKey: "attachments") as? [[String: Any]]) ?? []
-        guard let decoded = decode(doc) else {
+        guard var decoded = decode(doc) else {
             return .failure(TaskAttachmentError(message: "Not a task"))
         }
+        // A client that doesn't know planners doesn't say (none: null).
+        if doc["lead"] == nil, let kept = task(decoded.id)?.lead { decoded.lead = kept }
         let uploads = wire.filter { $0["data"] != nil }
         var files: [(name: String, data: Data, isImage: Bool)] = []
         for w in uploads {
@@ -4563,6 +4568,15 @@ final class CodingTaskEngine {
         if atRest, case .type = route, await closeForOtherModel(task, branch: branch) {
             guard stillRun(taskID, run) else { return false }
             route = .relaunch(closeWindow: nil)
+        } else if atRest, case .type = route, let now = store.task(taskID), now.budget?.isStopped == true,
+                  TaskRoute(model(for: now))?.isFree == true {
+            // Its agent couldn't be closed: typed into, it would be refused.
+            store.mutate(taskID) {
+                $0.lastError = String(format: NSLocalizedString(
+                    "%@ is still busy in the task's session, so it wasn't moved to the other model — try again in a moment.",
+                    comment: "task model; %@ = the agent"), task.workerName)
+            }
+            return false
         }
         switch route {
         case .type:

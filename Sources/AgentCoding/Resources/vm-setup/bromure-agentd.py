@@ -5934,6 +5934,7 @@ def _task_model(tool, model, branch):
         # Words of a command line the shell splits, unquoted.
         ok = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}", name)
               and re.fullmatch(r"brk-[0-9a-f-]{1,120}", key)
+              and re.fullmatch(r"[0-9a-f]{16}", r["id"])
               and re.fullmatch(r"https://[a-z0-9.-]{1,100}", base))
     except (ValueError, KeyError, TypeError):
         return None
@@ -5975,7 +5976,7 @@ def _task_model(tool, model, branch):
                 + (" -c model_context_window=%d" % context if context > 0 else "")
                 + " --model " + name), {"BROMURE_TASK_KEY": key}
     if tool == "omp":
-        provider = _omp_task_provider(name, key, base, context)
+        provider = _omp_task_provider(name, r["id"], base, context)
         if not provider:
             return None
         # Every role, so none falls back to a paid model.
@@ -5985,11 +5986,11 @@ def _task_model(tool, model, branch):
 
 
 @_config_locked
-def _omp_task_provider(name, key, base, context):
+def _omp_task_provider(name, ident, base, context):
     """A provider of its own for a task's model in omp's models.yml (omp takes
     none from flags or variables). Outside the block the launcher rewrites, so
     it's kept, and enabled, like one of the user's. Returns its name."""
-    provider = "bromure-task-" + key.split("-")[2][:12]
+    provider = "bromure-task-" + ident
     path = os.path.join(HOME, ".omp", "agent", "models.yml")
     begin, end = "  # >>> " + provider, "  # <<< " + provider
     block = [begin, "  %s:" % provider, "    api: openai-completions",

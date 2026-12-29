@@ -65,6 +65,11 @@ struct TaskRouteTests {
         #expect(TaskRoute("@openrouter:q")?.target(s, profileID: id) == nil)
         #expect(TaskRoute("@nowhere:q")?.target(s, profileID: id) == nil)
         #expect(TaskRoute("@device:not/installed")?.target(s, profileID: id) == nil)
+        // Each task has a key of its own; only what's paid is counted.
+        let one = UUID(), r = TaskRoute("@server:q")
+        #expect(r?.id(for: one) != r?.id(for: UUID()) && r?.id(for: one) == r?.id(for: one))
+        #expect(r?.target(s, profileID: id, task: one)?.spendKey == nil)
+        #expect(TaskRouteTarget(engine: nil, model: "m", task: one, paid: true).spendKey == CodingTask.spendKey(one))
         let groups = TaskRoute.groups(s)
         #expect(groups.contains { $0.place == "server" } && !groups.contains { $0.place == "openrouter" })
         for g in groups { #expect(TaskModelGroup(row: g.row) == g) }
@@ -95,6 +100,63 @@ struct TaskRouteTests {
         #expect(InferenceRepairProxy.shared.taskRoute(route, for: UUID()) == nil)
     }
 
+    @Test("a paid model of another source counts on the task's budget, and is held to it")
+    func paid() throws {
+        let r = TaskBudgetTests().rig(), proxy = InferenceRepairProxy.shared, before = proxy.spendLedger
+        let route = try #require(TaskRoute("@openrouter:z-ai/glm-5")), id = route.id(for: r.id)
+        proxy.spendLedger = r.engine.spendLedger
+        defer {
+            proxy.spendLedger = before; proxy.setTaskRoutes(r.ws, [:])
+            try? FileManager.default.removeItem(at: r.host.home)
+        }
+        r.store.mutate(r.id) { $0.model = route.text; $0.launchedModel = route.text }
+        #expect(r.store.task(r.id)?.budget?.conversations.contains(CodingTask.spendKey(r.id)) == true)
+        func ask() throws -> String {
+            let req = InferenceRepairProxy.Request(
+                method: "POST", path: "/v1/chat/completions",
+                headers: [("Authorization", "Bearer \(EngineKey.forRoute(profileID: r.ws, route: id))")],
+                body: try JSONSerialization.data(withJSONObject: ["model": "x", "messages": [["role": "user", "content": "hi"]]]))
+            return String(decoding: InferenceRepairProxy.respond(to: req, enginePort: 0) ?? Data(), as: UTF8.self)
+        }
+        let nowhere = ExternalEngine.Config(base: URL(string: "http://127.0.0.1:1")!, apiKey: nil)
+        proxy.setTaskRoutes(r.ws, [id: .init(engine: nowhere, model: route.model, task: r.id, paid: true)])
+        #expect(try !ask().contains("402"))
+        // The seller's own figure, for a model without a known price.
+        var m = ModelUsageMeter()
+        m.read(["model": route.model, "usage": ["prompt_tokens": 900, "completion_tokens": 100, "cost": 1.25]])
+        r.engine.spendLedger.record(m, profileID: r.ws, conversation: CodingTask.spendKey(r.id))
+        r.engine.syncBudgets()
+        #expect(r.store.task(r.id)?.budget?.isStopped == true && r.store.task(r.id)?.budget?.spend.dollars == 1.25)
+        #expect(try ask().contains("402") && ask().contains("bromure_budget_used_up"))
+        // The same task's key to a model that costs nothing isn't held.
+        proxy.setTaskRoutes(r.ws, [id: .init(engine: nowhere, model: "free", task: r.id, paid: false)])
+        #expect(try !ask().contains("402"))
+    }
+
+    @Test("a client from before planners doesn't take one away")
+    func leadKept() throws {
+        let r = TaskBudgetTests().rig(nil)
+        defer { try? FileManager.default.removeItem(at: r.host.home) }
+        r.store.mutate(r.id) { $0.stage = .backlog; $0.lead = TaskLead(tool: .claude, helpers: 3) }
+        func save(_ change: (inout [String: Any]) -> Void) throws {
+            let t = try #require(r.store.task(r.id))
+            var doc = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(t)) as? [String: Any])
+            change(&doc)
+            _ = r.store.upsert(doc: doc) { d in
+                (try? JSONSerialization.data(withJSONObject: d)).flatMap { try? JSONDecoder().decode(CodingTask.self, from: $0) }
+            }
+        }
+        try save { $0["lead"] = nil }
+        #expect(r.store.task(r.id)?.lead?.helpers == 3)
+        // While its phases are carried out it stands, whoever saves.
+        r.store.mutate(r.id) { $0.runsPlan = true }
+        try save { $0["lead"] = NSNull() }
+        #expect(r.store.task(r.id)?.lead?.helpers == 3)
+        r.store.mutate(r.id) { $0.runsPlan = nil }
+        try save { $0["lead"] = NSNull() }
+        #expect(r.store.task(r.id)?.lead == nil)
+    }
+
     @Test("values are swapped for a workspace whose task goes off this machine")
     func scope() {
         let pid = UUID()
@@ -114,9 +176,13 @@ struct TaskRouteTests {
         tests.spend(r, 60_000)
         #expect(r.store.task(r.id)?.budget?.isStopped == true)
         r.engine.setSize(r.id, nil, model: "@server:qwen3")
+        // Its agent is still on the paid one: held until it's started anew.
+        #expect(r.store.task(r.id)?.budget?.isStopped == true && r.store.task(r.id)?.budget?.free == nil)
+        r.store.mutate(r.id) { $0.launchedModel = "@server:qwen3" }
         let t = try #require(r.store.task(r.id))
         #expect(t.model == "@server:qwen3" && t.budget?.isStopped == false && t.budget?.free == true)
-        #expect(r.engine.spendLedger.refusal(r.ws, "aaaa-1111") == nil)
+        // A request on the old, paid model is refused all the same.
+        #expect(r.engine.spendLedger.refusal(r.ws, "aaaa-1111") != nil)
         var edited = t
         edited.model = nil
         r.store.upsert(edited)
@@ -147,7 +213,7 @@ struct TaskRouteTests {
         let home = testTemp.appendingPathComponent("route-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
-        let argument = try #require(TaskRoute("@server:qwen3:32b")).launchArgument(profileID: UUID(), context: 32768)
+        let argument = try #require(TaskRoute("@server:qwen3:32b")).launchArgument(profileID: UUID(), task: UUID(), context: 32768)
         let py = Process(), out = Pipe()
         py.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         py.environment = ["PYTHONDONTWRITEBYTECODE": "1", "HOME": home.path]
@@ -180,7 +246,8 @@ struct TaskRouteTests {
             assert "  mine:" in text and text.endswith("other: 1\\n") and r["key"] not in text and "contextWindow: 32768" in text
             assert env == {"BROMURE_TASK_KEY": r["key"]} and flags.count(name + "/qwen3:32b") == 4
             for bad in ["{", "{}", json.dumps(dict(r, model="a b")), json.dumps(dict(r, key="x;y")),
-                        json.dumps(dict(r, base="http://x")), json.dumps(dict(r, model="$(x)")), json.dumps(dict(r, model=3))]:
+                        json.dumps(dict(r, base="http://x")), json.dumps(dict(r, model="$(x)")), json.dumps(dict(r, model=3)),
+                        json.dumps(dict(r, id="x")), json.dumps({k: v for k, v in r.items() if k != "id"})]:
                 assert m._task_model("claude", bad, "wt/x") is None, bad
             d = os.path.join(m.HOME, ".codex", "sessions", "2026"); os.makedirs(d)
             def roll(n, sid, cwd, **k):
@@ -245,6 +312,12 @@ struct TaskRouteTests {
         r.store.remove(rest[1])
         r.store.mutate(first) { $0.startingAt = nil }
         #expect(freed == 2)
+        // A card moved by saving it does too.
+        r.store.mutate(rest[0]) { $0.stage = .inProgress }
+        var moved = try #require(r.store.task(rest[0]))
+        moved.stage = .testing
+        r.store.upsert(moved)
+        #expect(freed == 3)
         #expect(CodingTaskEngine.helpersNote(CodingTask(title: "x", profileID: r.ws)).isEmpty)
     }
 }

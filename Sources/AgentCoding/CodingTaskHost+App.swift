@@ -5,15 +5,16 @@ import Foundation
 /// otherwise (the pane's roster, the task dispatcher).
 extension ACAppDelegate: CodingTaskHost {
     func countsSpending(for id: Profile.ID) -> Bool { attachedMachines[id] == nil }
-    func prepareTaskRoute(_ route: TaskRoute, for id: Profile.ID) async -> String? {
+    func prepareTaskRoute(_ route: TaskRoute, for task: CodingTask) async -> String? {
+        let id = task.profileID
         guard let p = profile(for: id),
               let target = route.target(ModelSettingsStore.shared.effective(for: p), profileID: id,
-                                        awsRegion: p.awsCredentials.region) else { return nil }
-        InferenceRepairProxy.shared.addTaskRoute(id, route.id, target)
+                                        awsRegion: p.awsCredentials.region, task: task.id) else { return nil }
+        InferenceRepairProxy.shared.addTaskRoute(id, route.id(for: task.id), target)
         InferenceRepairProxy.shared.startIfNeeded()
         guard let e = target.engine else {
             startTaskModelsOnDevice(adding: route.model)
-            return route.launchArgument(profileID: id, context: CatalogStore.shared.resolve(route.model)?.context)
+            return route.launchArgument(profileID: id, task: task.id, context: CatalogStore.shared.resolve(route.model)?.context)
         }
         var context = Profile.contextWindow(ofModel: target.model, in: ModelSettingsStore.shared.effective(for: p))
             ?? EngineModelMeta.meta(base: e.base, model: target.model)?.context
@@ -22,7 +23,7 @@ extension ACAppDelegate: CodingTaskHost {
                 EngineModelMeta.refresh(base: e.base, apiKey: e.apiKey, model: target.model, waitUpTo: 1.5)?.context
             }.value
         }
-        return route.launchArgument(profileID: id, context: context)
+        return route.launchArgument(profileID: id, task: task.id, context: context)
     }
 
     /// The on-device models tasks run on, loaded next to the workspaces' own

@@ -70,8 +70,11 @@ struct TaskModelGroup: Equatable, Sendable {
 }
 
 extension CodingTask {
-    /// Its model costs nothing, so no dollar budget holds it.
+    /// Its model costs nothing, so no dollar budget holds it. Under way, the
+    /// one its agent is on counts too: a new pick takes hold only once the
+    /// agent is started on it.
     func runsFree(_ models: TaskModels) -> Bool {
+        if stage == .inProgress || stage == .testing, TaskRoute(launchedModel)?.isFree != true { return false }
         // Being planned, it's its lead that spends.
         let model = stage == .backlog && lead != nil ? lead?.chosenModel(models) : chosenModel(models)
         return TaskRoute(model)?.isFree == true

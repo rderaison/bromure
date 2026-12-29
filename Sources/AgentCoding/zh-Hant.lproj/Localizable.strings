@@ -5315,3 +5315,4 @@
 "Agents at once" = "同時執行的代理程式";
 "A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "由強大的代理程式規劃任務並拆分為多個階段；任務自己的代理程式（較便宜）同時執行其中幾個。每個階段都會進入審核。";
 "%1$@, %2$d helpers" = "%1$@，%2$d 個助手";
+"%@ is still busy in the task's session, so it wasn't moved to the other model — try again in a moment." = "%@ 仍在任務的工作階段中忙碌，因此未切換到另一個模型——請稍後再試。";

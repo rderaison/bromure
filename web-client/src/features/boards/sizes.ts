@@ -97,7 +97,9 @@ export function stronger(t: CodingTask, models: Models | undefined): Choice | nu
  *  without sizes gets neither. */
 export function sizeSave(draft: CodingTask, base: CodingTask, isNew: boolean, hasSizes: boolean):
   { doc: CodingTask; set: { size?: TaskSize; model?: string } | null } {
-  const { size: _s, model: _m, ...doc } = draft;
+  const { size: _s, model: _m, ...rest } = draft;
+  // No planner any more is said: left out, the host keeps the one it has.
+  const doc = base.lead && !draft.lead ? { ...rest, lead: null } : rest;
   void _s; void _m;
   // Another source's model wins over a size, as on the host.
   const model = isRoute(draft.model) ? draft.model : undefined;

@@ -4927,3 +4927,4 @@
 "Agents at once" = "Agents at once";
 "A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review.";
 "%1$@, %2$d helpers" = "%1$@, %2$d helpers";
+"%@ is still busy in the task's session, so it wasn't moved to the other model — try again in a moment." = "%@ is still busy in the task's session, so it wasn't moved to the other model — try again in a moment.";

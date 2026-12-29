@@ -14,16 +14,33 @@ struct TaskRouteTarget: Equatable, Sendable {
     var engine: ExternalEngine.Config?
     /// The only model the key gets.
     var model: String
+    /// Whose key it is; its requests are its budget's when they cost money.
+    var task: UUID? = nil
+    var paid = false
+    var spendKey: String? { paid ? task.map(CodingTask.spendKey) : nil }
 }
 
 extension TaskRoute {
-    /// What the agent's key says of it.
-    var id: String {
-        SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    /// What names it in an agent's own settings.
+    var id: String { Self.digest(text) }
+
+    /// What a task's key says of it: the proxy knows the task by it too,
+    /// whatever its agent tells of its conversation.
+    func id(for task: UUID) -> String { Self.digest(text + "\n" + task.uuidString) }
+
+    private static func digest(_ s: String) -> String {
+        SHA256.hash(data: Data(s.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Where it leads with these settings; nil: that source isn't set up.
-    func target(_ s: ModelSettings, profileID: UUID, awsRegion: String = "") -> TaskRouteTarget? {
+    func target(_ s: ModelSettings, profileID: UUID, awsRegion: String = "", task: UUID? = nil) -> TaskRouteTarget? {
+        guard var t = source(s, profileID: profileID, awsRegion: awsRegion) else { return nil }
+        t.task = task
+        t.paid = !isFree
+        return t
+    }
+
+    private func source(_ s: ModelSettings, profileID: UUID, awsRegion: String) -> TaskRouteTarget? {
         func key(_ k: String?) -> String? {
             let k = (k ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return k.isEmpty || ModelSettings.isRedactedSecret(k) ? nil : k
@@ -85,8 +102,9 @@ extension TaskRoute {
 
     /// What the guest needs to start an agent on it (`_task_model` in
     /// bromure-agentd.py).
-    func launchArgument(profileID: UUID, context: Int?) -> String {
-        var o: [String: Any] = ["model": model, "key": EngineKey.forRoute(profileID: profileID, route: id),
+    func launchArgument(profileID: UUID, task: UUID, context: Int?) -> String {
+        var o: [String: Any] = ["model": model, "id": id,
+                                "key": EngineKey.forRoute(profileID: profileID, route: id(for: task)),
                                 "base": "https://\(InferenceService.localMitmHost)"]
         // Unknown: what a workspace's local model gets too.
         o["context"] = context.flatMap { $0 > 0 ? $0 : nil } ?? 128_000
@@ -105,7 +123,7 @@ extension TaskRoute {
         for t in tasks where t.profileID == p.id && t.stage != .done {
             // The one it runs on now, and the one it's about to.
             for r in t.routes(p.models) {
-                targets[r.id] = r.target(settings, profileID: p.id, awsRegion: p.awsCredentials.region)
+                targets[r.id(for: t.id)] = r.target(settings, profileID: p.id, awsRegion: p.awsCredentials.region, task: t.id)
             }
         }
         InferenceRepairProxy.shared.setTaskRoutes(p.id, targets)
@@ -114,6 +132,9 @@ extension TaskRoute {
 }
 
 extension CodingTask {
+    /// What the ledger counts its requests to another source's model under.
+    static func spendKey(_ id: UUID) -> String { "task-" + id.uuidString.lowercased() }
+
     /// Every other source's model the task uses or is about to.
     func routes(_ models: TaskModels) -> [TaskRoute] {
         [launchedModel, chosenModel(models), lead?.chosenModel(models)].compactMap { TaskRoute($0) }

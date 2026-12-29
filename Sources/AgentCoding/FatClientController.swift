@@ -3701,8 +3701,15 @@ final class RemoteHostController {
                           userInfo: [NSLocalizedDescriptionKey: msg])
         }
     }
+    /// The task as it's saved on the host: no planner is said, not left out
+    /// (a client from before planners leaves it out, and it's kept).
+    static func taskDoc(_ task: CodingTask) -> [String: Any]? {
+        var doc = ACAppDelegate.codableToDict(task)
+        if task.lead == nil { doc?["lead"] = NSNull() }
+        return doc
+    }
     func upsertTask(_ task: CodingTask) {
-        guard let doc = ACAppDelegate.codableToDict(task) else { return }
+        guard let doc = Self.taskDoc(task) else { return }
         send("POST", "/tasks", body: doc)
     }
 
@@ -3816,7 +3823,7 @@ final class RemoteHostController {
     /// `{append}`). nil when everything went; else why not (what went
     /// before stays).
     func saveTask(_ task: CodingTask, adding files: [DroppedFile], removing: [UUID]) async -> String? {
-        guard let doc = ACAppDelegate.codableToDict(task) else {
+        guard let doc = Self.taskDoc(task) else {
             return NSLocalizedString("The task couldn't be saved.", comment: "task attachments: fat client")
         }
         let host = self.host

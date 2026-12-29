@@ -69,7 +69,7 @@ final class ModelSpendLedger: @unchecked Sendable {
         lock.lock()
         var all = state[profileID.uuidString] ?? [:]
         var c = all[key] ?? Conversation()
-        c.spend = c.spend + ModelSpend(m.usage, model: m.model)
+        c.spend = c.spend + ModelSpend(m.usage, model: m.model, cost: m.cost)
         c.last = now
         if let model = m.model { c.model = model }
         all[key] = c
