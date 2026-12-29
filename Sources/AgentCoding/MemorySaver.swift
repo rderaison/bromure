@@ -22,6 +22,43 @@ import Foundation
 // Each one seen resets the clock.
 
 enum MemorySaver {
+    /// Files on their way into each workspace, by the guest path being
+    /// filled: the requests running now, and until when a next piece is
+    /// expected. A copy keeps its VM up from its first piece to its rename.
+    struct Copies {
+        static let why = "a file is being copied"
+        /// How long the next piece may take to get here: over a slow link
+        /// that's longer than the idle limit, and so are a dropped link's
+        /// retries.
+        static let nextPiece: TimeInterval = 5 * 60
+
+        /// The file a guest file op fills (nil: it fills none), and whether
+        /// another piece may follow it: only a staged upload's do (it ends
+        /// with a rename, or a remove when it failed or was stopped).
+        static func target(_ op: [String: Any]) -> (path: String, more: Bool)? {
+            guard let kind = op["op"] as? String, ["write", "untar", "rename", "remove"].contains(kind),
+                  let path = (op["archive"] ?? op["path"]) as? String else { return nil }
+            return (path, kind == "write" && (op["staged"] as? Bool == true || op["offset"] != nil))
+        }
+
+        private var files: [UUID: [String: (running: Int, until: Date)]] = [:]
+
+        mutating func begin(_ id: UUID, _ path: String) {
+            files[id, default: [:]][path, default: (0, .distantPast)].running += 1
+        }
+        mutating func end(_ id: UUID, _ path: String, more: Bool) {
+            guard var c = files[id]?[path] else { return }
+            c.running -= 1
+            c.until = more ? Date().addingTimeInterval(Self.nextPiece) : .distantPast
+            files[id]?[path] = c.running > 0 || more ? c : nil
+        }
+        func isCopying(_ id: UUID, now: Date = Date()) -> Bool {
+            files[id]?.values.contains { $0.running > 0 || $0.until > now } ?? false
+        }
+        /// Workspaces no longer up have none.
+        mutating func keep(only running: Set<UUID>) { files = files.filter { running.contains($0.key) } }
+    }
+
     /// How long a workspace sits idle before it is shut down — short: a boot
     /// takes seconds, and the next message brings it back unseen. The
     /// `memorySaver.idleSeconds` default overrides it (10 s at least).
@@ -617,6 +654,9 @@ enum MemorySaver {
         /// A Switchboard lives here: phone messages and findings are typed
         /// straight into it, with no wake on the way.
         var switchboardHere = false
+        /// A second agent checks a finished task here: headless, so no tab
+        /// shows it working, and quiet while its model thinks.
+        var taskChecked = false
         var agentStatuses: [AgentStatus] = []
         var runningContainers = 0
     }
@@ -629,6 +669,7 @@ enum MemorySaver {
         if s.sessionLaunching { return "a session is starting" }
         if s.messageOwed { return "a message is on its way to a session here" }
         if s.switchboardHere { return "the Switchboard runs here" }
+        if s.taskChecked { return "a task's work is being checked" }
         if s.agentStatuses.contains(.working) { return "an agent is working" }
         if s.agentStatuses.contains(.needsInput) { return "an agent is waiting for an answer" }
         if s.runningContainers > 0 { return "\(s.runningContainers) container(s) running" }

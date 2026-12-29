@@ -129,6 +129,8 @@ final class TaskBoardMCPServer: MCPLineHandler {
                                 "details": ["type": "string", "description": "Markdown description of the phase."],
                                 "dependsOn": ["type": "array", "items": ["type": "integer"],
                                               "description": "1-based phase numbers this one waits for, counting all phases filed for this task so far (earlier calls included)."],
+                                "size": ["type": "string", "enum": TaskSize.allCases.map(\.rawValue),
+                                         "description": "How capable a model the phase needs: small for mechanical, well-specified work; medium for ordinary features and fixes; large for design, hard debugging or wide changes. When unsure, the smaller one. The user can change it. Omit to leave it to the user."],
                             ],
                             "required": ["title"],
                         ],
@@ -311,7 +313,7 @@ final class TaskBoardMCPServer: MCPLineHandler {
                     slotIDs.append(nil)
                     continue
                 }
-                let sub = CodingTask(
+                var sub = CodingTask(
                     title: title,
                     details: item["details"] as? String ?? "",
                     profileID: task.profileID,
@@ -320,6 +322,7 @@ final class TaskBoardMCPServer: MCPLineHandler {
                     stage: .planning,
                     createdAt: base.addingTimeInterval(Double(titles.count) * 1.0),
                     parentTaskID: task.id)
+                sub.size = (item["size"] as? String).flatMap(TaskSize.init(rawValue:))
                 store.upsert(sub)
                 titles.append(title)
                 slotIDs.append(sub.id)

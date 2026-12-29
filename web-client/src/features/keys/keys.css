@@ -1,0 +1,80 @@
+/* The session keys pill (in the toolbar) and its panel: SessionKeysView.swift's layout. */
+.sk-pill { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 6px; height: 25px; padding: 0 8px; border-radius: 99px;
+  background: color-mix(in srgb, var(--label) 6%, transparent); box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--label) 8%, transparent);
+  cursor: default; -webkit-app-region: no-drag; position: relative; }
+.sk-pill:hover { background: color-mix(in srgb, var(--label) 11%, transparent); }
+.sk-pill.open { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.sk-stack { display: flex; }
+.sk-stack > span { display: flex; margin-left: -5px; border-radius: 5px; box-shadow: 0 0 0 1px var(--window-bg); }
+.sk-stack > span:first-child { margin-left: 0; }
+.sk-pill-key { display: grid; place-items: center; color: var(--label-secondary); }
+.sk-count { font-size: 12px; font-weight: 500; color: var(--label); font-variant-numeric: tabular-nums; }
+.sk-dot { position: absolute; top: -1px; right: -1px; width: 7px; height: 7px; border-radius: 50%; background: var(--orange); }
+
+.sk-tile { display: grid; place-items: center; flex-shrink: 0; background: #5C5C66; }
+.sk-tile.git { background: #24292F; }
+:root[data-theme="dark"] .sk-tile.git { background: #59616B; }
+
+.sk-panel { position: fixed; z-index: 9000; width: 370px; box-sizing: border-box; padding: 14px; border-radius: 12px;
+  background: var(--popover-bg, var(--window-bg)); box-shadow: var(--shadow-popover); color: var(--label); font-size: 12px;
+  display: flex; flex-direction: column; gap: 10px; }
+:root[data-theme="dark"] .sk-panel { box-shadow: var(--shadow-popover), inset 0 0 0 0.5px rgba(255,255,255,0.12); }
+
+.sk-field { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 9px; color: var(--label-secondary);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 80%, transparent); }
+.sk-field input { all: unset; flex: 1; min-width: 0; height: 18px; font-size: 13px; color: var(--label); }
+.sk-field input::placeholder { color: var(--label-secondary); }
+.sk-field kbd { font: 11px var(--font, system-ui); padding: 2px 5px; border-radius: 4px; background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-secondary); }
+
+.sk-notice { display: flex; align-items: baseline; gap: 7px; font-size: 12px; line-height: 1.35; }
+.sk-notice > svg { flex-shrink: 0; align-self: center; }
+.sk-notice > span:not(.sk-notice-actions) { flex: 1; }
+.sk-notice-actions { display: flex; gap: 6px; align-self: center; }
+
+.sk-restart { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 9px; background: color-mix(in srgb, var(--orange) 13%, transparent); }
+.sk-restart-label { display: flex; align-items: center; gap: 6px; font-weight: 500; font-size: 12px; }
+.sk-restart-buttons { display: flex; justify-content: flex-end; gap: 6px; }
+
+.sk-list { display: flex; flex-direction: column; }
+.sk-list.scroll { max-height: 300px; overflow-y: auto; }
+.sk-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; }
+.sk-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sk-title { font-weight: 500; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-sub { color: var(--label-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-asks { display: flex; align-items: center; gap: 4px; color: var(--label-secondary); font-size: 11px; white-space: nowrap; }
+.sk-more { all: unset; width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; color: var(--label-secondary); opacity: 0; }
+.sk-row:hover .sk-more, .sk-more:focus-visible { opacity: 1; }
+.sk-more:hover { background: color-mix(in srgb, var(--label) 10%, transparent); }
+.sk-empty { color: var(--label-secondary); font-size: 12px; padding: 4px 0; }
+
+.sk-offers { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+.sk-section { font-size: 11px; font-weight: 600; color: var(--label-secondary); }
+.sk-chip { all: unset; display: flex; align-items: center; gap: 6px; padding: 5px 11px 5px 6px; border-radius: 99px; font-size: 12px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--label) 14%, transparent); cursor: default; max-width: 100%; box-sizing: border-box; }
+.sk-chip:hover:not(:disabled) { background: color-mix(in srgb, var(--label) 6%, transparent); }
+.sk-chip b { font-weight: 500; white-space: nowrap; }
+.sk-chip span { color: var(--label-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sk-chip:disabled { opacity: 0.5; }
+
+.sk-foot { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--separator); padding-top: 10px;
+  color: var(--label-secondary); font-size: 11px; line-height: 1.35; }
+.sk-foot > span { flex: 1; }
+
+.sk-btn { all: unset; height: 22px; padding: 0 10px; border-radius: 6px; font-size: 12px; cursor: default; white-space: nowrap;
+  background: color-mix(in srgb, var(--label) 8%, transparent); color: var(--label); }
+.sk-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--label) 13%, transparent); }
+.sk-btn.prominent { background: var(--accent); color: #fff; }
+.sk-btn.prominent:hover:not(:disabled) { filter: brightness(1.08); }
+.sk-btn:disabled { opacity: 0.45; }
+.sk-link { all: unset; color: var(--accent); font-size: 12px; font-weight: 500; cursor: default; white-space: nowrap; }
+.sk-link:hover { text-decoration: underline; }
+
+.sk-unknown { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 9px; background: color-mix(in srgb, var(--label) 5%, transparent); }
+.sk-unknown-title { font-weight: 600; font-size: 12px; }
+.sk-input { all: unset; height: 22px; padding: 0 7px; border-radius: 5px; background: var(--window-bg); color: var(--label); font-size: 12px;
+  box-shadow: inset 0 0 0 1px var(--separator); }
+.sk-input::placeholder { color: var(--label-secondary); }
+.sk-input:focus { box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.sk-unknown-foot { display: flex; align-items: center; gap: 6px; }
+.sk-unknown-foot > .sk-caption:first-child { flex: 1; }
+.sk-caption { font-size: 11px; color: var(--label-secondary); }

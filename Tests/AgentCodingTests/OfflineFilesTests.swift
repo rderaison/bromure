@@ -206,7 +206,7 @@ struct OfflineFilesTests {
         m.setLocation(profileID: profile, cwd: "/home/ubuntu", repoRoot: nil)
         // The pane lists the folder by itself.
         for _ in 0..<200 where m.offline == nil || m.refreshInFlight { try await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(m.offline == .disk && m.loadError == nil && !m.canReceive && m.canTransfer)
+        #expect(m.offline == .disk && m.loadError == nil && m.canReceive && m.canTransfer)
         #expect(m.rootNodes.map(\.name).contains("notes.txt") && m.rootNodes.first?.isDirectory == true)
         m.select("notes.txt")
         for _ in 0..<200 where m.detailKind != "code" { try await Task.sleep(nanoseconds: 10_000_000) }

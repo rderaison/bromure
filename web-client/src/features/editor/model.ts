@@ -150,6 +150,16 @@ export function val<T = any>(doc: Doc, key: string): T {
 /** Transport-only keys the editor never sends back. */
 const TRANSPORT_KEYS = new Set(['_secretsRedacted', 'configuredCredentialRefs']);
 
+/** The template's choices that are the APP's defaults, not a new
+ *  workspace's own (ProfileStore.newProfileFromTemplate clears them): a new
+ *  workspace follows them live, and its editor says "App default". */
+const APP_DEFAULT_KEYS = ['taskFinish', 'taskCheck', 'taskModels'] as const;
+export function withoutAppDefaults(template: Doc): Doc {
+  const out: Doc = { ...template };
+  for (const k of APP_DEFAULT_KEYS) delete out[k];
+  return out;
+}
+
 export function deepEqual(a: any, b: any): boolean {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;

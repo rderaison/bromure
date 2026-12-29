@@ -5,6 +5,14 @@ import Foundation
 /// automationWorktreeCommand, profile(for:), unattendedLaunchRefusal and
 /// tabsModel(for:) are the session host's (LinuxSessionHost).
 extension LinuxSessionHost: CodingTaskHost, AutomationHost {
+    // @port ACAppDelegate.readyAgents(for: Profile.ID) h=2e49808478518a1f @09b2d21ad
+    func readyAgents(for id: Profile.ID) -> [Profile.Tool] { profile(for: id).map(agentUpdateReadyTools) ?? [] }
+
+    /// An attached machine's agents don't go through the proxy: their
+    /// spending isn't counted, so no budget holds them.
+    // @port ACAppDelegate.countsSpending(for: Profile.ID) h=f3b93192007e8099 @81c2dd9e8
+    func countsSpending(for id: Profile.ID) -> Bool { LinuxMachines.shared?.attached[id] == nil }
+
     // MARK: The guest
 
     /// A task's transcript: its archived copy, else the guest's, else (a

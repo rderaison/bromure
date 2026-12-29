@@ -248,12 +248,17 @@ extension ACAppDelegate {
     /// one uses.
     @MainActor func automationGuestFileOp(idOrName: String, op: [String: Any],
                                           timeout: Int) async -> [String: Any] {
-        // Off, its files can still be read (guestFileOp).
+        // Off, its files can still be read (guestFileOp), and a file copied
+        // in starts it.
+        let wake = op["wake"] as? Bool == true
         guard let id = resolveRunningSessionID(idOrName)
-                ?? (GuestExecError.answeredOff(op) ? UUID(uuidString: idOrName).flatMap { u in profiles.first { $0.id == u }?.id } : nil) else {
+                ?? (wake || GuestExecError.answeredOff(op) ? UUID(uuidString: idOrName).flatMap { u in profiles.first { $0.id == u }?.id } : nil) else {
             return ["error": "VM not running: \(idOrName)"]
         }
         do {
+            try await agentSessionEngine.ensureUp(for: op, in: id, remotely: true)
+            var op = op
+            op["wake"] = nil
             return try await guestFileOp(profileID: id, op: op, timeout: timeout)
         } catch let e as GuestExecError {
             // The guest's own message (commandFailed's stderr), not the enum
@@ -261,6 +266,8 @@ extension ACAppDelegate {
             // FolderUpload.refusedByFilesystem / permissionDenied in the web
             // client), so it must arrive as the guest said it.
             return ["error": e.errorDescription ?? String(describing: e)]
+        } catch let e as AgentSessionEngine.DidNotStart {
+            return ["error": e.localizedDescription]
         } catch {
             return ["error": String(describing: error)]
         }

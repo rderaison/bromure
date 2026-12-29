@@ -835,6 +835,7 @@ extension CodingTaskEngine {
     @discardableResult
     private func runLanding(_ taskID: UUID, branch: String, targetOverride: String?,
                             batched: Bool = false) async -> LandingHandOff? {
+        await checkerGone(taskID)
         guard let delegate, var task = store.task(taskID), let mode = task.landing?.mode else { return nil }
         let delegated = task.delegationID != nil
         // A workspace that's off is booted (a delegated assignee may sit on
@@ -1598,6 +1599,8 @@ extension CodingTaskEngine {
     /// when the app quit are followed again.
     func startHousekeeping() {
         repairLandedInReview()
+        resumeChecks()
+        watchSpending()
         for t in store.tasks where t.stage == .testing && t.landing?.phase == .agentLanding {
             if t.landing?.handingOver == true {
                 // Quit before the brief reached the agent: nothing is landing.

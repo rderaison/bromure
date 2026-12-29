@@ -62,6 +62,8 @@ final class RemoteHostController {
     /// `/state`). An older one answers the upload "unknown action" after
     /// the task is saved, so the editor doesn't offer it there.
     private(set) var hostTakesAttachments = false
+    /// The host has task budgets (`taskBudgets` in `/state`).
+    private(set) var hostHasBudgets = false
     /// The host teleports sessions for its clients (`teleport` in `/state`).
     private(set) var hostTeleports = false
     /// …and an attached machine's, and to and from another server.
@@ -1425,6 +1427,8 @@ final class RemoteHostController {
         applyTasks((snapshot["tasks"] as? [String: Any]) ?? [:])
         let attachments = snapshot["taskAttachments"] as? Bool == true
         if attachments != hostTakesAttachments { hostTakesAttachments = attachments }
+        let budgets = snapshot["taskBudgets"] as? Bool == true
+        if budgets != hostHasBudgets { hostHasBudgets = budgets }
         let teleports = snapshot["teleport"] as? Bool == true
         if teleports != hostTeleports { hostTeleports = teleports }
         let across = snapshot["teleportAcross"] as? Bool == true
@@ -1572,6 +1576,7 @@ final class RemoteHostController {
             p.customBackgroundHex = w["backgroundHex"] as? String
             p.customForegroundHex = w["foregroundHex"] as? String
             Self.applyBrowserFields(from: w, to: &p)
+            p.applyTaskFields(from: w)
             newProfiles[id] = p
             if let gh = w["hasGitHubToken"] as? Bool {
                 newCredentials[id] = WorkspaceCredentials(
@@ -2326,20 +2331,22 @@ final class RemoteHostController {
 
     /// Files too big to travel in a start's or a resume's own request (the
     /// server takes 16 MB), copied into the machine before it: their guest
-    /// paths, for the message. nil: they fit. The machine must be on —
-    /// `BigFilesNeedMachine` says so when it isn't.
+    /// paths, for the message. nil: they fit. A workspace that's
+    /// off is started for it.
     private func copiedAhead(_ files: [DroppedFile], message: String?, into id: Profile.ID) async throws -> [String]? {
         guard FolderUpload.goAhead(files, message: message) else { return nil }
-        do { try checkGuestReachable(id) } catch {
-            // Off: a folder may still fit the request, packed (which says
+        let token = beginOutgoing()
+        defer { endOutgoing(token) }
+        do {
+            return try await FolderUpload.landAhead(files) {
+                try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0))
+            }
+        } catch GuestExecError.commandFailed(_, let said) where said.hasPrefix("VM not running") {
+            // Off, on a server that doesn't start it for a copy (an older
+            // one): a folder may still fit the request, packed (which says
             // so when it doesn't).
             guard FolderUpload.goAhead(files.filter { $0.folder == nil }, message: message) else { return nil }
             throw BigFilesNeedMachine()
-        }
-        let token = beginOutgoing()
-        defer { endOutgoing(token) }
-        return try await FolderUpload.landAhead(files) {
-            try await self.guestFileOp(id, op: $0, timeout: FolderUpload.seconds(for: $0))
         }
     }
     struct BigFilesNeedMachine: LocalizedError {
@@ -2805,6 +2812,23 @@ final class RemoteHostController {
     func credentials(for id: Profile.ID) -> WorkspaceCredentials? { credentialsByID[id] }
     /// Mirrored profiles in source-list order (the automation editor's
     /// workspace picker + default owner rely on a stable order).
+    /// The host can check finished tasks (an older one has no such thing).
+    var sizesTasks: Bool { profilesByID.values.contains { $0.taskModels != nil } }
+
+    func setTaskBudget(_ id: UUID, _ dollars: Double?, _ size: TaskSize?) {
+        var body: [String: Any] = [:]
+        if let dollars { body["dollars"] = dollars }
+        if let size { body["size"] = size.rawValue }
+        taskCommand(id, "budget", body: body)
+    }
+
+    func setTaskSize(_ id: UUID, _ size: TaskSize?, sendBack: Bool) {
+        var body: [String: Any] = ["sendBack": sendBack]
+        if let size { body["size"] = size.rawValue }
+        taskCommand(id, "size", body: body)
+    }
+
+    var checksTasks: Bool { profilesByID.values.contains { $0.taskCheck != nil } }
     var profiles: [Profile] { listModel.profileRows.compactMap { profilesByID[$0.id] } }
     func tabsModel(for id: Profile.ID) -> TabsModel? { tabsModels[id] }
     func runState(for id: Profile.ID) -> SessionListModel.RunState {
@@ -3107,6 +3131,16 @@ final class RemoteHostController {
     }
 #endif
 
+    /// The keys panel (SessionKeysView), over GET and POST /profiles/{id}/keys.
+    @ObservationIgnored private(set) lazy var keys = SessionKeysModel { [weak self] id, body in
+        guard let self else { return nil }
+        let host = self.host, path = "/profiles/\(self.seg(id))/keys"
+        let resp = try? await Task.detached(priority: .userInitiated) {
+            try RemoteTransport.client(for: host).request(body == nil ? "GET" : "POST", path, body: body)
+        }.value
+        return resp.map { ($0.status, $0.json) }
+    }
+
     func fetchProfileDoc(_ id: Profile.ID) async throws -> [String: Any] {
         let host = self.host
         let path = "/profiles/\(seg(id))?full=1"
@@ -3241,7 +3275,7 @@ final class RemoteHostController {
             throw GuestExecError.commandFailed(
                 exitCode: 1, stderr: (resp.json["error"] as? String) ?? "save failed (HTTP \(resp.status))")
         }
-        DispatchQueue.main.async { [weak self] in self?.pollOnce() }
+        DispatchQueue.main.async { [weak self] in self?.pollOnce(); self?.keys.changed(id) }
         return resp.json
     }
 
@@ -3537,8 +3571,9 @@ final class RemoteHostController {
     /// data plane (upload/download/list/delete as base64 JSON over the tunnel).
     func guestFileOp(_ id: Profile.ID, op: [String: Any], timeout: Int = 30) async throws -> [String: Any] {
         // Off or suspended, the server reads its files from its disk (OfflineFiles).
+        // A copy's first request starts it.
         do { try checkGuestReachable(id) } catch let e as GuestExecError
-            where e.isDown && GuestExecError.answeredOff(op, suspended: e.isSuspended) {}
+            where e.isDown && (op["wake"] as? Bool == true || GuestExecError.answeredOff(op, suspended: e.isSuspended)) {}
         let host = self.host
         let path = "/vms/\(seg(id))/file"
         #if os(macOS)
@@ -4337,6 +4372,7 @@ struct RemoteToolbarBar: View {
     let onToggleFilePane: () -> Void
     let onToggleTunnel: () -> Void
     let onToggleBeautified: (Profile.ID) -> Void
+    let onKeySettings: (Profile.ID) -> Void
     /// Sessions-first (a server with the home): the Linux pill — a session's
     /// terminal tab, and from that tab the session again.
     var onToggleLinux: () -> Void = {}
@@ -4400,6 +4436,7 @@ struct RemoteToolbarBar: View {
                             onReboot: {}, onTrace: {}, onDetach: {},
                             onDetails: onDetails.map { f in { f(row.id) } },
                             running: false)
+                keysPill(row.id)
             }
             // A room spans machines: nothing machine-specific in its bar.
             if model.selectedRoomID != nil, entry != nil {
@@ -4433,6 +4470,7 @@ struct RemoteToolbarBar: View {
                             onDetach: { onDetach(entry.id) },
                             onDetails: onDetails.map { f in { f(entry.id) } },
                             ip: entry.model.ipAddress)
+                keysPill(entry.id)
                 PolicyDrawerButton(list: model, profileID: entry.id, machine: controller.securityMirrorKey) {
                     onTogglePolicyDrawer()
                 }
@@ -4443,6 +4481,12 @@ struct RemoteToolbarBar: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder private func keysPill(_ id: Profile.ID) -> some View {
+        if !model.machineIDs.contains(id) {
+            SessionKeysPill(model: controller.keys, id: id, onSettings: onKeySettings, onRestart: onReboot)
+        }
     }
 }
 
@@ -4710,6 +4754,7 @@ final class RemoteHostWindow: NSWindow {
     private static let sidebarMaxWidth: CGFloat = 520
     private static let sidebarDefaultWidth: CGFloat = 264
     private static let sidebarWidthKey = "ac.remote.sidebarWidth"
+    private static let sidebarCollapsedKey = "ac.remote.sidebarCollapsed"
     // Collapse-to-rail (mirrors the local window): dragging the handle below
     // `sidebarMinWidth` snaps to a hierarchy-less icon rail; dragging back past
     // the minimum expands to `expandedSidebarWidth`.
@@ -5157,6 +5202,7 @@ final class RemoteHostWindow: NSWindow {
             switch event.charactersIgnoringModifiers?.lowercased() {
             case "b": toggleBrowser(for: nil); return true
             case "e": toggleFilePane(); return true
+            case "k": toggleKeysPanel(nil); return true
             default: break
             }
         }
@@ -5368,6 +5414,9 @@ final class RemoteHostWindow: NSWindow {
             ? min(storedSidebar, Self.sidebarMaxWidth) : Self.sidebarDefaultWidth
         expandedSidebarWidth = sidebarInitial
         sidebarWidthConstraint = sidebarHost.widthAnchor.constraint(equalToConstant: sidebarInitial)
+        // As the user left it.
+        controller.listModel.restoreMachineFolds()
+        setSidebarCollapsed(UserDefaults.standard.bool(forKey: Self.sidebarCollapsedKey), animated: false)
         sessionHeaderHeight = sessionHeaderSlot.heightAnchor.constraint(equalToConstant: 0)
         NSLayoutConstraint.activate([
             sidebarHost.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -5479,6 +5528,7 @@ final class RemoteHostWindow: NSWindow {
                 c.setTunnelEnabled(c.tunnelState == "off" || c.tunnelState == "failed")
             },
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
+            onKeySettings: { [weak self] id in self?.openWorkspaceSettings(id, category: .credentials) },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showMachineDashboard(id) },
             onTogglePolicyDrawer: { [weak self] in self?.togglePolicyDrawer() },
@@ -5505,6 +5555,13 @@ final class RemoteHostWindow: NSWindow {
     private var policyDrawerHost: NSView?
     private var policyDrawerTrailing: NSLayoutConstraint?
     private lazy var policyBackend = RemotePolicyDrawerBackend(controller: controller)
+
+    /// ⌃⌘K / the toolbar's keys pill.
+    @objc func toggleKeysPanel(_ sender: Any?) {
+        let list = controller.listModel
+        guard list.selectedRoomID == nil, !(list.sessionsFirst && list.newSessionSelected) else { return }
+        controller.keys.toggle(list.stageProfileID)
+    }
 
     func togglePolicyDrawer() {
         let list = controller.listModel
@@ -6972,7 +7029,13 @@ final class RemoteHostWindow: NSWindow {
                     answerAttachmentLimit: RemoteHostController.answerAttachmentLimit,
                     recall: { c.taskCommand($0, "recall", body: $1.map { ["run": $0] }) },
                     openAssignee: { [weak self] task in self?.openAssignee(task) },
-                    retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") }),
+                    retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
+                    check: { c.taskCommand($0, "check", body: ["run": $1]) },
+                    setBudget: { c.setTaskBudget($0, $1, $2) },
+                    setSize: { c.setTaskSize($0, $1, sendBack: $2) },
+                    offersSizes: { c.sizesTasks },
+                    offersBudgets: { c.hostHasBudgets },
+                    offersChecks: { c.checksTasks }),
                 sessionStore: c.sessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []
@@ -9135,6 +9198,7 @@ final class RemoteHostWindow: NSWindow {
     private func setSidebarCollapsed(_ collapsed: Bool, animated: Bool) {
         guard collapsed != sidebarCollapsed else { return }
         sidebarCollapsed = collapsed
+        UserDefaults.standard.set(collapsed, forKey: Self.sidebarCollapsedKey)
         controller.listModel.sidebarCollapsed = collapsed
         let target = collapsed ? Self.sidebarRailWidth : expandedSidebarWidth
         if animated {

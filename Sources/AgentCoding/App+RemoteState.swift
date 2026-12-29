@@ -93,6 +93,7 @@ extension ACAppDelegate {
             // Its browser settings: a fat client runs the workspace's
             // browser itself, so it needs them -- the off switch above all.
             row.merge(Self.browserRowFields(p)) { _, new in new }
+            row.merge(p.taskRowFields) { _, new in new }
             if let sum = SquelchLedger.shared.summary(p.id) { row["squelchSummary"] = Self.codableToDict(sum) }
             // Wedged at boot on filesystem errors (the decision prompt rides
             // pendingPrompts; this lets clients badge the workspace row too).

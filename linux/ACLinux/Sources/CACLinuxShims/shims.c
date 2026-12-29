@@ -185,6 +185,13 @@ int acl_accept_cloexec(int fd) {
 }
 #endif
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+int acl_set_mmap_threshold(int bytes) { return mallopt(M_MMAP_THRESHOLD, bytes); }
+#else
+int acl_set_mmap_threshold(int bytes) { (void)bytes; return 0; }
+#endif
+
 #include <pthread.h>
 int acl_unblock_term_signals(void) {
     sigset_t set;

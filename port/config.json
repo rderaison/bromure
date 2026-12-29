@@ -41,6 +41,15 @@
     "Sources/AgentCoding/CodingTaskHost.swift",
     "Sources/AgentCoding/CodingTaskLanding.swift",
     "Sources/AgentCoding/CodingTasks.swift",
+    "Sources/AgentCoding/CodingTaskChecking.swift",
+    "Sources/AgentCoding/TaskCheck.swift",
+    "Sources/AgentCoding/TaskBudget.swift",
+    "Sources/AgentCoding/CodingTaskBudget.swift",
+    "Sources/AgentCoding/TaskSize.swift",
+    "Sources/AgentCoding/CodingTaskSize.swift",
+    "Sources/AgentCoding/ModelUsage.swift",
+    "Sources/AgentCoding/ModelPrices.swift",
+    "Sources/AgentCoding/Mitm/ModelSpendLedger.swift",
     "Sources/AgentCoding/ConsolePresence.swift",
     "Sources/AgentCoding/Conversation.swift",
     "Sources/AgentCoding/DefaultSSHKey.swift",
@@ -268,6 +277,7 @@
     "Sources/AgentCoding/SessionChatModels.swift",
     "Sources/AgentCoding/SessionCommands.swift",
     "Sources/AgentCoding/SessionDisk+Compromise.swift",
+    "Sources/AgentCoding/SessionKeysHost.swift",
     "Sources/AgentCoding/SessionModels.swift",
     "Sources/AgentCoding/SessionScreenOps.swift",
     "Sources/AgentCoding/SessionSignIn.swift",
@@ -3921,6 +3931,18 @@
     {
       "id": "ACAppDelegate.setUpLocalAgentsAction(_: Any?)",
       "reason": "ui: client-only mode's menu (This Mac set-up)"
+    },
+    {
+      "path": "Sources/AgentCoding/SessionKeys.swift",
+      "reason": "keys panel client side (the panel, its paste reading and this Mac's offers); a server answers /profiles/{id}/keys with SessionKeysHost"
+    },
+    {
+      "path": "Sources/AgentCoding/SessionKeysView.swift",
+      "reason": "keys panel client side (the panel, its paste reading and this Mac's offers); a server answers /profiles/{id}/keys with SessionKeysHost"
+    },
+    {
+      "path": "Sources/AgentCoding/SessionKeysMac.swift",
+      "reason": "keys panel client side (the panel, its paste reading and this Mac's offers); a server answers /profiles/{id}/keys with SessionKeysHost"
     }
   ],
   "skipInheriting": [

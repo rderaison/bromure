@@ -276,6 +276,7 @@ struct TaskReviewBanner: View {
                 summaryLine(t)
                 if noCode { reportCard(t) }
                 if let l = t.landing, t.stage == .testing { landingStatus(t, l) }
+                if t.stage == .testing, t.landing == nil, let c = t.check { TaskCheckLine(check: c, detailed: true) }
                 if t.stage == .testing { undeliveredLine(t) }
                 HStack(spacing: 8) {
                     if t.stage == .testing {
@@ -1103,6 +1104,11 @@ struct AnchoredCommentRow: View {
                 .font(.system(size: 11))
                 .foregroundStyle(comment.sentAt == nil ? .primary : .secondary)
                 .textSelection(.enabled)
+            if comment.fromCheck == true {
+                Text(NSLocalizedString("from the check", comment: "review comment tag: found by the agent that checked the work"))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
             if comment.sentAt == nil, comment.undelivered == true {
                 Text(NSLocalizedString("not delivered", comment: "review comment tag"))
                     .font(.system(size: 9.5, weight: .semibold))

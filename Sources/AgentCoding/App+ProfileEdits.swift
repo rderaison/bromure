@@ -306,6 +306,14 @@ extension ACAppDelegate {
         }
     }
 
+    /// GET (`body` nil) or POST /profiles/{id}/keys, and this Mac's own panel.
+    @MainActor
+    func sessionKeys(_ key: String, body: [String: Any]?) -> (status: Int, body: [String: Any]) {
+        sessionKeysRoute(key, body: body, others: profiles) { id in
+            (runningSessions[id] != nil, runningSessions[id]?.bootProfile)
+        }
+    }
+
     /// Full-fidelity profile export for the `kubectl edit`-style round-trip
     /// (CLI `workspaces edit`, the TUI raw-JSON hatch). Emits the entire
     /// `Profile` Codable shape with every secret blanked — so an editor can

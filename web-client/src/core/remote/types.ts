@@ -7,6 +7,8 @@ export interface RemoteState {
   version: number;
   build?: { version?: string; build?: string; commit?: string; date?: string };
   supportsPush?: boolean;
+  /** The host has task budgets (absent: an older host — no menu, never the field). */
+  taskBudgets?: boolean;
   /** What the host can run / configure (absent: an older host). See supports.ts. */
   agents?: string[];
   modelProviders?: string[];
@@ -53,6 +55,11 @@ export interface Workspace {
   sandboxed?: boolean;
   cpuCount?: number; memoryGB?: number;
   comments?: string;
+  /** Coding tasks here, resolved (the workspace's own choice, else the
+   *  host's app default): checked when finished, and what approving does.
+   *  Absent: a host from before (no row with taskCheck: it can't check). */
+  taskCheck?: boolean;
+  taskFinish?: 'merge' | 'pullRequest' | string;
   [k: string]: unknown;
 }
 

@@ -2100,6 +2100,20 @@ final class AgentSessionEngine {
         return verdicts
     }
 
+    /// A file on its way in ("wake", FolderUpload.waking: the first request
+    /// of a copy) starts a workspace that is off or suspended, as a message
+    /// does, and waits for its guest.
+    func ensureUp(for op: [String: Any], in profileID: UUID, remotely: Bool = false) async throws {
+        // (nil: not one of this host's workspaces — an attached machine.)
+        guard op["wake"] as? Bool == true, delegate?.workspaceUp(profileID) != nil else { return }
+        guard await ensureUp(profileID, remotely: remotely) else { throw DidNotStart() }
+    }
+    struct DidNotStart: LocalizedError {
+        var errorDescription: String? {
+            NSLocalizedString("The workspace did not start in time", comment: "session resume")
+        }
+    }
+
     /// The workspace is reachable — booting or resuming it first when it
     /// isn't. The interactive start, alerts and all, when this is the user's
     /// own click; `quietly` for what an agent set off (a delegate elsewhere,

@@ -4,12 +4,15 @@
 // the dates. Everything tolerates missing fields (older servers).
 
 import type { RemoteState, AgentSession, Workspace } from '../../core/remote/types';
+import { budgetStopped } from './budget';
 
 // ── Tasks ──────────────────────────────────────────────────────────────────
 
 export type Stage = 'backlog' | 'planning' | 'inProgress' | 'testing' | 'done';
 export interface Assignment { kind: 'worktree' | 'session' | 'room' | 'switchboard'; id: string; label: string }
-export interface TaskComment { id: string; text: string; file?: string; line?: number; createdAt?: string; sentAt?: string; undelivered?: boolean }
+export interface TaskComment { id: string; text: string; file?: string; line?: number; createdAt?: string; sentAt?: string; undelivered?: boolean;
+  /** Found by the agent that checked the work, not written by the user. */
+  fromCheck?: boolean }
 export interface Landing { mode: 'merge' | 'squash' | 'pr'; target: string; phase: 'checking' | 'fastMerging' | 'agentLanding' | 'needsYou' | 'landed'; detail?: string; agentLine?: string; handingOver?: boolean; startedAt?: string }
 
 export interface TaskAttachment { id: string; name: string; size: number; isImage: boolean }
@@ -34,6 +37,12 @@ export interface CodingTask {
   assignment?: Assignment; delegationID?: string; pendingQuestion?: string; pendingAskID?: string; assigneeNote?: string; deliverySummary?: string;
   validation?: any; validationRequestedAt?: string; validatedAt?: string;
   landing?: Landing; codeChanges?: number; locatingSince?: string; sessionID?: string; finish?: any;
+  /** Whether a second agent checks the work (absent: the workspace's choice) and its latest check (check.ts). */
+  checkWork?: boolean; check?: unknown;
+  /** What it may spend and spent (budget.ts); the host's figures. */
+  budget?: unknown;
+  /** How much model it needs (sizes.ts; absent: its agent's own) and the model its agent was last started on. */
+  size?: string; launchedModel?: string;
   [k: string]: unknown;
 }
 
@@ -63,7 +72,7 @@ export function movedOn(opened: CodingTask, now: CodingTask) {
 }
 
 /** The fields of a card that stay editable once it has started. */
-const STILL_EDITABLE = ['title', 'details', 'finish'] as const;
+const STILL_EDITABLE = ['title', 'details', 'finish', 'checkWork', 'budget', 'size'] as const;
 
 /** The editor's draft carried over to the card as it is `now`: what the user
  *  changed in the fields still editable there, nothing else. */
@@ -71,6 +80,14 @@ export function rebaseDraft(draft: CodingTask, opened: CodingTask, now: CodingTa
   const t: CodingTask = { ...now };
   for (const k of STILL_EDITABLE) if (draft[k] !== opened[k]) (t as any)[k] = draft[k];
   return t;
+}
+
+/** TaskFinish.resolve: what approving a task does — its own choice, else
+ *  its workspace's as /state's row has it (already resolved against the
+ *  host's app default), else a merge (a host from before says nothing). */
+export function finishOf(t: CodingTask, ws?: { taskFinish?: unknown }): 'merge' | 'pullRequest' {
+  const f = t.finish === 'merge' || t.finish === 'pullRequest' ? t.finish : ws?.taskFinish;
+  return f === 'pullRequest' ? 'pullRequest' : 'merge';
 }
 
 /** The recall body for a Cancel… confirmed on `asked`: the run it named. */
@@ -258,7 +275,7 @@ export function couldntStart(t: CodingTask, st: RemoteState) {
   if (s) return !(s as any).isLaunching && !!(s as any).lastError;
   return taskBucket(t, st) == null && !!t.lastError;
 }
-export const needsAttention = (t: CodingTask, st: RemoteState) => taskBucket(t, st) === 'needsYou' || couldntStart(t, st);
+export const needsAttention = (t: CodingTask, st: RemoteState) => taskBucket(t, st) === 'needsYou' || couldntStart(t, st) || budgetStopped(t);
 
 // ── Automations ────────────────────────────────────────────────────────────
 

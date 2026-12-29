@@ -45,6 +45,8 @@ export interface EditorCtxValue {
   refreshStorage: () => void;
   /** The host's app default for "When a task is approved" (its template's). */
   appTaskFinish: 'merge' | 'pullRequest';
+  /** The host's app default for "Check finished tasks" (its template's; off unless on). */
+  appTaskCheck: boolean;
   /** "Generate SSH key" on save (Credentials). */
   generateSSH: boolean;
   setGenerateSSH: (v: boolean) => void;

@@ -35,30 +35,8 @@ final class MemorySaverMonitor {
         lastReason[id] = why
     }
 
-    /// Files on their way into each workspace, by the guest path being
-    /// filled: the requests running now, and until when a next one is
-    /// expected.
-    private var copies: [Profile.ID: [String: (running: Int, until: Date)]] = [:]
-    /// How long the next piece may take to get here: over a slow link that's
-    /// longer than the idle limit, and so are a dropped link's retries.
-    static let nextPiece: TimeInterval = 5 * 60
-
-    /// A piece of `path` is being written (or a folder unpacked) in `id`;
-    /// `endCopy` says it's done. `more`: another may follow it.
-    func beginCopy(_ id: Profile.ID, _ path: String) {
-        copies[id, default: [:]][path, default: (0, .distantPast)].running += 1
-        noteBusy(id, "a file is being copied")
-    }
-    func endCopy(_ id: Profile.ID, _ path: String, more: Bool) {
-        guard var c = copies[id]?[path] else { return }
-        c.running -= 1
-        c.until = more ? Date().addingTimeInterval(Self.nextPiece) : .distantPast
-        copies[id]?[path] = c.running > 0 || more ? c : nil
-        noteBusy(id, "a file is being copied")
-    }
-    func isCopying(_ id: Profile.ID, now: Date = Date()) -> Bool {
-        copies[id]?.values.contains { $0.running > 0 || $0.until > now } ?? false
-    }
+    /// Files being copied into the workspaces (App+GuestIO's guestFileOp).
+    var copies = MemorySaver.Copies()
 
     /// The guest's CPU, as each vitals report brings it.
     func noteCPU(_ id: Profile.ID, _ cpu: Double) {
@@ -79,7 +57,7 @@ final class MemorySaverMonitor {
         for id in Array(lastBusy.keys) where app.runningSessions[id] == nil {
             lastBusy[id] = nil; lastReason[id] = nil
         }
-        for id in Array(copies.keys) where app.runningSessions[id] == nil { copies[id] = nil }
+        copies.keep(only: Set(app.runningSessions.keys))
         for id in Array(lastNet.keys) where app.runningSessions[id] == nil { lastNet[id] = nil }
         RemoteViewers.shared.keep(only: Set(app.runningSessions.keys))
         for (id, s) in app.runningSessions {
@@ -145,7 +123,7 @@ final class MemorySaverMonitor {
     }
 
     private func busyNow(_ id: Profile.ID, _ s: RunningSession, _ app: ACAppDelegate) -> String? {
-        isCopying(id) ? "a file is being copied" : MemorySaver.busyReason(snapshot(id, s, app))
+        copies.isCopying(id) ? MemorySaver.Copies.why : MemorySaver.busyReason(snapshot(id, s, app))
     }
 
     private func snapshot(_ id: Profile.ID, _ s: RunningSession, _ app: ACAppDelegate) -> MemorySaver.Snapshot {
@@ -157,6 +135,7 @@ final class MemorySaverMonitor {
             sessionLaunching: app.agentSessionEngine.store.sessions.contains { $0.profileID == id && $0.isLaunching },
             messageOwed: app.delegationEngine.holdsWorkspaceAwake(id) || app.agentUpdater.updating.contains(id),
             switchboardHere: MemorySaver.runsSwitchboard(id, in: app.agentSessionEngine.store.sessions),
+            taskChecked: app.codingTaskStore.checksWork(in: id),
             agentStatuses: s.agentStatus.filter { live.contains($0.key) }.map(\.value),
             runningContainers: s.dockerContainers.filter { $0.state == "running" }.count)
     }

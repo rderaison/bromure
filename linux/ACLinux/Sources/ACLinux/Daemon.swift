@@ -232,6 +232,10 @@ public actor Daemon {
         var sentry: VsockFDListener?
         /// The fd store entries holding this VM's network end and listener.
         let storedNet: String
+        /// The workspace as this VM booted with it: a key that's only read
+        /// at boot (SSH, AWS, Kubernetes) and changed since needs a restart
+        /// (SessionKeysHost). An adopted VM's is the workspace at adoption.
+        var booted: Profile?
     }
 
     public nonisolated let config: DaemonConfig
@@ -600,6 +604,9 @@ public actor Daemon {
             mitm = try MitmProxy(caDirectory: URL(fileURLWithPath: config.stateDir + "/mitm", isDirectory: true),
                                  extraRoots: Self.testUpstreamRoots())
             mitm?.blocksHostAddresses = config.multiUser
+            // A model turn's body held while its conversation is read: in the
+            // daemon's own (0700) state folder, on disk (the runtime one is memory).
+            mitm?.spoolDirectory = config.stateDir + "/spool"
             // The workspaces' ssh-agent sockets: in the 0700 runtime directory.
             mitm?.sshAgentDirectory.withLockedValue { $0 = config.runtimeDir + "/ssh-agents" }
             // A crashed ssh-add's askpass (a passphrase in it) goes first.
@@ -1276,6 +1283,7 @@ public actor Daemon {
             // Takes files attached to a task (DaemonTasks): clients offer
             // attaching only when this says so (macOS: the same key).
             "taskAttachments": true,
+            "taskBudgets": true,
             // Teleports a session for a client (Teleport.swift).
             "teleport": true,
             "teleportAcross": true,
@@ -2441,6 +2449,7 @@ public actor Daemon {
         let shell = await GuestShell(cid: rec.cid, connections: vsock.connections)
         var l = Live(machine: FirecrackerMachine(config: qc), port: port, shell: shell, config: qc,
                      vsock: vsock, browser: browser, storedNet: storeName)
+        l.booted = raw   // the workspace this boot read
         l.mitm = serveProxy(rec, udsPath: qc.firecrackerVsockPath, stored: nil)
         startTraceSession(rec)
         if rec.kube == nil { l.mcp = await serveMCP(rec, udsPath: qc.firecrackerVsockPath, stored: [:]) }
@@ -2737,6 +2746,8 @@ public actor Daemon {
                 }
                 var l = Live(machine: machine, port: port, shell: shell, config: qc, vsock: vsock, browser: browser,
                              storedNet: storeName)
+                // (What it booted with died with the previous daemon.)
+                l.booted = rec.managed ? nil : existingProfile(for: rec)
                 // Its console from here on (an older daemon appended across boots).
                 if let serial = qc.serialLog, let size = (try? FileManager.default.attributesOfItem(atPath: serial))?[.size] as? UInt64 {
                     serialLogStart[rec.id] = size
@@ -3274,9 +3285,10 @@ public actor Daemon {
         // A stopping daemon leaves nothing for a next one to take back (each
         // VM's teardown drops its fd store entries).
         unwireWatchdog()
-        // Squelch's numbers written out (macOS: quit's flush), and the
+        // Squelch's and the budgets' numbers written out (macOS: quit's flushes), and the
         // defaults (DaemonDefaults.swift).
         SquelchLedger.shared.flush()
+        ModelSpendLedger.shared.flush()
         Self.flushDefaults()
         // Each running workspace ends as it says (macOS: quit drains them by
         // their close action), within the stop's budget; what's left is killed.

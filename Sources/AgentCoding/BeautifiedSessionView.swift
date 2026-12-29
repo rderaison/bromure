@@ -305,7 +305,8 @@ extension BeautifiedTranscriptProvider {
         var paths: [String] = []
         // The write op opens the path directly (no mkdir), so ensure the
         // staging dir exists first; bail if we can't even create it.
-        guard await guestFileOp(["op": "mkdir", "path": GuestDrop.baseDir]) != nil
+        // (A workspace that's off is started for them.)
+        guard await guestFileOp(["op": "mkdir", "path": GuestDrop.baseDir, "wake": true]) != nil
         else { return paths }
         for (n, f) in files.enumerated() {
             let path = GuestDrop.path(index: n, name: f.name)

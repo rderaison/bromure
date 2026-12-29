@@ -1392,12 +1392,30 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                    host: host, port: port, method: reqMethod, path: reqPath)
                 return
             }
+            // A long conversation gets this big too (its pictures travel with
+            // every turn): the task's budget holds here as it does below.
+            let conversation = reqMethod.uppercased() == "POST" && Self.isAIHost(host)
+                ? ModelSpendLedger.conversation(request: toForward, bodyFile: bodyFile) : nil
+            if let refusal = ModelSpendLedger.shared.refusal(profileID, conversation) {
+                let response = refusal.httpResponse
+                try? tls.write(response)
+                await emitTrace(host: host, port: port, preSwapRequest: request, upstreamResponse: response,
+                                upstreamWireBytes: response.count, responseTruncated: false, swaps: swap.swaps,
+                                leaks: leaks, latencyMs: Date().timeIntervalSince(t0) * 1000)
+                return
+            }
+            let spendTap = conversation == nil ? nil : ModelSpendTap()
+            defer {
+                if let spendTap {
+                    ModelSpendLedger.shared.record(spendTap.finish(), profileID: profileID, conversation: conversation)
+                }
+            }
             let relay = try await relayUpstream(
                 rawRequest: toForward, host: host, port: port,
                 session: session, tls: tls,
                 upstreamScheme: upstreamScheme, bodyFile: bodyFile,
                 insecureBypassAllowed: insecureBypassAllowed,
-                profileID: profileID)
+                profileID: profileID, spendTap: spendTap)
             let elapsed = Date().timeIntervalSince(t0) * 1000
             await emitTrace(host: host, port: port, preSwapRequest: request,
                             upstreamResponse: relay.buffer,
@@ -1805,6 +1823,22 @@ final class HTTPMitmConnection: @unchecked Sendable {
             servedByMarker = target.servedBy
         }
 
+        // A task's budget: once it's used up its next turn doesn't go out
+        // (the reply under way was never cut). A turn the on-device engine
+        // serves costs nothing and goes on.
+        var spendConversation: String?
+        if routedBackend == .cloud, reqMethod.uppercased() == "POST", bodyFile == nil, Self.isAIHost(host) {
+            spendConversation = ModelSpendLedger.conversation(request: toForward)
+            if let refusal = ModelSpendLedger.shared.refusal(profileID, spendConversation) {
+                let response = refusal.httpResponse
+                try? tls.write(response)
+                await emitTrace(host: host, port: port, preSwapRequest: traceRequest, upstreamResponse: response,
+                                upstreamWireBytes: response.count, responseTruncated: false, swaps: swap.swaps,
+                                leaks: leaks, latencyMs: Date().timeIntervalSince(t0) * 1000)
+                return
+            }
+        }
+
         // Squelch: the noise in command output the conversation carries is
         // cut before the model reads it (and before PII scans it). Every
         // backend, the on-device engine included: its context is finite too.
@@ -1891,6 +1925,11 @@ final class HTTPMitmConnection: @unchecked Sendable {
             // the api.openai.com call. These run through the same trace +
             // cloud-LLM-extraction path as ordinary proxied requests.
             for sc in outcome.subCalls {
+                let counted = ModelSpendTap()
+                if let end = sc.responseBlob.range(of: Data("\r\n\r\n".utf8)) {
+                    counted.feed(sc.responseBlob.subdata(in: end.upperBound..<sc.responseBlob.endIndex))
+                }
+                ModelSpendLedger.shared.record(counted.finish(), profileID: profileID, conversation: spendConversation)
                 await emitTrace(host: sc.host, port: sc.port,
                                 preSwapRequest: sc.requestBlob,
                                 upstreamResponse: sc.responseBlob,
@@ -1955,6 +1994,14 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                                       path: reqPath) ?? raw
                 })
         } else {
+            // Counted also when the reply breaks off (the agent hung up):
+            // what it said so far was used.
+            let spendTap = spendConversation == nil ? nil : ModelSpendTap()
+            defer {
+                if let spendTap {
+                    ModelSpendLedger.shared.record(spendTap.finish(), profileID: profileID, conversation: spendConversation)
+                }
+            }
             relay = try await relayUpstream(rawRequest: toForward,
                                             host: upstreamHost, port: upstreamPort,
                                             session: relaySession,
@@ -1962,6 +2009,7 @@ final class HTTPMitmConnection: @unchecked Sendable {
                                             upstreamScheme: (cleartext || routedBackend == .local) ? "http" : "https",
                                             insecureBypassAllowed: insecureBypassAllowed,
                                             profileID: profileID,
+                                            spendTap: spendTap,
                                             responseRestorer: piiVault.map { vault in
                                                 { PIIResponseRestorer(vault: vault, contentType: $0) }
                                             })
@@ -3813,6 +3861,7 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
                            bodyFile: URL? = nil,
                            insecureBypassAllowed: Bool = false,
                            profileID: UUID,
+                           spendTap: ModelSpendTap? = nil,
                            responseRestorer: ((String) -> PIIResponseRestorer)? = nil) async throws -> RelayResponse {
     guard let endRange = rawRequest.range(of: Data("\r\n\r\n".utf8)) else {
         throw MitmError.malformedHTTPRequest
@@ -4035,6 +4084,8 @@ private func relayUpstream(rawRequest: Data, host: String, port: Int,
             responseBuffer.append(headData)
         case .chunk(let upstreamChunk):
             if ttft == nil { ttft = Date().timeIntervalSince(reqStart) }
+            // Before the write: a client that hung up makes that throw.
+            spendTap?.feed(upstreamChunk)
             // PII protection: stand-ins back to the real values (what the
             // guest sees, and what the trace keeps).
             let chunk = restorer?.feed(upstreamChunk) ?? upstreamChunk

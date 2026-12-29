@@ -22,6 +22,8 @@ final class LinuxMemorySaver {
         var lastBusy: [UUID: Date] = [:]
         var lastReason: [UUID: String] = [:]
         var shuttingDown: Set<UUID> = []
+        /// Files being copied into the workspaces (Daemon.guestFileOp).
+        var copies = MemorySaver.Copies()
     }
     nonisolated static let state = NIOLockedValueBox(Shared())
 
@@ -67,6 +69,19 @@ final class LinuxMemorySaver {
         }
     }
 
+    /// One op of a file copy into `id` begins, or is over (guestFileOp, on
+    /// the daemon's actor).
+    // @port-skip linux-only: MemorySaverMonitor.copies is reached directly on macOS; the daemon's actor goes through the lock
+    nonisolated static func noteCopy(_ id: UUID, _ copy: (path: String, more: Bool), done: Bool) {
+        state.withLockedValue {
+            if done { $0.copies.end(id, copy.path, more: copy.more) } else { $0.copies.begin(id, copy.path) }
+            $0.lastBusy[id] = Date()
+            $0.lastReason[id] = MemorySaver.Copies.why
+        }
+    }
+    // @port-skip linux-only: MemorySaverMonitor.copies.isCopying behind the lock
+    nonisolated static func isCopying(_ id: UUID) -> Bool { state.withLockedValue { $0.copies.isCopying(id) } }
+
     /// The guest's CPU, as each vitals report brings it.
     // @port MemorySaverMonitor.noteCPU(_: Profile.ID, _: Double) h=d98027a683f280bc @5fcf2b0dd
     func noteCPU(_ id: UUID, _ cpu: Double) {
@@ -105,13 +120,14 @@ final class LinuxMemorySaver {
     }
 
     // partial: the workspaces and their state from the daemon (Daemon.memorySaverViews); no window ever shows one
-    // @port MemorySaverMonitor.tick() h=e7fd04dd35dc4527 @f97297b1d
+    // @port MemorySaverMonitor.tick() h=c862fdf360b79d35 @a6840e281
     func tick() async {
         guard let daemon else { return }
         let views = await daemon.memorySaverViews()
         let running = Set(views.map(\.id))
         Self.state.withLockedValue { s in
             for id in s.lastBusy.keys where !running.contains(id) { s.lastBusy[id] = nil; s.lastReason[id] = nil }
+            s.copies.keep(only: running)
         }
         for id in lastNet.keys where !running.contains(id) { lastNet[id] = nil }
         for id in lastVitals.keys where !running.contains(id) { lastVitals[id] = nil }
@@ -139,7 +155,7 @@ final class LinuxMemorySaver {
                     }
                 }
             }
-            if let why = MemorySaver.busyReason(snapshot(v)) {
+            if let why = busyNow(v) {
                 noteBusy(id, why)
                 // Traffic is measured afresh once it's quiet: a rate averaged
                 // over a busy stretch would hide what runs now. The clock's
@@ -182,8 +198,13 @@ final class LinuxMemorySaver {
         }
     }
 
+    // @port MemorySaverMonitor.busyNow(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=aba7401245407e16 @a6840e281
+    private func busyNow(_ v: Daemon.MemorySaverView) -> String? {
+        Self.isCopying(v.id) ? MemorySaver.Copies.why : MemorySaver.busyReason(snapshot(v))
+    }
+
     // partial: onScreen is always false (a server has no window); the agents' statuses are the session host's, by live tab
-    // @port MemorySaverMonitor.snapshot(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=b8d42f9203f1fe10 @99ddb2bb3
+    // @port MemorySaverMonitor.snapshot(_: Profile.ID, _: RunningSession, _: ACAppDelegate) h=8f61f69e5e956671 @b21d77828
     private func snapshot(_ v: Daemon.MemorySaverView) -> MemorySaver.Snapshot {
         let sessions = SessionStores.shared?.sessions.sessions ?? []
         return MemorySaver.Snapshot(
@@ -195,19 +216,20 @@ final class LinuxMemorySaver {
             messageOwed: (SessionStores.shared?.delegationEngine?.holdsWorkspaceAwake(v.id) ?? false)
                 || (LinuxSessionHost.shared?.agentUpdater?.updating.contains(v.id) ?? false),
             switchboardHere: MemorySaver.runsSwitchboard(v.id, in: sessions),
+            taskChecked: SessionStores.shared?.codingTasks.checksWork(in: v.id) ?? false,
             agentStatuses: LinuxSessionHost.shared?.liveAgentStatuses(v.id) ?? [],
             runningContainers: v.runningContainers)
     }
 
     // partial: the stop is the daemon's shutdown (deleteVM, 20 s grace); the session list refreshed through reconcileSessions
-    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=b3b2943ea3430692 @76cd16fbe
+    // @port MemorySaverMonitor.shutDown(_: Profile.ID) h=37cd3b0391f8227f @a6840e281
     private func shutDown(_ id: UUID) async {
         // Looked at again after the probe's await: the setting may have been
         // turned off, a reboot or pause begun, a stop asked meanwhile.
         guard let daemon, let v = await daemon.memorySaverViews().first(where: { $0.id == id }),
               v.watched, !v.stopping, !Self.isShuttingDown(id) else { return }
         // Last look: a message may have started a turn since the probe.
-        if let why = MemorySaver.busyReason(snapshot(v)) { noteBusy(id, why); return }
+        if let why = busyNow(v) { noteBusy(id, why); return }
         if let typed = TerminalAttaches.shared.lastInput(id.uuidString),
            Date().timeIntervalSince(typed) < MemorySaver.idleAfter {
             noteBusy(id, "typing in a terminal"); return
@@ -303,14 +325,14 @@ extension Daemon {
     /// Memory saver's stop: a shutdown, as a client's (macOS: stopSession(_, .shutdown)).
     /// Its eligibility looked at again here, on the daemon's actor with no
     /// await before the stop begins: whatever changed while the monitor
-    /// probed (the setting off, a reboot, a pause, a stop) is seen. False:
+    /// probed (the setting off, a reboot, a pause, a stop, a file copy) is seen. False:
     /// not stopped.
     // @port-skip linux-only: the daemon's side of MemorySaverMonitor.shutDown's stopSession
     func memorySaverShutDown(_ id: UUID) async -> Bool {
         let key = id.uuidString.lowercased()
         guard let rec = registry.find(key), !rec.managed, rec.rescueFor == nil,
               let p = profileStore.loadAll().first(where: { $0.id == id }),
-              memorySaverWatches(key, rec, p) else { return false }
+              memorySaverWatches(key, rec, p), !LinuxMemorySaver.isCopying(id) else { return false }
         _ = await deleteVM(rec, action: "shutdown")
         return true
     }

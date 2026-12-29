@@ -128,8 +128,8 @@ extension LinuxSessionHost: ProfileEditHost {
         profile(for: id)?.browserDisabled ?? true
     }
 
-    // partial: no sidebar/browser reboot (screen-only); boot-at-startup handled by DaemonBootAtStartup
-    // @port ACAppDelegate.profilesDidChange(saved: Profile?, editing: Profile?) h=b9c5f326a372bba7 @d7bd69f5
+    // partial: no sidebar/browser reboot (screen-only), no keys panel to refresh (each client asks GET /profiles/{id}/keys); boot-at-startup handled by DaemonBootAtStartup
+    // @port ACAppDelegate.profilesDidChange(saved: Profile?, editing: Profile?) h=adcde24df0b04c60 @146b48773
     func profilesDidChange(saved: Profile?, editing: Profile?) {
         // Private mode, as macOS's profiles.didSet: what is sent to bromure.io.
         Daemon.refreshStreamingState(store: daemon?.mitm?.traces.withLockedValue { $0 })

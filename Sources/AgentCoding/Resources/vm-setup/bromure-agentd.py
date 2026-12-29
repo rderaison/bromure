@@ -5755,7 +5755,7 @@ def _grok_legacy_settings_remove(workdir, name, shim):
 
 
 def _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=False,
-                     task=False, background=False, base="", host_flags="",
+                     task=False, background=False, base="", host_flags="", model="",
                      review=False):
     _ensure_seed_current()
     if prompt_b64 == "-":
@@ -5816,6 +5816,7 @@ def _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=False,
     if not yolo and host_flags:
         flags = host_flags.strip()
     if task:
+        flags += _model_flag(tool, model)
         flags += _task_mcp_setup(branch, tool, wt_dir)
     if review:
         _review_mcp_setup(tool, wt_dir)
@@ -5897,8 +5898,18 @@ _RESUME_FLAGS = {
 }
 
 
+def _model_flag(tool, model):
+    """The host's model for this launch (a task's size), as a flag; "" for
+    none, an agent without one, or anything but a plain model name (the
+    flags are word-split by the shell, unquoted)."""
+    if tool not in ("claude", "codex") or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}", model or ""):
+        return ""
+    return " --model " + model
+
+
 def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
-                 resume=False):
+                 resume=False, model=""):
     """Coding-board review feedback: reopen an agent tab in an EXISTING
     worktree checkout (no new worktree) with a follow-up prompt. Yolo —
     a task run is unattended until its next review. The host only sends
@@ -5919,7 +5930,8 @@ def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
         worktree_err("task-resume: no worktree checkout for %s" % branch)
         return
     env = {"BROMURE_AC_WT_TOOL": tool, "BROMURE_AC_WT_PROMPT": prompt_b64}
-    flags = _YOLO_FLAGS.get(tool, "") + _task_mcp_setup(branch, tool, wt_dir)
+    flags = (_YOLO_FLAGS.get(tool, "") + _model_flag(tool, model)
+             + _task_mcp_setup(branch, tool, wt_dir))
     _delegation_mcp_setup(tool, wt_dir)
     if resume and _RESUME_FLAGS.get(tool):
         # Resume flags FIRST (codex's is a subcommand).
@@ -6235,15 +6247,18 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
     _bg(_wait)
 
 
-def _automation_run(cwd, slug, display, tool, prompt_b64, mode="", base=""):
+def _automation_run(cwd, slug, display, tool, prompt_b64, mode="", base="",
+                    model=""):
     _RUN_CTX.slug = slug
     try:
-        _automation_run_body(cwd, slug, display, tool, prompt_b64, mode, base)
+        _automation_run_body(cwd, slug, display, tool, prompt_b64, mode, base,
+                             model)
     finally:
         _RUN_CTX.slug = None
 
 
-def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base=""):
+def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base="",
+                         model=""):
     """Automation fire: a worktree when cwd is inside a git repo, a plain
     agent tab otherwise (the host can't tell — the guest decides here).
     Unattended, so the agent launches in yolo mode (no trust/permission
@@ -6281,7 +6296,7 @@ def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base="")
                 return
         _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=True,
                          task=(mode == "task"), base=start,
-                         review=(mode == "review"))
+                         review=(mode == "review"), model=model)
     elif mode == "task":
         # A plain tab has no branch, so the card could never leave In
         # Progress — refuse instead of degrading silently.
@@ -7785,10 +7800,11 @@ def _dispatch_command(action, arg):
         # ("task" = coding-board task -> the run gets the board MCP tools).
         # Optional 7th (base64): the commit / origin ref a review run's
         # worktree starts from.
-        f = _fields(arg, 7)
+        # Optional 8th (base64): the model a task's agent starts on.
+        f = _fields(arg, 8)
         _bg(_automation_run, _b64d(f[0]), _b64d(f[1]), _b64d(f[2]),
             _b64d(f[3]), f[4], _b64d(f[5]) if f[5] else "",
-            _b64d(f[6]) if f[6] else "")
+            _b64d(f[6]) if f[6] else "", _b64d(f[7]) if f[7] else "")
     elif action == "automation-finish":
         f = _fields(arg, 1)
         _bg(_automation_finish, _b64d(f[0]))
@@ -7806,9 +7822,11 @@ def _dispatch_command(action, arg):
         # follow-up prompt. Fields 1-5 base64, field 6 the raw prompt b64.
         # Optional 7th, raw: "continue" — resume the agent's own
         # conversation (landing an approved task) instead of a fresh one.
-        f = _fields(arg, 7)
+        # Optional 8th (base64): the model it runs on.
+        f = _fields(arg, 8)
         _bg(_task_resume, _b64d(f[0]), _b64d(f[1]), _b64d(f[2]),
-            _b64d(f[3]), _b64d(f[4]), f[5], f[6] == "continue")
+            _b64d(f[3]), _b64d(f[4]), f[5], f[6] == "continue",
+            _b64d(f[7]) if f[7] else "")
     elif action == "worktree-merge":
         # Optional 6th field: merge mode ("merge" default, "squash");
         # optional 7th: autonomy ("ask" default, "auto" = board merges,
@@ -9397,6 +9415,61 @@ def _binfmt_mount_unit():
     return None
 
 
+# The sessions' end at shutdown: a unit with nothing to start, whose stop
+# ends them. After= the mounts they work in, so it's stopped before those.
+_END_SESSIONS_PATH = "/usr/local/lib/bromure/end-sessions.sh"
+_END_SESSIONS_CONTENT = r"""#!/bin/sh
+# Managed by Bromure (bromure-agentd's _END_SESSIONS_CONTENT, setup.sh): at
+# shutdown, the agents and terminals end before the home is unmounted.
+# They live in the guest agent's cgroup and outlive it on purpose
+# (KillMode=process, for its upgrades). Left to systemd's last step, one
+# that ignores SIGTERM held it for 90 s: the host cut the VM off first,
+# with the home still mounted and its last writes in memory only. Under
+# the strict sandbox they run in its supervisor's cgroup instead, whose
+# unit isn't ordered against the mounts either.
+CGS="/sys/fs/cgroup/system.slice/bromure-agentd.service /sys/fs/cgroup/system.slice/bromure-sandboxd.service/bromure-sandbox"
+case "$(systemctl is-system-running 2>/dev/null)" in
+    initializing|starting|running|degraded|maintenance) exit 0 ;;
+esac
+# The guest agent first, or it reports every session as closed.
+i=0
+while [ $i -lt 20 ]; do
+    case "$(systemctl show -p MainPID --value bromure-agentd.service 2>/dev/null)" in ''|0) break ;; esac
+    sleep 0.1; i=$((i + 1))
+done
+alive() {
+    for cg in $CGS; do grep -q '^populated 1' "$cg/cgroup.events" 2>/dev/null && return 0; done
+    return 1
+}
+alive || exit 0
+for p in $(for cg in $CGS; do find "$cg" -name cgroup.procs -exec cat {} + 2>/dev/null; done); do
+    kill -TERM "$p" 2>/dev/null; kill -CONT "$p" 2>/dev/null
+done
+i=0
+while [ $i -lt 30 ] && alive; do sleep 0.1; i=$((i + 1)); done
+if alive; then
+    echo "bromure: ending what ignored SIGTERM"
+    for cg in $CGS; do [ -e "$cg/cgroup.kill" ] && echo 1 > "$cg/cgroup.kill"; done
+    i=0
+    while [ $i -lt 10 ] && alive; do sleep 0.1; i=$((i + 1)); done
+fi
+exit 0
+"""
+_SESSIONS_UNIT_PATH = "/etc/systemd/system/bromure-sessions.service"
+_SESSIONS_UNIT_CONTENT = r"""[Unit]
+Description=Bromure sessions (ended at shutdown, before the home is unmounted)
+DefaultDependencies=no
+After=home-ubuntu.mount mnt-bromure\x2doutbox.mount mnt-bromure\x2dshare\x2d1.mount mnt-bromure\x2dshare\x2d2.mount mnt-bromure\x2dshare\x2d3.mount mnt-bromure\x2dshare\x2d4.mount mnt-bromure\x2dshare\x2d5.mount mnt-bromure\x2dshare\x2d6.mount mnt-bromure\x2dshare\x2d7.mount mnt-bromure\x2dshare\x2d8.mount
+Conflicts=shutdown.target
+Before=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=/bin/sh /usr/local/lib/bromure/end-sessions.sh
+TimeoutStopSec=8
+"""
+
+
 # The boot gate: reached when the local file systems are mounted and
 # systemd-tmpfiles has emptied /tmp (what the agent's unit used to be
 # ordered after). The agent waits for the file it leaves.
@@ -9404,6 +9477,7 @@ _GATE_UNIT_PATH = "/etc/systemd/system/bromure-boot-gate.service"
 _GATE_UNIT_CONTENT = r"""[Unit]
 Description=Bromure boot gate (local file systems mounted, /tmp emptied)
 DefaultDependencies=no
+Wants=bromure-sessions.service
 After=local-fs.target systemd-tmpfiles-setup.service bromure-early.service
 Conflicts=shutdown.target
 Before=shutdown.target
@@ -9705,6 +9779,8 @@ def task_fix_systemd_unit():
     for path, text, mode in ((_MODULES_LOAD_PATH, _MODULES_LOAD_CONTENT, "0644"),
                              (_EARLY_ROOT_PATH, _EARLY_ROOT_CONTENT, "0755"),
                              (_EARLY_UNIT_PATH, _EARLY_UNIT_CONTENT, "0644"),
+                             (_END_SESSIONS_PATH, _END_SESSIONS_CONTENT, "0755"),
+                             (_SESSIONS_UNIT_PATH, _SESSIONS_UNIT_CONTENT, "0644"),
                              (_GATE_UNIT_PATH, _GATE_UNIT_CONTENT, "0644"),
                              (_META_MOUNT_UNIT_PATH, _META_MOUNT_UNIT_CONTENT, "0644")):
         if _read_exact(path) != text:
@@ -9723,6 +9799,8 @@ def task_fix_systemd_unit():
     if not changed:
         return
     _sudo(["systemctl", "daemon-reload"])
+    # This boot's stop too: the gate that wants it has long started.
+    _sudo(["systemctl", "start", "--no-block", os.path.basename(_SESSIONS_UNIT_PATH)])
     log("session", "systemd units upgraded (agent started early behind the boot gate)")
 
 
@@ -10779,7 +10857,7 @@ if [ -r %(spec)s ] && [ -r %(sandboxd)s ]; then
   # stays in the failed state and BLOCKS a fresh start with the same name, which
   # turns one transient problem into a permanently sessionless workspace.
   systemctl reset-failed bromure-sandboxd >/dev/null 2>&1
-  systemd-run --unit=bromure-sandboxd --collect -p Restart=on-failure -p RestartSec=1 -p StartLimitIntervalSec=0 %(setenv)s /usr/bin/python3 %(sandboxd)s >/dev/null 2>&1
+  systemd-run --unit=bromure-sandboxd --collect -p TimeoutStopSec=5 -p Restart=on-failure -p RestartSec=1 -p StartLimitIntervalSec=0 %(setenv)s /usr/bin/python3 %(sandboxd)s >/dev/null 2>&1
   for i in $(seq 1 200); do [ -S %(ctl)s ] && break; sleep 0.1; done
 fi
 # A unit whose only job is to tell the sentry that shutdown has begun, while
@@ -10923,6 +11001,7 @@ def task_openshell_root_helpers():
                         "bromure-sandboxd"], capture_output=True, timeout=30)
         p = subprocess.run(
             ["sudo", "-n", "systemd-run", "--unit=bromure-sandboxd", "--collect",
+             "-p", "TimeoutStopSec=5",
              "-p", "Restart=on-failure", "-p", "RestartSec=1",
              "-p", "StartLimitIntervalSec=0",
              *_systemd_setenv_args(), "/usr/bin/python3", launcher],
@@ -11176,6 +11255,8 @@ def prepare_image():
         put(_MODULES_LOAD_PATH, _MODULES_LOAD_CONTENT)
         put(_EARLY_ROOT_PATH, _EARLY_ROOT_CONTENT, 0o755)
         put(_EARLY_UNIT_PATH, _EARLY_UNIT_CONTENT)
+        put(_END_SESSIONS_PATH, _END_SESSIONS_CONTENT, 0o755)
+        put(_SESSIONS_UNIT_PATH, _SESSIONS_UNIT_CONTENT)
         put(_GATE_UNIT_PATH, _GATE_UNIT_CONTENT)
         put(_META_MOUNT_UNIT_PATH, _META_MOUNT_UNIT_CONTENT)
         put(_UNIT_PATH, _UNIT_CONTENT)

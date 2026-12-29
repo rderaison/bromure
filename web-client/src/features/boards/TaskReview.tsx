@@ -11,7 +11,9 @@ import { useHostCtx } from '../../app/hostContext';
 import { useWindows, type WindowSpec } from '../../app/windows';
 import { SF } from '../../ui/icons';
 import { Button, Checkbox, PopUp, Sheet, Spinner, cx, useMenu, type MenuItem, safeHref } from '../../ui/kit';
-import { type CodingTask, tasksOf, workspaceOf, accentOf, isNoCode, landingLine, landingTarget, workerName, unsentComments, taskSession } from './model';
+import { type CodingTask, tasksOf, workspaceOf, accentOf, isNoCode, landingLine, landingTarget, workerName, unsentComments, taskSession, finishOf } from './model';
+import { checkOf } from './check';
+import { CheckLine } from './CheckLine';
 import { Markdown } from './Markdown';
 import { parseTranscript, TranscriptView, b64utf8, type Item } from './Transcript';
 import { confirm, Loading } from './kanban';
@@ -182,7 +184,7 @@ function TaskTranscriptView({ host, id }: { host: RemoteHost; id: string }) {
   );
 }
 
-function TaskReviewView({ host, id, confirmMode, close }: { host: RemoteHost; id: string; confirmMode?: 'merge' | 'squash' | 'pr'; close: () => void }) {
+export function TaskReviewView({ host, id, confirmMode, close }: { host: RemoteHost; id: string; confirmMode?: 'merge' | 'squash' | 'pr'; close: () => void }) {
   const st = useRemote(host, s => s);
   const ctx = useHostCtx();
   const t = tasksOf(st).find(x => x.id === id);
@@ -256,9 +258,10 @@ function TaskReviewView({ host, id, confirmMode, close }: { host: RemoteHost; id
     buttons: [{ label: 'Discard Branch', role: 'destructive', action: () => { post(host, t.id, 'close-no-merge'); close(); } }, { label: 'Cancel', role: 'cancel' }],
   });
   const openSession = () => { const s = taskSession(t, st); if (s) ctx.select({ kind: 'session', sessionID: s.id }); else ctx.select({ kind: 'workspace', workspaceID: t.profileID }); };
-  const prFirst = (t.finish === 'pullRequest' || (st.workspaces?.find(w => w.id === t.profileID) as any)?.taskFinish === 'pullRequest') && (summary === 'failed' || (summary && summary.remote));
+  const prFirst = finishOf(t, st.workspaces?.find(w => w.id === t.profileID)) === 'pullRequest' && (summary === 'failed' || (summary && summary.remote));
   const landingBusy = !!t.landing && t.landing.phase !== 'needsYou';
   const undelivered = (t.comments ?? []).filter(c => !c.sentAt && c.undelivered).length;
+  const check = checkOf(t);
   const file = data && data !== 'failed' ? data.files.find(f => f.path === sel) : undefined;
 
   return (
@@ -291,6 +294,7 @@ function TaskReviewView({ host, id, confirmMode, close }: { host: RemoteHost; id
             </>}
           </div>
         )}
+        {t.stage === 'testing' && !t.landing && check && <div className="bx-rv-check"><CheckLine check={check} detailed /></div>}
         {t.stage === 'testing' && undelivered > 0 && (
           <div className="bd-hrow bx-rv-landing" style={{ gap: 8 }}>
             <SF name="exclamationmark.bubble.fill" size={12} color="var(--orange)" />
@@ -423,6 +427,7 @@ function CommentRow({ host, t, c }: { host: RemoteHost; t: CodingTask; c: Coding
     <div className="bx-rv-comment">
       <SF name="text.bubble.fill" size={11} color="var(--purple)" />
       <span className="selectable" style={{ flex: 1 }}>{c.text}</span>
+      {c.fromCheck === true && <span className="bx-rv-comment-tag" title="Found by the agent that checked the work">from the check</span>}
       <span className="tertiary" style={{ fontSize: 10 }}>{c.sentAt ? 'sent' : 'draft'}</span>
       {!c.sentAt && <button className="bd-link-btn" title="Remove" onClick={() => post(host, t.id, 'comment-remove', { comment: c.id })}><SF name="xmark" size={10} /></button>}
     </div>

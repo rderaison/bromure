@@ -13,6 +13,8 @@ final class UploadItem: Identifiable {
     /// Where it goes: the machine, and the path in it.
     let profileID: UUID
     let path: String
+    /// Into a workspace that was off when it was dropped.
+    var wakes = false
     fileprivate(set) var state: State = .queued
     fileprivate(set) var progress = FolderUpload.Progress(phase: .copying)
     @ObservationIgnored fileprivate var work: ((UploadItem) async throws -> Void)?
@@ -44,7 +46,10 @@ final class UploadItem: Identifiable {
         case .packing: return String(format: NSLocalizedString("Packing %@…", comment: "a dropped folder is being archived"), name)
         case .unpacking: return String(format: NSLocalizedString("Unpacking %@…", comment: "a dropped folder is being unpacked in the VM"), name)
         case .waiting: return NSLocalizedString("Connection lost: it goes on when the link is back", comment: "file upload")
-        case .copying: break
+        case .copying:
+            if wakes, progress.done == 0 {
+                return NSLocalizedString("Starting the workspace…", comment: "file upload: into a workspace that was off")
+            }
         }
         func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
         let line = String(format: NSLocalizedString("%@ of %@", comment: "file upload: bytes copied, bytes in all"),

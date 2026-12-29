@@ -79,6 +79,11 @@ int acl_unblock_term_signals(void);
 /// prctl(PR_GET_DUMPABLE).
 int acl_get_dumpable(void);
 
+/// mallopt(M_MMAP_THRESHOLD, bytes): blocks of `bytes` and over are mapped
+/// on their own and unmapped when freed; fixed, glibc no longer raises it as
+/// big blocks are freed. 1 when set (glibc), else 0.
+int acl_set_mmap_threshold(int bytes);
+
 /// pidfd_open(2): a descriptor that becomes readable when `pid` exits (-errno on failure).
 int acl_pidfd_open(int pid);
 

@@ -10,7 +10,7 @@ struct CleartextCredentialsTests {
     static func plan(_ proxy: MitmProxy, _ pid: UUID, _ req: String, host: String, port: Int,
                      tls: Bool) async -> String? {
         var trace: RequestReader.Trace?
-        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _) =
+        guard case .forward(let out, _, _, _, _, _, _, _, _, _, _, _, _, _) =
                 await RequestReader.rewrite(Data(req.utf8), proxy: proxy, profileID: pid, host: host, port: port,
                                             tls: tls, session: proxy.strictSession(of: pid), trace: &trace)
         else { return nil }

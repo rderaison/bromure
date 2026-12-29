@@ -91,6 +91,9 @@ struct Daemon: AsyncParsableCommand {
     func run() async throws {
         // Before anything spawns threads that inherit the mask.
         _ = acl_unblock_term_signals()
+        // Upload pieces are 8 MB bodies: without this, the allocator keeps
+        // about 1.2 GB after one large copy (LinuxMalloc).
+        LinuxMalloc.fixMmapThreshold()
         if let refusal = MultiUserAdmin.rootDaemonRefusal(euid: geteuid(), multiUser: FileManager.default.fileExists(atPath: MultiUserAdmin.socketDir),
                                               underSystemd: ProcessInfo.processInfo.environment["INVOCATION_ID"] != nil) {
             throw CLIError(refusal)

@@ -227,11 +227,11 @@ export function NewSessionView({ room, onCancel, onStarted }: NewSessionViewProp
       } else if (files.length) {
         // Too large for the start's request (a file over 8 MB, or all over
         // 16 MB): copied into the workspace first, their paths in the
-        // message. Only into one that's on.
-        if (profile?.state !== 'running') { setFailure(TOO_BIG_WHILE_OFF); return; }
+        // message. One that's off is started by the copy.
         const r = await stageIntoDrops(host, profileID, files, 'start', setStaging);
         setStaging([]);
         if (r.stopped) return;
+        if (r.notRunning) { setFailure(TOO_BIG_WHILE_OFF); return; }
         if (r.failed.length) {
           setFailure(`${r.failed.map(n => `“${n}”`).join(', ')} couldn't be copied to the workspace${r.reason ? `: ${r.reason}` : '.'}`);
           return;

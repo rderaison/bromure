@@ -1590,6 +1590,9 @@ struct ProfileEditorView: View {
 
             taskFinishPicker
 
+            taskCheckPicker
+            taskModelRows
+
             kimiApprovalsPicker
 
             // One machine's own: not a default for new ones.
@@ -1639,6 +1642,9 @@ struct ProfileEditorView: View {
             memorySaverToggle
             LabeledContent(NSLocalizedString("When a task is approved", comment: "task finish preference")) {
                 taskFinishPicker.labelsHidden()
+            }
+            LabeledContent(NSLocalizedString("Check finished tasks", comment: "task check preference")) {
+                taskCheckPicker.labelsHidden()
             }
             LabeledContent(NSLocalizedString("Kimi approvals", comment: "Kimi approvals setting")) {
                 kimiApprovalsPicker.labelsHidden()
@@ -1695,6 +1701,35 @@ struct ProfileEditorView: View {
             .pickerStyle(.menu)
             .help(NSLocalizedString("What Review's main button does for coding tasks in this workspace. Each task can still choose otherwise.", comment: "task finish preference"))
         }
+    }
+
+    /// Whether a second agent checks finished coding tasks: the app-wide
+    /// default in Preferences, an override in a workspace.
+    @ViewBuilder
+    private var taskCheckPicker: some View {
+        let label = HStack(spacing: 6) {
+            Text(NSLocalizedString("Check finished tasks", comment: "task check preference"))
+            InfoTip(verbatim: TaskChecking.explanation)
+        }
+        if draft.id == ProfileStore.templateID {
+            Toggle(isOn: Binding(get: { draft.taskCheck ?? false },
+                                 set: { draft.taskCheck = $0 ? true : nil })) { label }
+        } else {
+            Picker(selection: $draft.taskCheck) {
+                Text(String(format: NSLocalizedString("App default (%@)", comment: "task finish preference"),
+                            TaskChecking.label(TaskChecking.appDefault)))
+                    .tag(Bool?.none)
+                Text(TaskChecking.label(true)).tag(Bool?.some(true))
+                Text(TaskChecking.label(false)).tag(Bool?.some(false))
+            } label: { label }
+            .pickerStyle(.menu)
+        }
+    }
+
+    /// The model each task size means: the app's choice, in Preferences.
+    @ViewBuilder
+    private var taskModelRows: some View {
+        if draft.id == ProfileStore.templateID { TaskModelRows(chosen: $draft.taskModels) }
     }
 
     /// How much Kimi Code asks before acting in this workspace. Never Ask
@@ -7962,5 +7997,45 @@ struct InfoTip: View {
                 .frame(width: 340, alignment: .leading)
                 .padding(14)
         }
+    }
+}
+
+/// Preferences' rows for the model each task size means, one per agent.
+struct TaskModelRows: View {
+    @Binding var chosen: [String: [String: String]]?
+
+    var body: some View {
+        ForEach(TaskModels.tools, id: \.self) { tool in
+            LabeledContent {
+                HStack(spacing: 6) {
+                    ForEach(TaskSize.allCases, id: \.self) { size in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(size.label).font(.system(size: 10)).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                            TextField(size.label, text: model(tool, size),
+                                      prompt: Text(NSLocalizedString("Agent's own model", comment: "task size preference")))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .frame(width: 125)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(String(format: NSLocalizedString("Task sizes: %@", comment: "task size preference; %@ = agent name"), tool.displayName))
+                    InfoTip(verbatim: TaskSize.explanation)
+                }
+            }
+        }
+    }
+
+    private func model(_ tool: Profile.Tool, _ size: TaskSize) -> Binding<String> {
+        Binding(get: { chosen?[tool.rawValue]?[size.rawValue] ?? TaskModels.defaults[tool.rawValue]?[size.rawValue] ?? "" },
+                set: {
+                    var m = TaskModels(chosen)
+                    m.set(tool, size, $0)
+                    chosen = m.chosen
+                })
     }
 }

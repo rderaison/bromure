@@ -9,18 +9,22 @@ public enum KubeconfigImport {
     public enum ImportError: LocalizedError {
         case yamlParseFailed(String)
         case malformed(String)
+        case namesFiles
 
         public var errorDescription: String? {
             switch self {
             case .yamlParseFailed(let why): return "Couldn't parse the YAML: \(why)"
             case .malformed(let why):       return "Kubeconfig looks malformed: \(why)"
+            case .namesFiles:               return "Kubeconfig points to files"
             }
         }
     }
 
     /// Parse `yamlText` and return one entry per context. Throws
     /// `ImportError` on parse failure or if the file isn't a kubeconfig.
-    public static func parse(_ yamlText: String) throws -> [KubeconfigEntry] {
+    /// `files`: whether it may name files to read here. Not for a text that
+    /// came from elsewhere: it could name any of this host's.
+    public static func parse(_ yamlText: String, files: Bool = true) throws -> [KubeconfigEntry] {
         let root: Any
         do {
             guard let decoded = try Yams.load(yaml: yamlText) else {
@@ -39,6 +43,10 @@ public enum KubeconfigImport {
         let clustersByName  = indexNamedList(top["clusters"],  inner: "cluster")
         let usersByName     = indexNamedList(top["users"],     inner: "user")
         let contexts        = (top["contexts"] as? [Any]) ?? []
+        if !files, clustersByName.values.contains(where: { $0["certificate-authority"] != nil })
+            || usersByName.values.contains(where: { u in ["client-certificate", "client-key", "tokenFile"].contains { u[$0] != nil } }) {
+            throw ImportError.namesFiles
+        }
         let currentContext  = top["current-context"] as? String
 
         var entries: [KubeconfigEntry] = []

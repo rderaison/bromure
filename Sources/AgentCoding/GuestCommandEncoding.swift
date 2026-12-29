@@ -68,9 +68,12 @@ enum GuestCommand {
             name = "automation-run"
             let mode = args.count >= 6 ? args[5] : ""
             let base = args.count >= 7 ? args[6] : ""
+            // Optional 8th: the model the agent starts on (a task's size).
+            let model = args.count >= 8 ? args[7] : ""
             encoded = args.prefix(4).map(arg) + [arg(args.count >= 5 ? args[4] : "")]
-                + (!mode.isEmpty || !base.isEmpty ? [arg(mode)] : [])
-                + (!base.isEmpty ? [arg(base)] : [])
+                + (!mode.isEmpty || !base.isEmpty || !model.isEmpty ? [arg(mode)] : [])
+                + (!base.isEmpty || !model.isEmpty ? [arg(base)] : [])
+                + (!model.isEmpty ? [arg(model)] : [])
         case "finish":
             guard args.count >= 1 else { return nil }   // worktree branch
             name = "automation-finish"; encoded = [arg(args[0])]
@@ -83,7 +86,11 @@ enum GuestCommand {
             // Optional 7th, raw: "continue" — the agent picks its own
             // conversation back up (the tool's resume flag) instead of
             // starting a new one (landing an approved task).
+            // Optional 8th: the model it resumes on (a task's size).
+            let model = args.count >= 8 ? args[7] : ""
             if args.count >= 7, args[6] == "continue" { encoded.append("continue") }
+            else if !model.isEmpty { encoded.append(emptyPlaceholder) }
+            if !model.isEmpty { encoded.append(arg(model)) }
         case "agent-tab":
             // Home-screen session: an interactive agent tab in a folder (no
             // worktree; the host's flags carry resume + autonomy).

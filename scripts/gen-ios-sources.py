@@ -44,6 +44,11 @@ SHARED = [
     "AgentConfigScan.swift",     # the config-import scan Profile.swift's Hermes import calls
     "Mitm/SubscriptionFakeMint.swift",   # the stand-in tokens Profile.swift stages
     "CodingTasks.swift",
+    "TaskCheck.swift",          # a task's check (CodingTasks)
+    "TaskBudget.swift",         # a task's budget (CodingTasks)
+    "TaskSize.swift",           # and its size
+    "ModelUsage.swift",         # its tokens
+    "ModelPrices.swift",        # and dollars
     "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)
     "AgentScreen.swift",        # agent-screen shapes + per-agent wording (CodingTasks uses its menu regex)
     "ScheduledAutomations.swift",
@@ -134,6 +139,8 @@ SHARED = [
     "Teleport.swift",            # a session's branch to another workspace: what the host says of it
     "TeleportCrossing.swift",    # …and one on its way to another server
     "TeleportView.swift",        # …and its window
+    "SessionKeys.swift",         # the keys panel: its model and what a paste holds (the work is the host's)
+    "SessionKeysView.swift",
     "TailFollowRule.swift",      # when an iOS chat lets go of its end, and takes it up again
     "TranscriptActivity.swift",
     "ActivitySummary.swift",    # what a run of activity amounts to (TranscriptActivity's model)

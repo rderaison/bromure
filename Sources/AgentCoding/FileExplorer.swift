@@ -216,7 +216,8 @@ final class FileExplorerModel {
 
     var canGoUp: Bool { (root ?? "/") != "/" }
     var canTransfer: Bool { fileOpProvider != nil && root != nil && profileID != nil }
-    var canReceive: Bool { canTransfer && offline == nil }
+    /// Also off: a file dropped starts the workspace (FolderUpload.waking).
+    var canReceive: Bool { canTransfer }
     /// The profile whose guest the queries run in — changing VMs swaps this.
     private(set) var profileID: Profile.ID?
 
@@ -231,7 +232,7 @@ final class FileExplorerModel {
     /// its changes aren't marked — not "nothing changed".
     private(set) var statusFailed = false
     /// The VM is off or suspended, and what shows was read from its disk: no git, so no
-    /// changes are marked, and nothing can be put in it.
+    /// changes are marked; a file put in it starts it.
     enum Offline: Equatable {
         case disk
         /// It wasn't shut down cleanly: its last writes may be missing.
@@ -898,7 +899,7 @@ final class FileExplorerModel {
     /// queue (`UploadQueue`: two at a time), each with its own row here from
     /// the drop on.
     func receive(_ urls: [URL], into dir: String? = nil) {
-        guard let root, canReceive, let profileID, let op = transferOp(for: profileID) else { return }
+        guard let root, canReceive, let profileID, let op = transferOp(for: profileID).map(FolderUpload.waking) else { return }
         let base = dir.map { (root as NSString).appendingPathComponent($0) } ?? root
         for src in urls {
             var isDir: ObjCBool = false
@@ -909,7 +910,7 @@ final class FileExplorerModel {
             // iOS: a picked file is readable only inside its scope, which it
             // keeps until its turn has come and gone.
             let scoped = src.startAccessingSecurityScopedResource()
-            UploadQueue.shared.add(name: src.lastPathComponent, isDirectory: folder, profileID: profileID, path: dest) { item in
+            let item = UploadQueue.shared.add(name: src.lastPathComponent, isDirectory: folder, profileID: profileID, path: dest) { item in
                 guard folder else {
                     try await FolderUpload.write(src, to: dest, label: src.lastPathComponent, op: op) { item.report($0) }
                     return
@@ -936,6 +937,7 @@ final class FileExplorerModel {
                     if let said { self.uploadNote = said }
                 }
             }
+            item.wakes = offline != nil
         }
         uploadNote = nil
         relist()

@@ -1386,7 +1386,9 @@ struct ComposerAttachment: Identifiable {
     static func upload(_ items: [ComposerAttachment], controller: RemoteHostController, profileID: UUID,
                        progress: @escaping @MainActor (Double) -> Void) async throws -> [String] {
         let dir = TerminalImagePaste.pastesDir
-        _ = try await controller.guestFileOp(profileID, op: ["op": "mkdir", "path": dir])
+        // (A workspace that's off is started for them.)
+        let mkdir: [String: Any] = ["op": "mkdir", "path": dir, "wake": true]
+        _ = try await controller.guestFileOp(profileID, op: mkdir, timeout: FolderUpload.seconds(for: mkdir))
         let total = max(1, items.reduce(0) { $0 + $1.byteCount })
         var sent = 0
         var paths: [String] = []

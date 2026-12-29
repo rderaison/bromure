@@ -240,6 +240,11 @@ struct BromureAC: ParsableCommand {
                 (view, size) = AutomationHubPreview.view(w)
             case let w where w.hasPrefix("subagents"):
                 (view, size) = SubagentsPreview.view(w)
+            case "task-sizes":
+                (view, size) = (AnyView(Form { TaskModelRows(chosen: .constant(["codex": ["small": "gpt-6-luna"]])) }
+                    .formStyle(.grouped)), NSSize(width: 660, height: 180))
+            case "task-cards":
+                (view, size) = TaskCardsPreview.view()
             case let w where w.hasPrefix("teleport"):
                 (view, size) = TeleportPreview.view(w)
             case let w where w.hasPrefix("inbox"):
@@ -476,6 +481,8 @@ struct BromureAC: ParsableCommand {
                     let wh = env.split(separator: "x").compactMap { Double($0) }
                     if wh.count == 2 { size = NSSize(width: wh[0], height: wh[1]) }
                 }
+            case "keys", "keys-restart", "keys-unknown", "keys-replace", "keys-empty":
+                (view, size) = SessionKeysPanel.shot(which)
             case "policy-drawer", "policy-drawer-openshell":
                 // The Sandbox drawer over a stand-in stage, with demo blocks
                 // in an in-memory timeline (never the user's own).

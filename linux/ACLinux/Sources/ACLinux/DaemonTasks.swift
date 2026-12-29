@@ -172,7 +172,7 @@ extension SessionStores {
     /// `DELETE /tasks/<id>`): macOS's, less what needs its task dispatcher
     /// (assign, answer, recall, locate); the plan stream's relay is
     /// DaemonPlanStreams.swift's.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=5382ca24620444f2 @0e759d39a
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=a285acad498ba77d @283ceeaa4
     func taskCommand(_ id: UUID, _ action: String, _ body: [String: Any]) -> [String: Any] {
         guard let engine = codingTaskEngine else { return ["error": "no task engine"] }
         guard codingTasks.task(id) != nil else { return ["error": "unknown task"] }
@@ -240,6 +240,20 @@ extension SessionStores {
             let summary = body["summary"] as? String ?? ""
             let pr = body["prURL"] as? String
             Task { @MainActor in _ = await engine.reportLanding(id, status: status, summary: summary, prURL: pr) }
+        case "size":
+            // {size: small|medium|large}; without it, the agent's own model.
+            engine.setSize(id, (body["size"] as? String).flatMap(TaskSize.init(rawValue:)),
+                           sendBack: body["sendBack"] as? Bool == true)
+        case "budget":
+            // {dollars: n}; without it (or null), no limit.
+            let dollars = (body["dollars"] as? NSNumber)?.doubleValue
+            let size = (body["size"] as? String).flatMap(TaskSize.init(rawValue:))
+            if !engine.setBudget(id, dollars: dollars, size: size) { return ["ok": false, "error": "Not a budget"] }
+        case "check":
+            // {run: false}: stop waiting for the one under way.
+            if body["run"] as? Bool == false { engine.skipCheck(id); break }
+            if let why = engine.checkRefusal(id) { return ["ok": false, "error": why] }
+            engine.checkNow(id)
         case "validate":
             engine.validate(id)
         case "to-testing":

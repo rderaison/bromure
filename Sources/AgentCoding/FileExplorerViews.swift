@@ -421,9 +421,9 @@ struct FileExplorerPane: View {
             : NSLocalizedString("VM off: files read from its disk", comment: "files pane")
         switch o {
         case .suspended:
-            return (short, NSLocalizedString("What the VM wrote just before may be missing. Changed files aren't marked, and nothing can be added, until it's on.", comment: "files pane: the VM is suspended"))
+            return (short, NSLocalizedString("What the VM wrote just before may be missing. Changed files aren't marked until it's on. Dropping a file here starts it.", comment: "files pane: the VM is suspended"))
         case .disk:
-            return (short, NSLocalizedString("Changed files aren't marked, and nothing can be added, until the VM is on.", comment: "files pane: the VM is off"))
+            return (short, NSLocalizedString("Changed files aren't marked until the VM is on. Dropping a file here starts it.", comment: "files pane: the VM is off"))
         case .unsettled:
             return (short, NSLocalizedString("The VM wasn't shut down cleanly: what it wrote last may be missing.", comment: "files pane: the VM is off"))
         }

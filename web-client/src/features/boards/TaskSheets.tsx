@@ -19,6 +19,10 @@ import { Markdown } from './Markdown';
 import { TaskDate } from './TaskBoard';
 import { PrimaryButton } from './kanban';
 import { composing } from '../../ui/keys';
+import { CHECK_EXPLANATION, choiceOf, onOff, stateChecks, workspaceDefaultLabel } from './check';
+import { BUDGET_EDITOR_HELP, budgetChoices, budgetSave, dollarText, draftDollars, hostBudgets } from './budget';
+import { setBudget, setSize } from './checkActions';
+import { SIZES, SIZE_EXPLANATION, modelsOf, offersSize, sizeChoiceLabel, sizeOf, sizeSave } from './sizes';
 
 // The assignee list lives with the board's model (pure, and tested there).
 export type { Choices } from './model';
@@ -97,7 +101,18 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
         : 'The task changed while you edited it. Your title, description and approval choice are carried over to it as it is now (other changes aren\'t); save again to keep them.');
       return;
     }
-    if (!adding.length && !removing.length) { then(titled(t)); return; }
+    // The budget: a new task's limit rides its first save; an existing
+    // task's document never carries one (the host keeps what it has, a
+    // limit another client set meanwhile included), and the user's change
+    // goes to the budget route.
+    // Its size likewise (a host without sizes gets neither).
+    const plan = budgetSave(titled(t), base, isNew, hostBudgets(st));
+    const sized = sizeSave(plan.doc, base, isNew, !!modelsOf(st.workspaces?.find(w => w.id === t.profileID)));
+    const sendBudget = () => {
+      if (plan.set) setBudget(host, t.id, plan.set.dollars);
+      if (sized.set) setSize(host, t.id, sized.set.size);
+    };
+    if (!adding.length && !removing.length) { then(sized.doc); sendBudget(); return; }
     // Started with the sheet open (and the card not refreshed yet): its
     // files can't change.
     if (!canChangeAttachments(live ?? t)) {
@@ -108,7 +123,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     setFileErr(null);
     try {
       setBusy('Saving…');
-      const saved = titled(t);
+      const saved = sized.doc;
       await saveTaskWithFiles(host.request.bind(host), saved, live?.assignment, removing, adding, {
         removed: id => setRemoving(x => x.filter(y => y !== id)),
         added: f => setAdding(x => x.filter(y => y !== f)),
@@ -119,6 +134,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
       // again would undo what another client did meanwhile, or bring back
       // a task it deleted (CWE-362).
       then(saved, true);
+      sendBudget();
     } catch (e) {
       if (isUnsupported(e)) { setNoFiles(true); setAdding([]); setRemoving([]); }
       setFileErr(isUnsupported(e) ? 'This host can\'t take attachments: update Bromure on it first.' : errorText(e) || 'The files couldn\'t be sent.');
@@ -161,6 +177,16 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), items);
   };
   const finishLabel = (f?: string) => f === 'pullRequest' ? 'Open a pull request' : 'Merge into the branch';
+  // "Workspace default (On)": the workspace's row says, resolved (its own
+  // choice, else the host's app default). No row says: the host can't check.
+  const checkDefaultLabel = workspaceDefaultLabel(choiceOf(profile?.taskCheck));
+  const hostChecks = stateChecks(st);
+  const budgets = hostBudgets(st);
+  const budget = draftDollars(t);
+  const budgetLabel = budget == null ? 'No limit' : dollarText(budget);
+  const models = modelsOf(profile);
+  const size = sizeOf(t);
+  const checkWork = choiceOf(t.checkWork);
 
   return (
     <Sheet width={720} onClose={busy ? () => {} : onCancel}>
@@ -198,14 +224,47 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
           <span className="bx-te-finish" title="What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.">
             When a task is approved
             <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
-              { label: `Workspace default (${finishLabel((profile as any)?.taskFinish)})`, checked: !t.finish, action: () => set({ finish: undefined }) },
+              { label: `Workspace default (${finishLabel(profile?.taskFinish)})`, checked: !t.finish, action: () => set({ finish: undefined }) },
               { label: 'Merge into the branch', checked: t.finish === 'merge', action: () => set({ finish: 'merge' }) },
               { label: 'Open a pull request', checked: t.finish === 'pullRequest', action: () => set({ finish: 'pullRequest' }) },
             ])}>
-              {t.finish ? finishLabel(t.finish) : `Workspace default (${finishLabel((profile as any)?.taskFinish)})`}
+              {t.finish ? finishLabel(t.finish) : `Workspace default (${finishLabel(profile?.taskFinish)})`}
               <UpDownGlyph />
             </button>
           </span>
+          {hostChecks && <span className="bx-te-finish" title={CHECK_EXPLANATION}>
+            Check finished tasks
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+              // Absent follows the workspace: the key goes, never a false.
+              { label: checkDefaultLabel, checked: checkWork == null, action: () => set({ checkWork: undefined }) },
+              { label: 'On', checked: checkWork === true, action: () => set({ checkWork: true }) },
+              { label: 'Off', checked: checkWork === false, action: () => set({ checkWork: false }) },
+            ])}>
+              {checkWork == null ? checkDefaultLabel : onOff(checkWork)}
+              <UpDownGlyph />
+            </button>
+          </span>}
+          {models && offersSize(models, t.tool) && <span className="bx-te-finish" title={SIZE_EXPLANATION}>
+            Size
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+              { label: "Agent's own model", checked: size == null, action: () => set({ size: undefined }) },
+              ...SIZES.map(s => ({ label: sizeChoiceLabel(models, t.tool, s), checked: size === s, action: () => set({ size: s }) })),
+            ])}>
+              {size ? sizeChoiceLabel(models, t.tool, size) : "Agent's own model"}
+              <UpDownGlyph />
+            </button>
+          </span>}
+          {budgets && <span className="bx-te-finish" title={BUDGET_EDITOR_HELP}>
+            Budget
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
+              { label: 'No limit', checked: budget == null, action: () => set({ budget: undefined }) },
+              ...budgetChoices(budget).map(d => ({ label: dollarText(d), checked: budget === d,
+                action: () => set({ budget: { ...((t.budget as object) ?? {}), dollars: d } }) })),
+            ])}>
+              {budgetLabel}
+              <UpDownGlyph />
+            </button>
+          </span>}
         </div>
         <div className="bx-te-desc">
           <div className="bx-te-desc-head">
@@ -518,3 +577,4 @@ export function BatchMergeSheet({ titles, targets, agentName, onCancel, onConfir
     </Sheet>
   );
 }
+

@@ -25,4 +25,20 @@ struct DaemonMemorySaverTests {
         #expect(!Self.watches(unresponsive: true))
         #expect(!Self.watches(paused: true), "held paused by a question")
     }
+
+    @Test("A file copy keeps its workspace up between its pieces, and lets go at its rename")
+    func copies() {
+        let id = UUID()
+        func op(_ o: [String: Any]) {
+            let c = MemorySaver.Copies.target(o)!
+            LinuxMemorySaver.noteCopy(id, c, done: false)
+            #expect(LinuxMemorySaver.isCopying(id))
+            LinuxMemorySaver.noteCopy(id, c, done: true)
+        }
+        op(["op": "write", "path": "/h/.p", "staged": true])
+        #expect(LinuxMemorySaver.isCopying(id))
+        #expect(LinuxMemorySaver.busyReason(id) == MemorySaver.Copies.why)
+        op(["op": "rename", "path": "/h/.p", "dest": "/h/f"])
+        #expect(!LinuxMemorySaver.isCopying(id))
+    }
 }

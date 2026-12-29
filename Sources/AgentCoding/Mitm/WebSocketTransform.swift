@@ -106,6 +106,10 @@ final class WSContentGuard: @unchecked Sendable {
     var squelch: @Sendable () -> SquelchPolicy? = { nil }
     var conversation: String?
     var squelchLedger: SquelchLedger = .shared
+    /// Counts this socket's turns and holds tasks to their budgets.
+    var spendLedger: ModelSpendLedger = .shared
+    /// The conversation the last turn named, when the upgrade named none.
+    private let turnConversation = WSTurnConversation()
 
     private let serverRestorer: WSServerRestorer
 
@@ -182,7 +186,7 @@ final class WSContentGuard: @unchecked Sendable {
         let piiOn = HTTPMitmConnection.piiPolicyProvider?(profileID)?.isActive ?? false
         let piOn = HTTPMitmConnection.promptInjectionPolicyProvider?(profileID)?.isActive ?? false
         let squelchOn = HTTPMitmConnection.squelchPolicyProvider?(profileID)?.enabled ?? false
-        guard piiOn || piOn || squelchOn else { return nil }
+        guard piiOn || piOn || squelchOn || ModelSpendLedger.shared.hasBudgets(profileID) else { return nil }
         let pid = profileID
         let g = WSContentGuard(
             host: host, path: path, profileID: profileID, vault: PIIVault.forProfile(profileID),
@@ -197,6 +201,15 @@ final class WSContentGuard: @unchecked Sendable {
 
     func client(_ payload: Data) async -> ClientVerdict {
         guard payload.first(where: { !Self.isSpace($0) }) == UInt8(ascii: "{") else { return .forward(nil) }
+        // A task's budget: once it's used up its next turn doesn't go out.
+        if Self.messageType(payload) == "response.create" {
+            if conversation == nil, let o = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
+                turnConversation.set(SquelchRewriter.sessionKey(root: o["response"] as? [String: Any] ?? o))
+            }
+            if let refusal = spendLedger.refusal(profileID, conversation ?? turnConversation.get()) {
+                return .block(reply: refusal.socketEvent)
+            }
+        }
         let pi = injectionPolicy().flatMap { $0.isActive ? $0 : nil }
         let pii = piiPolicy().flatMap { $0.isActive ? $0 : nil }
         let squelchOn = squelch()?.enabled ?? false
@@ -278,6 +291,7 @@ final class WSContentGuard: @unchecked Sendable {
         if squelch()?.enabled == true {
             SquelchCallRegistry.shared.learn(fromServerEvent: payload, profileID: profileID)
         }
+        spendLedger.record(socketEvent: payload, profileID: profileID, conversation: conversation ?? turnConversation.get())
         return serverRestorer.restore(payload)
     }
 
@@ -305,6 +319,14 @@ final class WSContentGuard: @unchecked Sendable {
     static func carriesConversation(_ payload: Data) -> Bool {
         WSMessages.carriesConversation(payload)
     }
+}
+
+/// Set by the client direction, read by the server's.
+final class WSTurnConversation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id: String?
+    func set(_ v: String?) { lock.lock(); if let v { id = v }; lock.unlock() }
+    func get() -> String? { lock.lock(); defer { lock.unlock() }; return id }
 }
 
 // MARK: - Relay

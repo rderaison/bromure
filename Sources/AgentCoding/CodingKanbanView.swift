@@ -273,6 +273,7 @@ enum TaskLiveState {
     static func needsAttention(_ task: CodingTask, in model: SessionListModel,
                                sessions: AgentSessionStore?) -> Bool {
         bucket(of: task, in: model, sessions: sessions) == .needsYou
+            || (task.stage == .inProgress && task.budget?.isStopped == true)
             || couldntStart(task, in: model, sessions: sessions)
     }
 }
@@ -447,6 +448,21 @@ struct CodingKanbanView: View {
         var openAssignee: (CodingTask) -> Void = { _ in }
         /// Retry a landing that needs the user, with the same choices.
         var retryLanding: ((UUID) -> Void)? = nil
+        /// Have a second agent check a Review task's work (true), or stop
+        /// waiting for the check under way (false).
+        var check: ((_ id: UUID, _ run: Bool) -> Void)? = nil
+        /// Set what a saved task may spend, in dollars (nil: no limit).
+        /// `size`: and go on with that size's model (nil: as it was).
+        var setBudget: ((_ id: UUID, _ dollars: Double?, _ size: TaskSize?) -> Void)? = nil
+        /// Set a saved task's size (nil: its agent's own model); `sendBack`:
+        /// and send a reviewed one back to the agent on it.
+        var setSize: ((_ id: UUID, _ size: TaskSize?, _ sendBack: Bool) -> Void)? = nil
+        /// Whether this board's host has sizes (a remote one may be older).
+        var offersSizes: () -> Bool = { true }
+        /// Whether this board's host has budgets (a remote one may be older).
+        var offersBudgets: () -> Bool = { true }
+        /// Whether this board's host can (a remote one may be older).
+        var offersChecks: () -> Bool = { true }
     }
 
     var store: CodingTaskStore
@@ -575,6 +591,7 @@ struct CodingKanbanView: View {
                 onSave: { saved in
                     TaskDraftDefaults.remember(saved)
                     actions.save(saved)
+                    saveBudget(of: saved, opened: task); saveSize(of: saved, opened: task)
                     // A queued task (or a new one under the board's standing
                     // choice) goes to its assignee's queue now.
                     if saved.stage == .backlog, let a = saved.assignment, let assign = actions.assign {
@@ -584,6 +601,7 @@ struct CodingKanbanView: View {
                 },
                 onPlan: { draft in
                     actions.save(draft)
+                    saveBudget(of: draft, opened: task); saveSize(of: draft, opened: task)
                     actions.plan(draft.id)
                     editing = nil
                 },
@@ -591,10 +609,14 @@ struct CodingKanbanView: View {
                 onCancel: { editing = nil },
                 assignees: actions.assign == nil ? TaskAssigneeChoices() : actions.assignees(),
                 canAssign: actions.assign != nil,
+                offersChecks: actions.offersChecks(),
+                offersBudgets: actions.offersBudgets(),
+                offersSizes: actions.offersSizes(),
                 onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
                     { saved, add, remove, then in
                         TaskDraftDefaults.remember(saved)
                         editing = nil
+                        saveBudget(of: saved, opened: task); saveSize(of: saved, opened: task)
                         saveFiles(saved, add, remove) { why in
                             if let why { attachmentError = why }
                             // Queued only once its files are there: the
@@ -1052,6 +1074,25 @@ struct CodingKanbanView: View {
         }
     }
 
+    /// A budget changed in the editor goes on its own: a saved task's save
+    /// leaves it alone (a new one's carries it).
+    private func saveBudget(of saved: CodingTask, opened: CodingTask) {
+        guard saved.budget?.dollars != opened.budget?.dollars, store.task(saved.id) != nil else { return }
+        actions.setBudget?(saved.id, saved.budget?.dollars, nil)
+    }
+
+    /// Likewise its size.
+    private func saveSize(of saved: CodingTask, opened: CodingTask) {
+        guard saved.size != opened.size, store.task(saved.id) != nil else { return }
+        actions.setSize?(saved.id, saved.size, false)
+    }
+
+    /// The sizes' models where a task runs; nil: its host has no sizes.
+    private func models(for task: CodingTask) -> TaskModels? {
+        guard actions.offersSizes(), actions.setSize != nil, task.delegationID == nil else { return nil }
+        return profilesProvider().first { $0.id == task.profileID }?.models
+    }
+
     private var inProgressColumn: some View {
         let tasks = store.tasks(in: .inProgress)
         return KanbanColumn(title: NSLocalizedString("In Progress", comment: "kanban column"),
@@ -1082,6 +1123,9 @@ struct CodingKanbanView: View {
                     onStartOver: { actions.startOver(task.id) },
                     onMarkDone: { requestMarkDone(task) },
                     onMoveToReview: { actions.moveToTesting(task.id) },
+                    onRaiseBudget: actions.setBudget.map { set in { set(task.id, $0, $1) } },
+                    cheaper: models(for: task)?.cheaper(for: task),
+                    onStop: { actions.stop(task.id) },
                     menu: CardMenuItem.list([
                         .init(title: NSLocalizedString("Open Session", comment: "task card")) {
                             actions.jumpToRun(task)
@@ -1189,6 +1233,8 @@ struct CodingKanbanView: View {
                     onToggleSelect: { toggleReview(task.id) },
                     onAnswer: { await actions.answer(task.id, $0, $1, $2) },
                     attachmentLimit: actions.answerAttachmentLimit,
+                    stronger: models(for: task)?.stronger(for: task),
+                    onStronger: actions.setSize.map { set in { set(task.id, $0, true) } },
                     menu: testingMenu(task))
                     .draggable(task.id.uuidString)
                     .modifier(RemovableCard(title: task.title, stage: task.stage,
@@ -1214,6 +1260,13 @@ struct CodingKanbanView: View {
             d.append(.init(title: NSLocalizedString("Retry Landing", comment: "task card")) {
                 retry(task.id)
             })
+        }
+        if let check = actions.check, actions.offersChecks(), task.landing == nil, !task.isNoCode, !task.isLocating {
+            d.append(task.isBeingChecked
+                ? .init(title: NSLocalizedString("Skip the Check", comment: "review card menu")) { check(task.id, false) }
+                : .init(title: task.check == nil
+                        ? NSLocalizedString("Check the Work", comment: "review card menu: have a second agent check it")
+                        : NSLocalizedString("Check Again", comment: "review card menu")) { check(task.id, true) })
         }
         if landable {
             d.append(.init(title: NSLocalizedString("Mark Done", comment: "review")) { requestMarkDone(task) })
@@ -2453,6 +2506,11 @@ private struct InProgressTaskCard: View {
     var onStartOver: () -> Void = {}
     var onMarkDone: () -> Void = {}
     var onMoveToReview: () -> Void = {}
+    /// Its budget is used up: more dollars, or stop it.
+    var onRaiseBudget: ((Double, TaskSize?) -> Void)? = nil
+    /// A size down it could go on with.
+    var cheaper: TaskModels.Choice? = nil
+    var onStop: (() -> Void)? = nil
     /// The card's menu (built by the column: it knows every action).
     var menu: [CardMenuItem] = []
     @State private var hovering = false
@@ -2494,6 +2552,11 @@ private struct InProgressTaskCard: View {
                         if couldntStart {
                             CardStatusPill(text: Self.couldntStartTitle, tint: .red,
                                            systemImage: "exclamationmark.triangle.fill")
+                                .layoutPriority(2)
+                        } else if task.budget?.isStopped == true, status != .working {
+                            // Never a green "Ready": it waits for the user.
+                            CardStatusPill(text: NSLocalizedString("Budget used up", comment: "task budget"), tint: .red,
+                                           systemImage: "pause.fill")
                                 .layoutPriority(2)
                         } else if let status, status != .asleep, status != .ended {
                             CardStatusPill(text: status.title, tint: status.tint,
@@ -2543,7 +2606,10 @@ private struct InProgressTaskCard: View {
                         if let err = task.lastError {
                             CardErrorLine(text: err)
                         }
-                        if stoppedWithoutHandIn {
+                        if let budget = task.budget {
+                            TaskBudgetLine(budget: budget, onRaise: onRaiseBudget, cheaper: cheaper, onStop: onStop)
+                        }
+                        if stoppedWithoutHandIn, task.budget?.isStopped != true {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 Label(NSLocalizedString("Stopped without handing in", comment: "task card"),
                                       systemImage: "hand.raised.slash")
@@ -2608,17 +2674,84 @@ private struct InProgressTaskCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(CardChrome(borderTint: status == .needsYou || task.lastError != nil ? .red : .blue))
+        .modifier(CardChrome(borderTint: status == .needsYou || task.lastError != nil || task.budget?.isStopped == true ? .red : .blue))
         .onHover { hovering = $0 }
         .help(NSLocalizedString("Open the task's live session", comment: ""))
         .modifier(CardAccessibility(
             label: [task.title, workspaceName.isEmpty ? nil : workspaceName,
                     couldntStart ? Self.couldntStartTitle : status?.title
                         ?? (task.lastError == nil ? NSLocalizedString("Starting…", comment: "task card") : nil),
-                    task.lastError].compactMap { $0 }.joined(separator: ", "),
+                    task.budget?.isStopped == true ? NSLocalizedString("Budget used up", comment: "task budget") : nil,
+                    task.budget?.text, task.lastError].compactMap { $0 }.joined(separator: ", "),
             hint: NSLocalizedString("Open the task's live session", comment: ""),
             onPress: onOpen,
             menu: menu))
+    }
+}
+
+/// A task's budget on its card: how much of it is used, and, once it's used
+/// up, the two ways on.
+struct TaskBudgetLine: View {
+    let budget: TaskBudget
+    /// Raise the limit to this many dollars; nil: can't from here.
+    var onRaise: ((Double, TaskSize?) -> Void)? = nil
+    /// ... and go on with a smaller model, when there's one.
+    var cheaper: TaskModels.Choice? = nil
+    var onStop: (() -> Void)? = nil
+
+    private var tint: Color {
+        budget.isStopped ? .red : budget.uncounted != true && budget.isNearlyUsed ? .orange : .accentColor
+    }
+
+    /// One more of the same: past what was spent, whatever that was.
+    static func raised(_ b: TaskBudget) -> Double { max(b.dollars, b.spend.dollars) + b.step }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if budget.uncounted != true {
+                GeometryReader { g in
+                    Capsule().fill(Color.primary.opacity(0.10))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(tint).frame(width: max(3, g.size.width * budget.fraction))
+                        }
+                }
+                .frame(height: 3)
+                .accessibilityHidden(true)
+            }
+            Text(budget.text)
+                .font(.system(size: 10.5).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let w = budget.unpricedText {
+                Text(w).font(.system(size: 10.5)).foregroundStyle(.orange)
+                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            }
+            if budget.isStopped, onRaise != nil || onStop != nil {
+                HStack(spacing: 6) {
+                    if let onRaise {
+                        Button(String(format: NSLocalizedString("Add %@", comment: "task budget: button; %@ = dollars"),
+                                      ModelSpend.dollarText(budget.step))) { onRaise(Self.raised(budget), nil) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    if let onStop {
+                        Button(NSLocalizedString("Stop", comment: "task budget: button"), action: onStop)
+                    }
+                }
+                .controlSize(.small)
+                if let onRaise, let cheaper {
+                    // Its own row: a model's name doesn't fit beside the others.
+                    Button(String(format: NSLocalizedString("Add %1$@ on %2$@", comment: "task budget: button; dollars, then a model's name"),
+                                  ModelSpend.dollarText(budget.step), cheaper.model)) {
+                        onRaise(Self.raised(budget), cheaper.size)
+                    }
+                    .lineLimit(1)
+                    .controlSize(.small)
+                    .help(NSLocalizedString("Go on with a smaller model, which costs less.", comment: "task budget"))
+                }
+            }
+        }
+        .help(NSLocalizedString("Counted at the models' list prices. On a subscription this isn't a bill: it's a yardstick.", comment: "task budget"))
     }
 }
 
@@ -2907,6 +3040,48 @@ private struct QuickDoneButton: View {
     }
 }
 
+/// Where a task's check stands, in a line: on its card and in its review.
+struct TaskCheckLine: View {
+    let check: TaskCheck
+    /// The review window has room for what the checker said.
+    var detailed = false
+
+    static func text(_ c: TaskCheck) -> String {
+        switch c.phase {
+        case .running:
+            return String(format: NSLocalizedString("%@ is checking the work…", comment: "task check; %@ = agent name"), c.checkerName)
+        case .passed:
+            return String(format: NSLocalizedString("Checked by %@", comment: "task check: passed; %@ = agent name"), c.checkerName)
+        case .failed:
+            return String(format: NSLocalizedString("%@ found problems", comment: "task check: failed; %@ = agent name"), c.checkerName)
+        case .unfinished:
+            return NSLocalizedString("Not checked", comment: "task check: no verdict")
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
+            switch check.phase {
+            case .running: ProgressView().controlSize(.mini)
+            case .passed: Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+            case .failed: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            case .unfinished: Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.text(check))
+                    .fontWeight(.medium)
+                    .foregroundStyle(detailed ? .primary : .secondary)
+                    .lineLimit(1)
+                if detailed, let s = check.summary, !s.isEmpty {
+                    Text(s).foregroundStyle(.secondary).lineLimit(4).textSelection(.enabled)
+                }
+            }
+        }
+        .font(.system(size: detailed ? 11.5 : 10.5))
+        .help(check.summary ?? "")
+    }
+}
+
 private struct TestingTaskCard: View {
     let task: CodingTask
     let accentHex: String
@@ -2922,6 +3097,9 @@ private struct TestingTaskCard: View {
     /// Answer the question its assignee asked while landing it.
     var onAnswer: (UUID?, String, [DroppedFile]) async -> Bool = { _, _, _ in false }
     var attachmentLimit: Int? = nil
+    /// Checks sent it back as often as they may: a size up to try it on.
+    var stronger: TaskModels.Choice? = nil
+    var onStronger: ((TaskSize) -> Void)? = nil
     /// The card's menu (built by the column).
     var menu: [CardMenuItem] = []
     @State private var hovering = false
@@ -2995,7 +3173,7 @@ private struct TestingTaskCard: View {
         .onHover { hovering = $0 }
         .modifier(CardAccessibility(
             label: [task.title, workspaceName.isEmpty ? nil : workspaceName,
-                    TaskLandingText.line(for: task)
+                    TaskLandingText.line(for: task) ?? task.check.map(TaskCheckLine.text)
                         ?? (task.isLocating ? CodingTask.locatingText
                             : task.isNoCode ? NSLocalizedString("No code changes", comment: "task card")
                                           : NSLocalizedString("Ready to land", comment: "task card")),
@@ -3100,12 +3278,23 @@ private struct TestingTaskCard: View {
             // The state on its own row, the actions below it: side by side
             // at the narrowest column they wrapped mid-word.
             VStack(alignment: .leading, spacing: 6) {
-                Text(task.isLocating ? CodingTask.locatingText
-                     : task.isNoCode ? NSLocalizedString("No code changes", comment: "task card")
-                                   : NSLocalizedString("Ready to land", comment: "task card"))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if let check = task.check {
+                    TaskCheckLine(check: check)
+                } else {
+                    Text(task.isLocating ? CodingTask.locatingText
+                         : task.isNoCode ? NSLocalizedString("No code changes", comment: "task card")
+                                       : NSLocalizedString("Ready to land", comment: "task card"))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if let stronger, let onStronger {
+                    Button(String(format: NSLocalizedString("Try on %@", comment: "task card: send it back to the agent on this model"),
+                                  stronger.model)) { onStronger(stronger.size) }
+                        .controlSize(.small)
+                        .help(NSLocalizedString("Send what the check found back to the agent, on a stronger model.", comment: "task card"))
+                }
+                if let budget = task.budget { TaskBudgetLine(budget: budget) }
                 HStack(spacing: 6) {
                     ViewThatFits(in: .horizontal) {
                         reviewPill(short: false)
@@ -3215,6 +3404,12 @@ struct TaskEditorSheet: View {
     /// Drawn on Liquid Glass (inside the Quick Task panel) instead of as a
     /// plain sheet.
     var glass = false
+    /// The tasks' host can check finished ones (an older remote one can't).
+    var offersChecks = true
+    /// ... and has budgets.
+    var offersBudgets = true
+    /// ... and sizes.
+    var offersSizes = true
     /// Save with attachment changes — the task, files to attach, attachments
     /// to take off, and what to do once they're saved — instead of `onSave`,
     /// when there are any. nil: attaching isn't offered here (the files
@@ -3596,6 +3791,49 @@ struct TaskEditorSheet: View {
         .pickerStyle(.menu)
         .fixedSize()
         .help(NSLocalizedString("What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.", comment: "task editor"))
+        if offersChecks {
+        Picker(NSLocalizedString("Check finished tasks", comment: "task check preference"), selection: $task.checkWork) {
+            Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"),
+                        TaskChecking.label(selectedProfile?.taskCheck ?? TaskChecking.appDefault)))
+                .tag(Bool?.none)
+            Text(TaskChecking.label(true)).tag(Bool?.some(true))
+            Text(TaskChecking.label(false)).tag(Bool?.some(false))
+        }
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help(TaskChecking.explanation)
+        }
+        if offersSizes, TaskModels.tools.contains(task.tool) {
+        Picker(NSLocalizedString("Size", comment: "task size preference"), selection: $task.size) {
+            Text(NSLocalizedString("Agent's own model", comment: "task size preference")).tag(TaskSize?.none)
+            ForEach(TaskSize.allCases, id: \.self) { s in
+                Text((selectedProfile?.models ?? .appDefault).label(task.tool, s)).tag(TaskSize?.some(s))
+            }
+        }
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help(TaskSize.explanation)
+        }
+        if offersBudgets {
+        Picker(NSLocalizedString("Budget", comment: "task budget preference"), selection: Binding(
+            get: { task.budget?.dollars },
+            set: { d in
+                guard let d else { task.budget = nil; return }
+                if task.budget == nil { task.budget = TaskBudget(dollars: d) } else { task.budget?.dollars = d }
+            })) {
+            Text(NSLocalizedString("No limit", comment: "task budget preference")).tag(Double?.none)
+            ForEach(budgetChoices, id: \.self) { Text(ModelSpend.dollarText($0)).tag(Double?.some($0)) }
+        }
+        .pickerStyle(.menu)
+        .fixedSize()
+        .help(NSLocalizedString("When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription.", comment: "task budget preference"))
+        }
+    }
+
+    /// The presets, and the task's own limit when it's another.
+    private var budgetChoices: [Double] {
+        let own = task.budget.map { [$0.dollars] } ?? []
+        return Set(TaskBudget.presets + own).sorted()
     }
 
     // MARK: Description
@@ -4020,3 +4258,53 @@ enum TaskDraftDefaults {
         UserDefaults.standard.set(map, forKey: foldersKey)
     }
 }
+
+#if os(macOS)
+/// `__shot-ui task-cards`: a budget at each stage, and a check at each.
+enum TaskCardsPreview {
+    @MainActor static func view() -> (AnyView, NSSize) {
+        func task(_ title: String, dollars: Double? = nil, output: Int = 0, model: String = "claude-opus-5-6",
+                  stopped: Bool = false, uncounted: Bool? = nil, check: TaskCheck.Phase? = nil) -> CodingTask {
+            var t = CodingTask(title: title, profileID: UUID())
+            t.stage = check == nil ? .inProgress : .testing
+            t.startedAt = Date().addingTimeInterval(-1500)
+            if let dollars {
+                var b = TaskBudget(dollars: dollars)
+                b.spend = ModelSpend(.init(output: output), model: model)
+                b.uncounted = uncounted
+                if stopped { b.stoppedAt = Date() }
+                t.budget = b
+            }
+            if let check {
+                t.check = TaskCheck(phase: check, runID: UUID(), checker: "codex", startedAt: Date(), sentBack: 0)
+            }
+            return t
+        }
+        func running(_ t: CodingTask, _ s: SessionBucket = .working) -> InProgressTaskCard {
+            InProgressTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", status: s, onOpen: {},
+                               onRaiseBudget: { _, _ in }, cheaper: .init(size: .medium, model: "sonnet"), onStop: {})
+        }
+        func review(_ t: CodingTask) -> TestingTaskCard {
+            TestingTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", onOpen: {},
+                            stronger: t.check?.phase == .failed ? .init(size: .large, model: "opus") : nil,
+                            onStronger: { _ in })
+        }
+        let v = HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 10) {
+                running(task("Add CSV export to the reports page", dollars: 5, output: 62_000))
+                running(task("Move the job queue to the new scheduler", dollars: 5, output: 216_000))
+                running(task("Rewrite the onboarding e-mails", dollars: 5, output: 253_000, stopped: true), .idle)
+            }.frame(width: 260)
+            VStack(spacing: 10) {
+                running(task("Translate the help pages", dollars: 2, output: 480_000, model: "kimi-k3"))
+                running(task("Tidy the release scripts", dollars: 2, uncounted: true))
+                review(task("Fix the login redirect", dollars: 5, output: 90_000, check: .passed))
+                review(task("Cache the search results", check: .running))
+                review(task("Speed up the nightly import", check: .failed))
+            }.frame(width: 260)
+        }
+        .padding(18)
+        return (AnyView(v), NSSize(width: 580, height: 800))
+    }
+}
+#endif

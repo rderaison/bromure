@@ -327,6 +327,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     private static let sidebarDefaultWidth: CGFloat = 264
     private static let sidebarRailWidth: CGFloat = 44
     private static let sidebarWidthKey = "ac.sidebarWidth"
+    private static let sidebarCollapsedKey = "ac.sidebarCollapsed"
 
     /// Right-hand file explorer (⌃⌘E / toolbar button; drag its divider under
     /// the min width to close). Lives INSIDE the stage so the grid/docker/vm
@@ -896,6 +897,9 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
         expandedSidebarWidth = initialWidth
         let sidebarWidth = sidebarHost.widthAnchor.constraint(equalToConstant: initialWidth)
         self.sidebarWidthConstraint = sidebarWidth
+        // As the user left it.
+        listModel.restoreMachineFolds()
+        setSidebarCollapsed(UserDefaults.standard.bool(forKey: Self.sidebarCollapsedKey), animated: false)
         self.sidebarDivider = divider
         sidebarHost.clipsToBounds = true   // squish cleanly during collapse
         // Dragging under the minimum snaps to the icon rail; dragging back
@@ -954,6 +958,11 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
             onToggleBrowser: { [weak self] in self?.toggleBrowserPane(nil) },
             onTogglePolicyDrawer: { [weak self] in self?.togglePolicyDrawer(nil) },
             onToggleBeautified: { [weak self] id in self?.toggleBeautified(id) },
+            keys: keys,
+            onKeySettings: { [weak self] id in
+                guard let d = self?.acDelegate, let p = d.profile(for: id) else { return }
+                d.openEditorWindow(editing: p, category: .credentials)
+            },
             onToggleLinux: { [weak self] in self?.toggleLinux() },
             onDetails: { [weak self] id in self?.showVMDashboard(id) },
             onDeleteCheckpoints: { [weak self] id in self?.acDelegate?.deleteAllCheckpoints(id, from: self) },
@@ -1032,6 +1041,18 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     /// ⌃⌘E / the toolbar's sidebar.right button.
     @objc func toggleFilePane(_ sender: Any?) {
         setFilePaneOpen(!filePaneOpen, animated: true)
+    }
+
+    // MARK: Keys panel
+
+    private(set) lazy var keys = SessionKeysModel { [weak self] id, body in
+        self?.acDelegate?.sessionKeys(id.uuidString, body: body)
+    }
+
+    /// ⌃⌘K / the toolbar's keys pill.
+    @objc func toggleKeysPanel(_ sender: Any?) {
+        guard listModel.selectedRoomID == nil, !(listModel.sessionsFirst && listModel.newSessionSelected) else { return }
+        keys.toggle(listModel.stageProfileID)
     }
 
     // MARK: Sandbox drawer
@@ -1551,6 +1572,7 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
     func setSidebarCollapsed(_ collapsed: Bool, animated: Bool) {
         guard collapsed != sidebarCollapsed else { return }
         sidebarCollapsed = collapsed
+        UserDefaults.standard.set(collapsed, forKey: Self.sidebarCollapsedKey)
         listModel.sidebarCollapsed = collapsed   // SwiftUI swaps to the rail
         let target = collapsed ? Self.sidebarRailWidth : expandedSidebarWidth
         if animated {
@@ -3916,7 +3938,13 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                             }
                         }
                     },
-                    retryLanding: { [weak self] id in self?.acDelegate?.codingTaskEngine.retryLanding(id) }),
+                    retryLanding: { [weak self] id in self?.acDelegate?.codingTaskEngine.retryLanding(id) },
+                    check: { [weak self] id, run in
+                        guard let engine = self?.acDelegate?.codingTaskEngine else { return }
+                        run ? engine.checkNow(id) : engine.skipCheck(id)
+                    },
+                    setBudget: { [weak self] in self?.acDelegate?.codingTaskEngine.setBudget($0, dollars: $1, size: $2) },
+                    setSize: { [weak self] in self?.acDelegate?.codingTaskEngine.setSize($0, $1, sendBack: $2) }),
                 sessionStore: delegate.homeSessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []
@@ -4567,7 +4595,7 @@ struct SessionSidebar: View {
                                  badges: [(rows.filter { $0.state == .running }.count, .orange)],
                                  count: rows.count,
                                  help: NSLocalizedString("This Mac and other Macs whose agents run natively — not sandboxed", comment: "sidebar"),
-                                 onTitle: { withAnimation(.easeInOut(duration: 0.15)) { model.nativeExpanded.toggle() } })
+                                 onTitle: { withAnimation(.easeInOut(duration: 0.15)) { model.toggleNativeMachines() } })
             if model.nativeExpanded {
                 if let placeholder {
                     ThisMacPlaceholderRow(status: placeholder, onAction: { onMachine(nil, $0) })
@@ -4607,7 +4635,7 @@ struct SessionSidebar: View {
                              badges: [(running, .green)],
                              count: vms.count,
                              help: NSLocalizedString("The isolated machines your sessions run in", comment: "sidebar"),
-                             onTitle: { withAnimation(.easeInOut(duration: 0.15)) { model.machinesExpanded.toggle() } },
+                             onTitle: { withAnimation(.easeInOut(duration: 0.15)) { model.toggleMachines() } },
                              onAdd: onNewProfile,
                              addHelp: NSLocalizedString("New workspace", comment: ""))
         if model.machinesExpanded {
@@ -4911,7 +4939,7 @@ private struct GridSection: View {
     /// "Add new terminals automatically" — the grid's auto-fill switch.
     let onSetAutoFill: (Bool) -> Void
 
-    @State private var expanded = true
+    @AppStorage("sidebar.gridExpanded") private var expanded = true
     @State private var dropTargeted = false
     @State private var hovering = false
 
@@ -6017,8 +6045,18 @@ private struct DockerSection: View {
     /// model position of a nested attach tab
     let onSelectTab: (Int) -> Void
     let onCloseTab: (Int) -> Void
-    @State private var expanded = true
+    /// The workspaces whose container list is folded.
+    @AppStorage("sidebar.foldedDocker") private var foldedRaw = ""
     @State private var headerHover = false
+
+    private var expanded: Bool {
+        get { !foldedRaw.split(separator: ",").contains(Substring(profileID.uuidString)) }
+        nonmutating set {
+            var ids = foldedRaw.split(separator: ",").map(String.init).filter { $0 != profileID.uuidString }
+            if !newValue { ids.append(profileID.uuidString) }
+            foldedRaw = ids.joined(separator: ",")
+        }
+    }
 
     private var running: [DockerContainer] { model.dockerContainers.filter(\.isRunning) }
 
@@ -6257,6 +6295,9 @@ struct UnifiedToolbarBar: View {
     let onToggleBrowser: () -> Void
     var onTogglePolicyDrawer: () -> Void = {}
     let onToggleBeautified: (Profile.ID) -> Void
+    /// The keys panel's (SessionKeysView).
+    let keys: SessionKeysModel
+    let onKeySettings: (Profile.ID) -> Void
     /// Sessions-first: the Linux pill — a session's terminal tab, and from
     /// that tab the session again.
     var onToggleLinux: () -> Void = {}
@@ -6324,6 +6365,7 @@ struct UnifiedToolbarBar: View {
                                 onDetails: onDetails.map { f in { f(row.id) } },
                                 running: false,
                                 onDeleteCheckpoints: onDeleteCheckpoints.map { f in { f(row.id) } })
+                    keysPill(row.id)
                 }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: false) {}
@@ -6368,6 +6410,7 @@ struct UnifiedToolbarBar: View {
                             onDetails: onDetails.map { f in { f(entry.id) } },
                             ip: entry.model.ipAddress,
                             onDeleteCheckpoints: onDeleteCheckpoints.map { f in { f(entry.id) } })
+                keysPill(entry.id)
                 PolicyDrawerButton(list: model, profileID: entry.id) { onTogglePolicyDrawer() }
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
@@ -6378,6 +6421,13 @@ struct UnifiedToolbarBar: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+
+    /// An attached Mac or PC keeps its own keys.
+    @ViewBuilder private func keysPill(_ id: Profile.ID) -> some View {
+        if !model.machineIDs.contains(id) {
+            SessionKeysPill(model: keys, id: id, onSettings: onKeySettings, onRestart: onReboot)
+        }
     }
 }
 

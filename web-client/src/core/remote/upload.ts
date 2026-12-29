@@ -311,3 +311,45 @@ export async function renameRetrying(fileOp: GuestFileOp, path: string, dest: st
 export function removeRetrying(fileOp: GuestFileOp, path: string, io: Omit<RetryIO, 'signal'> = {}) {
   return retrying(io, true, () => fileOp({ op: 'remove', path }, opTimeout('remove')));
 }
+
+// ── waking an off workspace for a copy ─────────────────────────────────────
+
+/** An op that may boot the workspace first: a boot can take minutes. */
+export const WAKE_TIMEOUT_S = 600;
+/** An older host's answer to a file op for a workspace that isn't on (it
+ *  ignores `wake`). */
+export const NOT_RUNNING = /^VM not running\b/i;
+
+/** One drop's file ops (all its files: they share it), each carrying
+ *  `"wake": true` (the host starts an off or suspended workspace, waits for
+ *  its guest, then runs it) until one is answered: after that the workspace
+ *  was on, and one the user stops in the middle stays stopped — the drop's
+ *  later pieces and later files fail as they would. A new drop is a new ask
+ *  and may wake it. Never on `remove` (a cleanup doesn't boot anything).
+ *  Link trouble isn't an answer: the op sent again still wakes. Two files
+ *  of a drop side by side may both carry it until the first answer.
+ *  `wakeGroup(ops)` is the drop's; each copy takes its view with its own
+ *  `starting` (true while its first op is out, false once the drop is
+ *  answered). */
+export function wakeGroup<F extends GuestFileOp>(ops: F): (starting?: (on: boolean) => void) => F {
+  let answered = false;
+  return starting => {
+    let shown = false;
+    const show = (on: boolean) => { if (shown !== on) { shown = on; starting?.(on); } };
+    return (async (op: Record<string, unknown>, timeout = 30) => {
+      if (answered || op.op === 'remove') { if (answered) show(false); return ops(op, timeout); }
+      show(true);
+      try {
+        const r = await ops({ ...op, wake: true }, Math.max(timeout, WAKE_TIMEOUT_S));
+        answered = true; show(false);
+        return r;
+      } catch (e) {
+        if (!linkTrouble(e)) { answered = true; show(false); }
+        throw e;
+      }
+    }) as F;
+  };
+}
+
+/** A single copy's ops (wakeGroup of its own). */
+export const waking = <F extends GuestFileOp>(ops: F, starting?: (on: boolean) => void): F => wakeGroup(ops)(starting);

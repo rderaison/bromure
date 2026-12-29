@@ -23,6 +23,12 @@ import { KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButt
 import { attachmentsOf, handOverSteps } from './attachments';
 import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
+import { checkOf, checkMenuItem, hostChecks } from './check';
+import { CheckLine } from './CheckLine';
+import { runCheck, setBudget, setSize } from './checkActions';
+import { cheaper, stronger, modelsOf, type Choice, type TaskSize } from './sizes';
+import { budgetOf, hostBudgets } from './budget';
+import { BudgetLine } from './BudgetLine';
 import './boards.css';
 
 const post = (host: RemoteHost, id: string, action: string, body?: unknown) => host.send('POST', `/tasks/${seg(id)}/${action}`, body);
@@ -310,6 +316,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                   <InProgressCard t={t} st={st} ws={wsName(t.profileID)} accent={accent(t.profileID)}
                                   onOpen={() => A.jumpToRun(t)} onResume={() => A.resume(t.id)} onStartOver={() => A.startOver(t.id)}
                                   onMarkDone={() => requestMarkDone(t)} onMoveToReview={() => A.toTesting(t.id)}
+                                  onRaiseBudget={hostBudgets(st) ? (d, size) => setBudget(host, t.id, d, undefined, size) : undefined} onStop={() => A.stop(t.id)}
+                                  cheaper={cheaper(t, modelsOf(workspaceOf(st, t.profileID)))}
                                   menu={() => [
                                     { label: 'Open Session', action: () => A.jumpToRun(t) },
                                     t.restartNeeded ? { label: 'Start Over', action: () => A.startOver(t.id) } : { label: 'Restart Session', action: () => A.resume(t.id) },
@@ -340,6 +348,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                   { label: 'Open Session', action: () => t.delegationID ? A.openAssignee(t) : A.jumpToRun(t) },
                 ];
                 if (t.landing?.phase === 'needsYou') m.push({ label: 'Retry Landing', action: () => A.retryLanding(t.id) });
+                const check = checkMenuItem(t, hostChecks(host, st));
+                if (check) m.push({ label: check.label, action: () => runCheck(host, t.id, check.run) });
                 if (landable) m.push({ label: 'Mark Done', action: () => requestMarkDone(t) });
                 if (batchable(t)) m.push({ label: selReview.has(t.id) ? 'Deselect' : 'Select for a Batch Merge', action: () => toggle(selReview, t.id, setSelReview) });
                 if (!isNoCode(t) && !isLocating(t) && landable) m.push({ label: `Merge into ${landingTarget(t) ?? 'parent'}…`, action: () => A.merge(t.id) });
@@ -354,6 +364,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                                onOpen={() => A.openReview(t.id)} onOpenSession={() => t.delegationID ? A.openAssignee(t) : A.jumpToRun(t)}
                                onMarkDone={() => requestMarkDone(t)} onRetry={() => A.retryLanding(t.id)} onAnswer={() => setAnswering(t)}
                                selected={batchable(t) ? selReview.has(t.id) : undefined} onToggle={() => toggle(selReview, t.id, setSelReview)}
+                               stronger={stronger(t, modelsOf(workspaceOf(st, t.profileID)))} onStronger={size => setSize(host, t.id, size, true)}
                                menu={menu} />
                 </Removable>
               );
@@ -563,10 +574,12 @@ function PlanCard({ t, n, accent, parentTitle, deps, depsMet, selected, onToggle
   );
 }
 
-function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, menu }: {
+function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, onRaiseBudget, cheaper, onStop, menu }: {
   t: CodingTask; st: RemoteState; ws: string; accent: string; onOpen: () => void; onResume: () => void; onStartOver: () => void; onMarkDone: () => void;
-  onMoveToReview: () => void; menu: () => MenuItem[];
+  onMoveToReview: () => void; onRaiseBudget?: (dollars: number, size?: TaskSize) => void; cheaper?: Choice | null; onStop?: () => void; menu: () => MenuItem[];
 }) {
+  const budget = budgetOf(t);
+  const usedUp = budget?.stopped === true;
   const [hover, setHover] = useState(false);
   const status: Bucket | null = taskBucket(t, st);
   const cant = couldntStart(t, st);
@@ -574,10 +587,12 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
   const fresh = !isNaN(started) && Date.now() - started < 300_000;
   // The agent's turn ended without handing the task in, and it isn't back
   // at work or asking something: the card says so and offers Move to Review.
-  const stoppedWithoutHandIn = !!t.turnEndedAt && !cant && status !== 'working' && status !== 'needsYou';
+  const stoppedWithoutHandIn = !!t.turnEndedAt && !cant && status !== 'working' && status !== 'needsYou' && !usedUp;
   const lost = status === 'asleep' || status === 'ended' || (status == null && (!!t.lastError || !fresh));
   let pill: React.ReactNode = null;
   if (cant) pill = <StatusPill text="Couldn't start" tint="var(--red)" icon="exclamationmark.triangle.fill" />;
+  // Never a green "Ready": it waits for the user.
+  else if (usedUp && status !== 'working') pill = <StatusPill text="Budget used up" tint="var(--red)" icon="pause.fill" />;
   else if (status && status !== 'asleep' && status !== 'ended')
     pill = <StatusPill text={bucketTitle[status]} tint={bucketTint[status]} spinning={status === 'working'} icon={status === 'needsYou' ? 'hand.raised.fill' : undefined}
                        title={status === 'idle' ? 'The agent is waiting at its prompt without having handed the task over — open its session to see where it is.' : undefined} />;
@@ -586,13 +601,14 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
   else if (fresh) pill = <StatusPill text="Starting…" tint="var(--label-secondary)" spinning />;
   else pill = <StatusPill text="Session gone" tint="var(--orange)" icon="exclamationmark" />;
   return (
-    <Card tint={status === 'needsYou' || t.lastError ? 'var(--red)' : 'var(--blue)'} onClick={onOpen} menu={menu} title="Open the task's live session"
+    <Card tint={status === 'needsYou' || t.lastError || usedUp ? 'var(--red)' : 'var(--blue)'} onClick={onOpen} menu={menu} title="Open the task's live session"
           onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}>
       <div className="bd-stack" style={{ gap: 8 }}>
         <div className="bd-hrow"><WorkspaceChip name={ws} accent={accent} /><DateSlot t={t} /><span className="spacer" />{pill}</div>
         <div className="bd-card-title">{t.title}</div>
         {t.startedAt && <div className="bd-meta-line"><SF name="clock" size={10.5} /><span className="truncate">started {relNamed(t.startedAt)}</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}
+        {budget && <BudgetLine budget={budget} onRaise={onRaiseBudget} cheaper={cheaper} onStop={onStop} />}
         {stoppedWithoutHandIn && (
           <div className="bd-hrow" style={{ gap: 6, alignItems: 'baseline' }}>
             <span className="bd-meta-line" style={{ color: 'var(--orange)', minWidth: 0 }}
@@ -618,14 +634,18 @@ function QuickDone({ onClick }: { onClick: () => void }) {
   return <button className="bd-quickdone" title="Mark Done" onClick={onClick}><SF name="checkmark" size={10.5} weight={700} /></button>;
 }
 
-function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry, onAnswer, selected, onToggle, menu }: {
+function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry, onAnswer, selected, onToggle, stronger, onStronger, menu }: {
   t: CodingTask; ws: string; accent: string; onOpen: () => void; onOpenSession: () => void; onMarkDone: () => void; onRetry: () => void;
-  onAnswer: () => void; selected?: boolean; onToggle: () => void; menu: () => MenuItem[];
+  onAnswer: () => void; selected?: boolean; onToggle: () => void;
+  /** Checks sent it back as often as they may: a size up to try it on. */
+  stronger?: Choice | null; onStronger?: (size: TaskSize) => void; menu: () => MenuItem[];
 }) {
   const [hover, setHover] = useState(false);
   const unsent = unsentComments(t);
   const needsYou = t.landing?.phase === 'needsYou';
   const noCode = isNoCode(t);
+  const check = checkOf(t);
+  const budget = budgetOf(t);
   // Its assignee asked while landing: answered here, as on In Progress.
   const asks = needsYou && !!t.pendingQuestion && !!t.pendingAskID;
   const quick = hover && (!t.landing || needsYou) ? <QuickDone onClick={onMarkDone} /> : null;
@@ -654,7 +674,15 @@ function TestingCard({ t, ws, accent, onOpen, onOpenSession, onMarkDone, onRetry
   } else {
     state = (
       <div className="bd-stack" style={{ gap: 6 }}>
-        <div className="bd-state truncate">{isLocating(t) ? LOCATING_TEXT : noCode ? 'No code changes' : 'Ready to land'}</div>
+        {check ? <CheckLine check={check} />
+          : <div className="bd-state truncate">{isLocating(t) ? LOCATING_TEXT : noCode ? 'No code changes' : 'Ready to land'}</div>}
+        {budget && <BudgetLine budget={budget} />}
+        {stronger && onStronger && (
+          <div className="bd-hrow">
+            <Button size="small" title="Send what the check found back to the agent, on a stronger model."
+                    onClick={e => { e.stopPropagation(); onStronger(stronger.size); }}>Try on {stronger.model}</Button>
+          </div>
+        )}
         <div className="bd-hrow" style={{ gap: 6 }}>
           <span className="bd-review-pill"><SF name={noCode ? 'doc.text' : 'eye'} size={11} weight={600} />{noCode ? 'Read Report' : 'Review Changes'}</span>
           <span className="spacer" />{quick}

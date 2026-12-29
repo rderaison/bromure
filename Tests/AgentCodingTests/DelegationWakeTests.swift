@@ -15,7 +15,12 @@ private final class WakeHost: AgentSessionHost {
     var started: [Profile.ID] = []
     let agentRoomStore = AgentRoomStore(mirror: true)
 
-    func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String { "" }
+    /// Its guest answers only once it was started (or is up).
+    var answersOnceStarted = false
+    func guestExec(profileID: Profile.ID, command: String, timeout: Int) async throws -> String {
+        if answersOnceStarted, up[profileID] != true, !started.contains(profileID) { throw GuestExecError.vmOff }
+        return ""
+    }
     func guestFileOp(profileID: Profile.ID, op: [String: Any], timeout: Int) async throws -> [String: Any] { [:] }
     func fetchSessionTranscript(_ s: AgentSession) async -> String? { nil }
     func automationWorktreeCommand(profileNameOrID: String, action: String, args: [String]) -> Bool { false }
@@ -42,6 +47,23 @@ private final class WakeHost: AgentSessionHost {
 @MainActor
 @Suite("Delegation: a message wakes a workspace that's off")
 struct DelegationWakeTests {
+    @Test("a file copied in starts a workspace that's off, only when the copy asks")
+    func copyWakes() async throws {
+        let host = WakeHost(); host.answersOnceStarted = true
+        let off = UUID(), on = UUID(), attached = UUID()
+        host.up = [off: false, on: true]
+        let engine = AgentSessionEngine(store: AgentSessionStore(fileURL: testTemp.appendingPathComponent("\(UUID()).json")), delegate: host)
+        let write: [String: Any] = ["op": "write", "path": "/f"]
+        let first = write.merging(["wake": true]) { $1 }
+        try await engine.ensureUp(for: write, in: off)
+        #expect(host.started.isEmpty)
+        try await engine.ensureUp(for: first, in: on)
+        try await engine.ensureUp(for: first, in: attached)     // not one of this host's
+        #expect(host.started.isEmpty)
+        try await engine.ensureUp(for: first, in: off, remotely: true)
+        #expect(host.started == [off])
+    }
+
     private struct Setup {
         let host: WakeHost
         let sessions: AgentSessionStore
