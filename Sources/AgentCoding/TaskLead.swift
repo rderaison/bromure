@@ -29,6 +29,9 @@ struct TaskLead: Codable, Equatable, Sendable {
 }
 
 extension CodingTask {
+    /// A phase an agent is at work on: it takes one of its planner's helpers.
+    var takesHelper: Bool { parentTaskID != nil && (stage == .inProgress || isStarting) }
+
     /// The agent its planning session runs.
     var planTool: Profile.Tool { lead?.tool ?? tool }
 }
@@ -70,7 +73,7 @@ extension CodingTaskEngine {
         guard let parentID = t.parentTaskID, let parent = store.task(parentID), parent.runsPlan == true,
               let lead = parent.lead else { return true }
         return store.tasks.filter {
-            $0.parentTaskID == parentID && ($0.stage == .inProgress || $0.isStarting)
+            $0.parentTaskID == parentID && $0.takesHelper
         }.count < lead.atOnce
     }
 

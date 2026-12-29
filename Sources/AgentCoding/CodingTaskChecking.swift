@@ -34,7 +34,6 @@ extension CodingTaskEngine {
     /// may still be on its way (looked up after the move).
     func reachedReview(_ taskID: UUID) {
         guard let t = store.task(taskID), t.stage == .testing else { return }
-        if t.parentTaskID != nil { pumpQueue() }   // a helper is free
         guard wantsCheck(t) else { return }
         beginCheck(taskID)
     }

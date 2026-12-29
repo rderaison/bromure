@@ -1052,8 +1052,10 @@ final class CodingTaskStore {
 
     func remove(_ id: UUID) {
         let checking = task(id)?.check?.phase == .running
+        let freesHelper = task(id)?.takesHelper == true
         tasks.removeAll { $0.id == id }
         save()
+        if freesHelper { onHelperFree?() }
         if checking { onCheckDropped?(id) }
         // The card is gone; its archived transcript goes with it. (The
         // fat-client mirror never calls remove — deletes ride the tunnel.)
@@ -1559,6 +1561,7 @@ final class CodingTaskStore {
         save()
         if let run = before.check, run.phase == .running, tasks[i].check?.runID != run.runID { onCheckDropped?(id) }
         if handedIn { onReview?(id) }
+        if before.takesHelper, !(task(id)?.takesHelper ?? false) { onHelperFree?() }
         noteBudget(before, task(id) ?? before)
     }
 
@@ -1581,6 +1584,10 @@ final class CodingTaskStore {
     /// A card just moved into Review, however it got there (the engine
     /// starts its check from here).
     @ObservationIgnored var onReview: ((UUID) -> Void)?
+
+    /// A phase stopped being worked on: handed in, stopped, removed, or it
+    /// couldn't start. Another may take its place.
+    @ObservationIgnored var onHelperFree: (() -> Void)?
 
     /// Review comments that never reached the agent, on a stage change:
     /// handed back to Review with some still pending → they're flagged
@@ -3185,6 +3192,8 @@ final class CodingTaskEngine {
         self.store = store
         self.delegate = delegate
         store.onReview = { [weak self] id in self?.reachedReview(id) }
+        // Once the change that freed it is whole.
+        store.onHelperFree = { [weak self] in Task { @MainActor in self?.pumpQueue() } }
         store.onBudgetInput = { [weak self] in self?.syncBudgets() }
         store.onCheckDropped = { [weak self] id in self?.checkRuns[id]?.task.cancel() }
     }

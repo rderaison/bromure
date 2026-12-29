@@ -199,7 +199,7 @@ struct TaskRouteTests {
     }
 
     @Test("a led task plans first; its phases then run by themselves, so many at a time, on the task's own agent")
-    func led() throws {
+    func led() async throws {
         let r = TaskBudgetTests().rig(nil)
         defer { try? FileManager.default.removeItem(at: r.host.home) }
         var parent = CodingTask(title: "big", profileID: r.ws, tool: .omp)
@@ -233,8 +233,18 @@ struct TaskRouteTests {
         let first = try #require(ids.first { r.store.task($0)?.isStarting == true })
         r.store.mutate(first) { $0.startingAt = nil; $0.stage = .inProgress }
         r.store.mutate(first) { $0.stage = .testing }
-        r.engine.reachedReview(first)
+        for _ in 0..<200 where ids.contains(where: { r.store.task($0)?.queuedAt != nil }) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(ids.allSatisfy { r.store.task($0)?.queuedAt == nil })
+        // So does one that's removed, stopped or couldn't start.
+        var freed = 0
+        r.store.onHelperFree = { freed += 1 }
+        let rest = ids.filter { $0 != first }
+        for id in rest { r.store.mutate(id) { $0.startingAt = nil; $0.stage = .inProgress } }
+        #expect(freed == 0)
+        r.store.mutate(rest[0]) { $0.stage = .backlog; $0.startingAt = nil }
+        r.store.remove(rest[1])
+        r.store.mutate(first) { $0.startingAt = nil }
+        #expect(freed == 2)
         #expect(CodingTaskEngine.helpersNote(CodingTask(title: "x", profileID: r.ws)).isEmpty)
     }
 }
