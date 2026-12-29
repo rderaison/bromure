@@ -51,7 +51,7 @@ extension CodingTaskEngine {
     /// turns (the caller knows: handed in, turn over, held by its budget),
     /// and whose transcript has stopped moving. False: leave it be.
     func closeForOtherModel(_ t: CodingTask, branch: String) async -> Bool {
-        guard let delegate, TaskModels.tools.contains(t.tool), model(for: t) != t.launchedModel, branch.hasPrefix("wt/"),
+        guard let delegate, TaskModels.routed.contains(t.tool), model(for: t) != t.launchedModel, branch.hasPrefix("wt/"),
               let age = Self.transcriptAgeCommand(slug: String(branch.dropFirst(3)), agent: t.tool) else { return false }
         var quiet = false
         for attempt in 0..<6 where !quiet {
