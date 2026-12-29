@@ -222,6 +222,10 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     var size: TaskSize? = nil
     /// ... or a model from another source (`TaskRoute`), which wins.
     var model: String? = nil
+    /// Who plans it, when that's another agent (`TaskLead`).
+    var lead: TaskLead? = nil
+    /// Started with a lead: the phases of its plan run by themselves.
+    var runsPlan: Bool? = nil
     /// The model its agent was last started on; nil: the agent's own.
     var launchedModel: String? = nil
 
@@ -1011,6 +1015,7 @@ final class CodingTaskStore {
             t.budget = tasks[i].budget
             t.size = tasks[i].size   // likewise (`setSize`)
             t.model = tasks[i].model
+            t.runsPlan = tasks[i].runsPlan
             t.launchedModel = tasks[i].launchedModel
             let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
@@ -3247,7 +3252,7 @@ final class CodingTaskEngine {
         (the Task/Agent tools): the board tracks only this session, and \
         ending your turn while delegated work runs aborts the planning. \
         When the phases are filed, summarize them here and run this command \
-        to end the planning session: `sh ~/.bromure/agent-status.sh done`
+        to end the planning session: `sh ~/.bromure/agent-status.sh done`\(helpersNote(task))
 
         The task brief:
 
@@ -3463,6 +3468,7 @@ final class CodingTaskEngine {
                 "The workspace no longer exists", comment: "task start") }
             return
         }
+        if startLed(task) { return }
         // Unmet dependencies: queue, don't launch. pumpQueue() fires the
         // start again when the last dependency reaches Done.
         let unmet = task.unmetDependencies(in: store.tasks)
@@ -3875,10 +3881,10 @@ final class CodingTaskEngine {
         let args = [guestPath, slug,
                     String(format: NSLocalizedString("Plan: %@", comment: "plan tab"),
                            task.title),
-                    task.tool.rawValue,
-                    AgentPaneProbe.typesOpeningMessage(task.tool) ? "" : Self.plannerPrompt(for: task), "plan"]
+                    task.planTool.rawValue,
+                    AgentPaneProbe.typesOpeningMessage(task.planTool) ? "" : Self.plannerPrompt(for: task), "plan"]
         let profileID = task.profileID
-        let isClaude = task.tool == .claude
+        let isClaude = task.planTool == .claude
         store.mutate(taskID) {
             $0.branchSlug = slug
             $0.validationRequestedAt = Date()
@@ -3923,14 +3929,17 @@ final class CodingTaskEngine {
             if isClaude {
                 await delegate.pretrustGuestPath(profileID: profileID, dir: guestPath)
             }
+            let launch = await self.launchModel(task.lead?.chosenModel(delegate.profile(for: profileID)?.models ?? .appDefault), for: task)
+            if let why = launch.refusal { revert(why); return }
             guard delegate.automationWorktreeCommand(
-                profileNameOrID: profileID.uuidString, action: "run", args: args) else {
+                profileNameOrID: profileID.uuidString, action: "run",
+                args: args + (launch.argument.map { ["", $0] } ?? [])) else {
                 revert(NSLocalizedString("Couldn't reach the workspace — is it running?",
                                          comment: "task plan"))
                 return
             }
             BACDebug.log("tasks", "planning session for “\(task.title)” → \(slug)")
-            if AgentPaneProbe.typesOpeningMessage(task.tool) {
+            if AgentPaneProbe.typesOpeningMessage(task.planTool) {
                 self.typeOpeningBrief(taskID, profileID: profileID, branch: "wt/" + slug,
                                       text: Self.plannerPrompt(for: task), worker: task.workerName)
             }
@@ -3993,7 +4002,7 @@ final class CodingTaskEngine {
     func pumpQueue() {
         for t in store.tasks
         where (t.stage == .planning || t.stage == .backlog) && t.queuedAt != nil
-            && t.unmetDependencies(in: store.tasks).isEmpty {
+            && t.unmetDependencies(in: store.tasks).isEmpty && hasFreeHelper(t) {
             BACDebug.log("tasks", "“\(t.title)”: dependencies met — auto-starting")
             start(t.id)
         }
@@ -4119,7 +4128,7 @@ final class CodingTaskEngine {
         }) {
             guard !settling.contains(parent.id) else { return }
             settling.insert(parent.id)
-            let tool = parent.tool
+            let tool = parent.planTool
             Task { [weak self] in
                 // Subagents the planner spawned may still be exploring — or
                 // about to file phases through the MCP. Settle before judging.
@@ -4134,6 +4143,7 @@ final class CodingTaskEngine {
                 }
                 BACDebug.log("tasks", "planning session done for “\(parent.title)”")
                 self.store.mutate(parent.id) { $0.planCompletedAt = Date() }
+                self.runPhases(of: parent.id)
                 self.closeSessionTab(profileID: profileID, branch: branch,
                                      afterSeconds: 10)
                 self.planWatchdogs[parent.id]?.cancel()
@@ -5789,6 +5799,7 @@ final class CodingTaskEngine {
         } else {
             BACDebug.log("tasks", "“\(parent.title)”: streamed planning complete")
             store.mutate(parent.id) { $0.planCompletedAt = Date() }
+            runPhases(of: parent.id)
             planWatchdogs[parent.id]?.cancel()
             planWatchdogs[parent.id] = nil
         }

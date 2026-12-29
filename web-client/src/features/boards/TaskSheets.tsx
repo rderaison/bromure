@@ -22,7 +22,8 @@ import { composing } from '../../ui/keys';
 import { CHECK_EXPLANATION, choiceOf, onOff, stateChecks, workspaceDefaultLabel } from './check';
 import { BUDGET_EDITOR_HELP, budgetChoices, budgetSave, dollarText, draftDollars, hostBudgets } from './budget';
 import { setBudget, setSize } from './checkActions';
-import { SIZES, SIZE_EXPLANATION, modelsOf, offersSize, sizeChoiceLabel, sizeOf, sizeSave } from './sizes';
+import { modelsOf, sizeSave } from './sizes';
+import { LEAD_HELP, MODEL_HELP, groupsOf, isModelName, leadLabel, leadMenu, leadOf, modelMenu, offersModel, pickLabel, pickOf, routeText, type ModelGroup } from './taskModel';
 
 // The assignee list lives with the board's model (pure, and tested there).
 export type { Choices } from './model';
@@ -62,6 +63,8 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const [fileErr, setFileErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [dropping, setDropping] = useState(false);
+  /** The source whose model is being typed in. */
+  const [typing, setTyping] = useState<{ group: ModelGroup; now: string; use: (model: string) => void } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [noFiles, setNoFiles] = useState(false);
   const probed = useAttachmentSupport(host, st, isNew ? undefined : initial.id);
@@ -110,7 +113,7 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
     const sized = sizeSave(plan.doc, base, isNew, !!modelsOf(st.workspaces?.find(w => w.id === t.profileID)));
     const sendBudget = () => {
       if (plan.set) setBudget(host, t.id, plan.set.dollars);
-      if (sized.set) setSize(host, t.id, sized.set.size);
+      if (sized.set) setSize(host, t.id, sized.set.size, false, undefined, sized.set.model);
     };
     if (!adding.length && !removing.length) { then(sized.doc); sendBudget(); return; }
     // Started with the sheet open (and the card not refreshed yet): its
@@ -185,10 +188,13 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
   const budget = draftDollars(t);
   const budgetLabel = budget == null ? 'No limit' : dollarText(budget);
   const models = modelsOf(profile);
-  const size = sizeOf(t);
+  const groups = groupsOf(profile);
+  const picked = pickOf(t);
+  const lead = leadOf(t);
   const checkWork = choiceOf(t.checkWork);
 
   return (
+    <>
     <Sheet width={720} onClose={busy ? () => {} : onCancel}>
       <div className={cx('bx-te', dropping && 'drop', busy && 'busy')}
            onDragOver={e => { if (showFiles && editable && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDropping(true); } }}
@@ -244,13 +250,21 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
               <UpDownGlyph />
             </button>
           </span>}
-          {models && offersSize(models, t.tool) && <span className="bx-te-finish" title={SIZE_EXPLANATION}>
-            Size
-            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(), [
-              { label: "Agent's own model", checked: size == null, action: () => set({ size: undefined }) },
-              ...SIZES.map(s => ({ label: sizeChoiceLabel(models, t.tool, s), checked: size === s, action: () => set({ size: s }) })),
-            ])}>
-              {size ? sizeChoiceLabel(models, t.tool, size) : "Agent's own model"}
+          {models && offersModel(models, t.tool) && <span className="bx-te-finish" title={MODEL_HELP}>
+            Model
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(),
+              modelMenu(t.tool, models, groups, picked, p => set({ size: p.size, model: p.model }),
+                (group, now) => setTyping({ group, now, use: model => set({ size: undefined, model }) })))}>
+              {pickLabel(picked, t.tool, models)}
+              <UpDownGlyph />
+            </button>
+          </span>}
+          {models && groups && !decided && !t.parentTaskID && t.stage === 'backlog' && <span className="bx-te-finish" title={LEAD_HELP}>
+            Plan with
+            <button className="bx-te-menu" onClick={e => openMenu((e.currentTarget as HTMLElement).getBoundingClientRect(),
+              leadMenu(lead, tools, models, groups, toolName, l => set({ lead: l }),
+                (tool, group, now) => setTyping({ group, now, use: model => set({ lead: { tool, model, ...(lead?.helpers != null ? { helpers: lead.helpers } : {}) } }) })))}>
+              {leadLabel(lead, models, toolName)}
               <UpDownGlyph />
             </button>
           </span>}
@@ -360,6 +374,9 @@ export function TaskEditorSheet({ host, st, task: initial, isNew, siblings, choi
         </Popover>
       )}
     </Sheet>
+    {typing && <TypedModelSheet group={typing.group} now={typing.now} onClose={() => setTyping(null)}
+                                onUse={m => { typing.use(m); setTyping(null); }} />}
+    </>
   );
 }
 
@@ -578,3 +595,21 @@ export function BatchMergeSheet({ titles, targets, agentName, onCancel, onConfir
   );
 }
 
+/** TypedTaskModel: a model's name the menu doesn't have. */
+export function TypedModelSheet({ group, now, onUse, onClose }: { group: ModelGroup; now: string; onUse: (model: string) => void; onClose: () => void }) {
+  const [name, setName] = useState(now);
+  const ok = isModelName(name.trim());
+  const use = () => { if (ok) onUse(routeText({ place: group.place, model: name.trim() })); };
+  return (
+    <Sheet width={380} onClose={onClose}>
+      <div className="bx-typed-model">
+        <b>{group.name}</b>
+        <span>The model's name, exactly as its source spells it.</span>
+        <input autoFocus spellCheck={false} aria-label="Model" value={name} onChange={e => setName(e.target.value)}
+               onKeyDown={e => { if (e.key === 'Enter' && !composing(e)) use(); }} />
+        <div className="bd-hrow"><span className="spacer" />
+          <Button onClick={onClose}>Cancel</Button><Button variant="prominent" disabled={!ok} onClick={use}>Use</Button></div>
+      </div>
+    </Sheet>
+  );
+}

@@ -104,12 +104,19 @@ extension TaskRoute {
         var targets: [String: TaskRouteTarget] = [:]
         for t in tasks where t.profileID == p.id && t.stage != .done {
             // The one it runs on now, and the one it's about to.
-            for r in [TaskRoute(t.launchedModel), TaskRoute(t.chosenModel(p.models))].compactMap({ $0 }) {
+            for r in t.routes(p.models) {
                 targets[r.id] = r.target(settings, profileID: p.id, awsRegion: p.awsCredentials.region)
             }
         }
         InferenceRepairProxy.shared.setTaskRoutes(p.id, targets)
         if !targets.isEmpty { InferenceRepairProxy.shared.startIfNeeded() }
+    }
+}
+
+extension CodingTask {
+    /// Every other source's model the task uses or is about to.
+    func routes(_ models: TaskModels) -> [TaskRoute] {
+        [launchedModel, chosenModel(models), lead?.chosenModel(models)].compactMap { TaskRoute($0) }
     }
 }
 

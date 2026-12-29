@@ -30,8 +30,8 @@ extension ACAppDelegate: CodingTaskHost {
     /// `adding`: one about to be used; else only a change does anything.
     func startTaskModelsOnDevice(adding: String? = nil) {
         var repos = Set(codingTaskStore.tasks.filter { $0.stage != .done }.flatMap { t in
-            [TaskRoute(t.launchedModel), TaskRoute(t.chosenModel(profile(for: t.profileID)?.models ?? .appDefault))]
-                .compactMap { $0 }.filter { $0.place == TaskRoute.device }.map(\.model)
+            t.routes(profile(for: t.profileID)?.models ?? .appDefault)
+                .filter { $0.place == TaskRoute.device }.map(\.model)
         })
         if let adding { repos.insert(adding) }
         guard adding != nil || repos != taskModelsOnDevice else { return }

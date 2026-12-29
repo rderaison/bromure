@@ -170,6 +170,15 @@ struct TaskRouteTests {
             assert env == {"BROMURE_TASK_KEY": r["key"]} and r["key"] not in flags
             assert "model_context_window=32768" in flags and flags.endswith(" --model qwen3:32b")
             assert m._task_model("kimi", arg, "wt/x") is None
+            y = os.path.join(m.HOME, ".omp", "agent", "models.yml"); os.makedirs(os.path.dirname(y))
+            open(y, "w").write("providers:\\n  mine:\\n    api: x\\nother: 1\\n")
+            flags, env = m._task_model("omp", arg, "wt/x")
+            again = m._task_model("omp", arg, "wt/x")
+            text = open(y).read()
+            name = flags.split()[1].split("/")[0]
+            assert again[0] == flags and text.count("  " + name + ":") == 1, text
+            assert "  mine:" in text and text.endswith("other: 1\\n") and r["key"] not in text and "contextWindow: 32768" in text
+            assert env == {"BROMURE_TASK_KEY": r["key"]} and flags.count(name + "/qwen3:32b") == 4
             for bad in ["{", "{}", json.dumps(dict(r, model="a b")), json.dumps(dict(r, key="x;y")),
                         json.dumps(dict(r, base="http://x")), json.dumps(dict(r, model="$(x)")), json.dumps(dict(r, model=3))]:
                 assert m._task_model("claude", bad, "wt/x") is None, bad
@@ -187,5 +196,45 @@ struct TaskRouteTests {
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         py.waitUntilExit()
         #expect(text == "ok\n")
+    }
+
+    @Test("a led task plans first; its phases then run by themselves, so many at a time, on the task's own agent")
+    func led() throws {
+        let r = TaskBudgetTests().rig(nil)
+        defer { try? FileManager.default.removeItem(at: r.host.home) }
+        var parent = CodingTask(title: "big", profileID: r.ws, tool: .omp)
+        parent.model = "@server:qwen3"
+        parent.lead = TaskLead(tool: .claude, size: .large, helpers: 2)
+        parent.budget = TaskBudget(dollars: 3)
+        r.store.upsert(parent)
+        #expect(parent.planTool == .claude && parent.lead?.label(TaskModels()) == "Claude Code (opus)")
+        // While it's planned, its lead spends: not free.
+        #expect(!parent.runsFree(TaskModels()))
+        #expect(CodingTaskEngine.plannerPrompt(for: parent).contains("up to 2 at a time"))
+        #expect(CodingTaskEngine.planBrief(fromPrompt: CodingTaskEngine.plannerPrompt(for: parent)) == "big")
+        var ids: [UUID] = []
+        for i in 0..<3 {
+            var p = CodingTask(title: "p\(i)", profileID: r.ws, tool: .omp, stage: .planning, parentTaskID: parent.id)
+            p.model = parent.model
+            r.store.upsert(p); ids.append(p.id)
+        }
+        // Planned by hand: the phases wait for the user.
+        r.engine.runPhases(of: parent.id)
+        #expect(ids.allSatisfy { r.store.task($0)?.queuedAt == nil })
+        r.engine.start(parent.id)
+        #expect(r.store.task(parent.id)?.runsPlan == true && r.store.task(parent.id)?.stage == .backlog)
+        #expect(ids.filter { r.store.task($0)?.isStarting == true }.count == 2)
+        #expect(ids.filter { r.store.task($0)?.queuedAt != nil }.count == 1)
+        #expect(ids.allSatisfy { r.store.task($0)?.budget?.dollars == 1 })
+        // A save from an editor opened before doesn't call it off.
+        r.store.upsert(parent)
+        #expect(r.store.task(parent.id)?.runsPlan == true)
+        // One goes to review: the third starts.
+        let first = try #require(ids.first { r.store.task($0)?.isStarting == true })
+        r.store.mutate(first) { $0.startingAt = nil; $0.stage = .inProgress }
+        r.store.mutate(first) { $0.stage = .testing }
+        r.engine.reachedReview(first)
+        #expect(ids.allSatisfy { r.store.task($0)?.queuedAt == nil })
+        #expect(CodingTaskEngine.helpersNote(CodingTask(title: "x", profileID: r.ws)).isEmpty)
     }
 }

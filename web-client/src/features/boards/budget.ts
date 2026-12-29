@@ -19,6 +19,8 @@ export interface TaskBudget {
   unpricedTokens: number;
   stopped: boolean;
   uncounted: boolean;
+  /** Its model costs nothing: nothing to hold it to. */
+  free: boolean;
 }
 
 export const PRESETS = [1, 2, 5, 10, 20, 50] as const;
@@ -37,7 +39,7 @@ export function budgetOf(t: CodingTask): TaskBudget | null {
     dollars: b.dollars, spent: Math.max(0, num(spend.dollars)),
     tokens: num(u.input) + num(u.cacheRead) + num(u.cacheWrite) + num(u.output),
     unpricedTokens: num(spend.unpricedTokens),
-    stopped: b.stoppedAt != null, uncounted: b.uncounted === true,
+    stopped: b.stoppedAt != null, uncounted: b.uncounted === true, free: b.free === true,
   };
 }
 
@@ -62,7 +64,7 @@ export const budgetText = (b: TaskBudget) => b.uncounted
   ? "Spending can't be counted here, so the budget won't stop it"
   : `${dollarText(b.spent)} of ${dollarText(b.dollars)} (${shortCount(b.tokens)} tokens)`;
 /** TaskBudget.unpricedText. */
-export const unpricedText = (b: TaskBudget) => !b.uncounted && b.unpricedTokens > 0
+export const unpricedText = (b: TaskBudget) => !b.uncounted && !b.free && b.unpricedTokens > 0
   ? `${shortCount(b.unpricedTokens)} tokens have no known price and don't count toward the budget` : null;
 
 /** The bar's colour: red once used up, orange from 80 %, else the accent. */

@@ -158,7 +158,7 @@ describe('the routes', () => {
     expect(say).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'The task wasn’t sent back', message: 'Not a task' }));
     host.request = vi.fn(async () => ({ error: 'unknown action' }));
     expect(await setSize(host, 'T1', 'small', false, say)).toBe(false);
-    expect(say).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'The size wasn’t changed', message: 'unknown action' }));
+    expect(say).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'The model wasn’t changed', message: 'unknown action' }));
     host.request = vi.fn(async () => { throw new Error('connection lost'); });
     expect(await setSize(host, 'T1', 'small', false, say)).toBe(false);
     expect(say).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'connection lost' }));

@@ -316,6 +316,8 @@ const q = query({
   prompt: userMessages(),
   options: {
     cwd,
+    // The task's model, when it has one (agentd's _plan_stream).
+    ...(process.env.BROMURE_PLAN_MODEL ? { model: process.env.BROMURE_PLAN_MODEL } : {}),
     permissionMode: "default", // see canUseTool: default + allow-all = yolo
     canUseTool,
     ...(mcpServers ? { mcpServers } : {}),

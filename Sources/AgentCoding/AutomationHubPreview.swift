@@ -69,6 +69,11 @@ enum AutomationHubPreview {
             let glass = which.hasSuffix("glass")
             // Every setting its own, with files and phases to depend on.
             let full = which.hasSuffix("full")
+            if which == "hub-task-editor" {
+                t.assignment = nil
+                t.tool = .omp; t.model = "@server:qwen3-coder:30b"
+                t.lead = TaskLead(tool: .claude, size: .large, helpers: 3)
+            }
             if full {
                 t.assignment = nil
                 t.model = "@server:qwen3-coder:30b"; t.checkWork = true; t.budget = TaskBudget(dollars: 5); t.finish = .pullRequest
@@ -79,7 +84,9 @@ enum AutomationHubPreview {
                                             isNew: !full,
                                             onSave: { _ in }, onPlan: { _ in }, onDelete: { _ in },
                                             onCancel: {}, assignees: demoChoices, canAssign: true,
-                                            glass: glass, onSaveAttachments: { _, _, _, _ in })
+                                            glass: glass,
+                                            modelGroups: { _ in [.init(place: TaskRoute.server, name: "Custom server", models: ["qwen3-coder:30b"])] },
+                                            onSaveAttachments: { _, _, _, _ in })
                 .padding(glass ? 20 : 0)
                 .background(glass ? AnyView(Color.platformWindowBackground) : AnyView(Color.clear))),
                     NSSize(width: glass ? 800 : 720, height: glass ? 680 : 620))

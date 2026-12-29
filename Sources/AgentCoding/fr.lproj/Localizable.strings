@@ -5306,3 +5306,9 @@
 "Change Model" = "Changer de modèle";
 "Go on free on %@" = "Continuer gratuitement avec %@";
 "The agent keeps the conversation. It changes model the next time it's given something to do." = "L'agent garde la conversation. Il change de modèle la prochaine fois qu'on lui donne quelque chose à faire.";
+"Plan with" = "Planifier avec";
+"No one" = "Personne";
+"Planner" = "Planificateur";
+"Agents at once" = "Agents en parallèle";
+"A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "Un agent puissant planifie la tâche et la découpe en phases ; l'agent de la tâche, moins coûteux, les réalise, plusieurs à la fois. Chaque phase passe en revue.";
+"%1$@, %2$d helpers" = "%1$@, %2$d assistants";

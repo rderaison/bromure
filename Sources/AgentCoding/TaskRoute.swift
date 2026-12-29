@@ -72,14 +72,23 @@ struct TaskModelGroup: Equatable, Sendable {
 extension CodingTask {
     /// Its model costs nothing, so no dollar budget holds it.
     func runsFree(_ models: TaskModels) -> Bool {
-        TaskRoute(chosenModel(models))?.isFree == true
+        // Being planned, it's its lead that spends.
+        let model = stage == .backlog && lead != nil ? lead?.chosenModel(models) : chosenModel(models)
+        return TaskRoute(model)?.isFree == true
     }
 
     /// The model its agent is to run on: its own pick, else its size's.
     /// nil: the agent's.
-    func chosenModel(_ models: TaskModels) -> String? {
-        guard TaskModels.tools.contains(tool) else { return nil }
-        if let model, TaskRoute(model) != nil { return model }
-        return size.flatMap { models.model(tool, $0) }
+    func chosenModel(_ models: TaskModels) -> String? { TaskModels.chosen(tool, size, model, models) }
+}
+
+extension TaskModels {
+    /// The agents that can run on another source's model. Of these, the ones
+    /// in `tools` also start on a name of their own.
+    static let routed: [Profile.Tool] = tools + [.omp]
+
+    static func chosen(_ tool: Profile.Tool, _ size: TaskSize?, _ model: String?, _ models: TaskModels) -> String? {
+        if routed.contains(tool), let model, TaskRoute(model) != nil { return model }
+        return tools.contains(tool) ? size.flatMap { models.model(tool, $0) } : nil
     }
 }

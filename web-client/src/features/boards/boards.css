@@ -616,3 +616,6 @@
 .bd-budget-bar > div { height: 100%; border-radius: 1.5px; }
 .bd-budget-text { color: var(--label-secondary); font-variant-numeric: tabular-nums; }
 .bd-budget-warn { color: var(--orange); }
+.bx-typed-model { display: flex; flex-direction: column; gap: 10px; padding: 20px; font-size: 13px; color: var(--label); }
+.bx-typed-model > span { font-size: 11px; color: var(--label-secondary); }
+.bx-typed-model input { height: 24px; padding: 0 6px; font: 13px var(--font-ui); color: var(--label); background: var(--field-bg, transparent); border: 1px solid var(--separator); border-radius: 5px; }

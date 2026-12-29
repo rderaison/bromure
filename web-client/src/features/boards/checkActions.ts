@@ -31,11 +31,12 @@ export function setBudget(host: RemoteHost, id: string, dollars: number | undefi
   return post(host, `/tasks/${seg(id)}/budget`, body, 'The budget wasn’t changed', say);
 }
 
-/** POST /tasks/<id>/size: {size} or {} (its agent's own model); `sendBack`:
+/** POST /tasks/<id>/size: {size}, {model} (another source's, taskModel.ts)
+ *  or {} (its agent's own); `sendBack`:
  *  and send a reviewed task back to the agent on it. */
-export function setSize(host: RemoteHost, id: string, size: TaskSize | undefined, sendBack = false, say: typeof confirm = confirm) {
-  const body = { ...(size ? { size } : {}), ...(sendBack ? { sendBack: true } : {}) };
-  return post(host, `/tasks/${seg(id)}/size`, body, sendBack ? 'The task wasn’t sent back' : 'The size wasn’t changed', say);
+export function setSize(host: RemoteHost, id: string, size: TaskSize | undefined, sendBack = false, say: typeof confirm = confirm, model?: string) {
+  const body = { ...(model ? { model } : size ? { size } : {}), ...(sendBack ? { sendBack: true } : {}) };
+  return post(host, `/tasks/${seg(id)}/size`, body, sendBack ? 'The task wasn’t sent back' : 'The model wasn’t changed', say);
 }
 
 async function post(host: RemoteHost, path: string, body: object, title: string, say: typeof confirm) {

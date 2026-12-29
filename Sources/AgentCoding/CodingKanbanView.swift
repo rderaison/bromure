@@ -459,7 +459,8 @@ struct CodingKanbanView: View {
         /// another source instead (`TaskRoute`).
         var setSize: ((_ id: UUID, _ size: TaskSize?, _ model: String?, _ sendBack: Bool) -> Void)? = nil
         /// The other sources' models a workspace's tasks can run on.
-        var modelGroups: (Profile) -> [TaskModelGroup] = { $0.taskModelGroups ?? [] }
+        /// nil: its host is older, and knows neither those nor planners.
+        var modelGroups: (Profile) -> [TaskModelGroup]? = { $0.taskModelGroups }
         /// Whether this board's host has sizes (a remote one may be older).
         var offersSizes: () -> Bool = { true }
         /// Whether this board's host has budgets (a remote one may be older).
@@ -585,7 +586,7 @@ struct CodingKanbanView: View {
         .onChange(of: model.newTaskRequested) { _, _ in consumeNewTaskRequest() }
         .sheet(item: $changingModel) { task in
             let p = profilesProvider().first { $0.id == task.profileID }
-            TaskModelSheet(task: task, models: p?.models ?? .appDefault, groups: p.map(actions.modelGroups) ?? [],
+            TaskModelSheet(task: task, models: p?.models ?? .appDefault, groups: p.flatMap(actions.modelGroups) ?? [],
                            onCancel: { changingModel = nil },
                            onUse: { size, model in
                                actions.setSize?(task.id, size, model, false)
@@ -1104,15 +1105,15 @@ struct CodingKanbanView: View {
 
     /// "Change Model…" for a task under way; nil: its agent has no choice.
     private func changeModelItem(_ task: CodingTask) -> [CardMenuItem.Draft] {
-        guard TaskModels.tools.contains(task.tool), models(for: task) != nil else { return [] }
+        guard TaskModels.routed.contains(task.tool), models(for: task) != nil else { return [] }
         return [.init(title: NSLocalizedString("Change Model…", comment: "task card menu")) { changingModel = task }]
     }
 
     /// The models that cost nothing a task out of budget could go on with.
     private func freeModels(for task: CodingTask) -> [TaskRoute] {
-        guard task.budget?.isStopped == true, TaskModels.tools.contains(task.tool), models(for: task) != nil,
+        guard task.budget?.isStopped == true, TaskModels.routed.contains(task.tool), models(for: task) != nil,
               let p = profilesProvider().first(where: { $0.id == task.profileID }) else { return [] }
-        return actions.modelGroups(p).filter(\.isFree).flatMap { g in g.models.compactMap { TaskRoute(place: g.place, model: $0) } }
+        return (actions.modelGroups(p) ?? []).filter(\.isFree).flatMap { g in g.models.compactMap { TaskRoute(place: g.place, model: $0) } }
     }
 
     /// The sizes' models where a task runs; nil: its host has no sizes.
@@ -2735,17 +2736,26 @@ struct TaskModelItems: View {
     @Binding var model: String?
     /// The source whose model is to be typed in (`TypedTaskModel`).
     @Binding var typing: TaskModelGroup?
+    /// The agent these are for is the one chosen (a planner's menu has one
+    /// list per agent).
+    var isChosen = true
+    var onOther: () -> Void = {}
 
     var body: some View {
         item(NSLocalizedString("Agent's own model", comment: "task size preference"), nil, nil)
-        Section(NSLocalizedString("By size", comment: "task editor: models by the task's size")) {
-            ForEach(TaskSize.allCases, id: \.self) { item(models.label(tool, $0), $0, nil) }
+        if TaskModels.tools.contains(tool) {
+            Section(NSLocalizedString("By size", comment: "task editor: models by the task's size")) {
+                ForEach(TaskSize.allCases, id: \.self) { item(models.label(tool, $0), $0, nil) }
+            }
         }
         ForEach(groups, id: \.place) { g in
             Section(g.name) {
                 ForEach(g.models, id: \.self) { m in item(m, nil, TaskRoute(place: g.place, model: m)) }
                 if g.takesAny {
-                    Button(NSLocalizedString("Other…", comment: "task editor: type a model's name")) { typing = g }
+                    Button(NSLocalizedString("Other…", comment: "task editor: type a model's name")) {
+                        onOther()
+                        typing = g
+                    }
                 }
             }
         }
@@ -2753,7 +2763,7 @@ struct TaskModelItems: View {
 
     private func item(_ name: String, _ s: TaskSize?, _ route: TaskRoute?) -> some View {
         let now = TaskRoute(model)
-        return Toggle(name, isOn: Binding(get: { now == route && (now != nil || size == s) }, set: { _ in
+        return Toggle(name, isOn: Binding(get: { isChosen && now == route && (now != nil || size == s) }, set: { _ in
             size = s
             model = route?.text
         }))
@@ -3577,7 +3587,7 @@ struct TaskEditorSheet: View {
     /// ... and sizes.
     var offersSizes = true
     /// The other sources' models a workspace's tasks can run on.
-    var modelGroups: (Profile) -> [TaskModelGroup] = { $0.taskModelGroups ?? [] }
+    var modelGroups: (Profile) -> [TaskModelGroup]? = { $0.taskModelGroups }
     /// Save with attachment changes — the task, files to attach, attachments
     /// to take off, and what to do once they're saved — instead of `onSave`,
     /// when there are any. nil: attaching isn't offered here (the files
@@ -3597,6 +3607,8 @@ struct TaskEditorSheet: View {
     @State private var editingFolder = false
     /// The source whose model is being typed in.
     @State private var typingModelOf: TaskModelGroup?
+    @State private var typingLeadModelOf: TaskModelGroup?
+    @State private var typingLeadTool = Profile.Tool.claude
     @State private var assigneeQuery = ""
     @FocusState private var titleFocused: Bool
 
@@ -3967,17 +3979,68 @@ struct TaskEditorSheet: View {
     /// The task's own model from another source.
     private var route: TaskRoute? { TaskRoute(task.model) }
 
+    /// Who plans it, and how many agents carry the plan out.
+    private var leadChip: some View {
+        let models = selectedProfile?.models ?? .appDefault
+        let groups = selectedProfile.flatMap(modelGroups) ?? []
+        return optionChip("list.bullet.clipboard", NSLocalizedString("Plan with", comment: "task editor chip"),
+                          task.lead.map { $0.summary(models) }
+                              ?? NSLocalizedString("No one", comment: "task editor chip: no agent plans the task"),
+                          set: task.lead != nil,
+                          help: NSLocalizedString("A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review.", comment: "task editor")) {
+            Toggle(NSLocalizedString("No one", comment: "task editor chip: no agent plans the task"),
+                   isOn: Binding(get: { task.lead == nil }, set: { _ in task.lead = nil }))
+            Section(NSLocalizedString("Planner", comment: "task editor: the agent that plans")) {
+                ForEach(toolChoices) { spec in
+                    if TaskModels.routed.contains(spec.tool) {
+                        Menu(spec.tool.displayName) {
+                            TaskModelItems(tool: spec.tool, models: models, groups: groups,
+                                           size: leadBinding(spec.tool, \.size), model: leadBinding(spec.tool, \.model),
+                                           typing: $typingLeadModelOf, isChosen: task.lead?.tool == spec.tool,
+                                           onOther: { typingLeadTool = spec.tool })
+                        }
+                    } else {
+                        Toggle(spec.tool.displayName, isOn: Binding(
+                            get: { task.lead?.tool == spec.tool },
+                            set: { _ in task.lead = TaskLead(tool: spec.tool, helpers: task.lead?.helpers) }))
+                    }
+                }
+            }
+            if task.lead != nil {
+                Picker(NSLocalizedString("Agents at once", comment: "task editor: how many carry the plan out"),
+                       selection: Binding(get: { task.lead?.atOnce ?? 2 }, set: { task.lead?.helpers = $0 })) {
+                    ForEach(TaskLead.choices, id: \.self) { Text("\($0)").tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .modifier(TypedTaskModel(source: $typingLeadModelOf, size: leadBinding(typingLeadTool, \.size),
+                                 model: leadBinding(typingLeadTool, \.model)))
+    }
+
+    /// A planner's model: setting one makes `tool` the planner.
+    private func leadBinding<V>(_ tool: Profile.Tool, _ path: WritableKeyPath<TaskLead, V?>) -> Binding<V?> {
+        Binding(get: { task.lead?.tool == tool ? task.lead?[keyPath: path] : nil }, set: {
+            if task.lead?.tool != tool { task.lead = TaskLead(tool: tool, helpers: task.lead?.helpers) }
+            task.lead?[keyPath: path] = $0
+        })
+    }
+
     /// How the task runs, and how it leaves review once approved.
     @ViewBuilder private var optionsList: some View {
-        if offersSizes, TaskModels.tools.contains(task.tool) {
+        if offersSizes, TaskModels.routed.contains(task.tool) {
             let models = selectedProfile?.models ?? .appDefault
             optionChip("sparkles", NSLocalizedString("Model", comment: "task editor chip"),
                        TaskModelItems.value(task.size, task.model, tool: task.tool, models: models),
                        set: route != nil || task.size != nil,
                        help: NSLocalizedString("The model this task's agent runs on. The workspace's other agents keep theirs. A task under way changes model the next time it's given something to do.", comment: "task editor")) {
-                TaskModelItems(tool: task.tool, models: models, groups: selectedProfile.map(modelGroups) ?? [],
+                TaskModelItems(tool: task.tool, models: models, groups: selectedProfile.flatMap(modelGroups) ?? [],
                                size: $task.size, model: $task.model, typing: $typingModelOf)
             }
+        }
+        if offersSizes, decidedByAssignee == nil, task.parentTaskID == nil, task.stage == .backlog,
+           selectedProfile.flatMap(modelGroups) != nil {
+            leadChip
         }
         if offersBudgets {
             optionChip("dollarsign.circle", NSLocalizedString("Budget", comment: "task budget preference"),

@@ -5306,3 +5306,9 @@
 "Change Model" = "更换模型";
 "Go on free on %@" = "用 %@ 免费继续";
 "The agent keeps the conversation. It changes model the next time it's given something to do." = "智能体会保留对话，并在下次收到工作时切换模型。";
+"Plan with" = "规划者";
+"No one" = "无";
+"Planner" = "规划者";
+"Agents at once" = "同时运行的智能体";
+"A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "由强大的智能体规划任务并拆分为多个阶段；任务自己的智能体（更便宜）同时执行其中几个。每个阶段都会进入审核。";
+"%1$@, %2$d helpers" = "%1$@，%2$d 个助手";

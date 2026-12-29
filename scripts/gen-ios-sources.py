@@ -48,6 +48,7 @@ SHARED = [
     "TaskBudget.swift",         # a task's budget (CodingTasks)
     "TaskSize.swift",           # and its size
     "TaskRoute.swift",          # or a model of another source
+    "TaskLead.swift",           # and who plans it
     "ModelUsage.swift",         # its tokens
     "ModelPrices.swift",        # and dollars
     "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)

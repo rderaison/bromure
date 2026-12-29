@@ -5306,3 +5306,9 @@
 "Change Model" = "モデルを変更";
 "Go on free on %@" = "%@ で無料で続ける";
 "The agent keeps the conversation. It changes model the next time it's given something to do." = "会話はそのまま引き継がれます。次に作業を渡されたときにモデルが切り替わります。";
+"Plan with" = "計画担当";
+"No one" = "なし";
+"Planner" = "計画担当";
+"Agents at once" = "同時に動くエージェント";
+"A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "高性能なエージェントがタスクを計画してフェーズに分け、より安価なタスク自身のエージェントが複数同時に実行します。各フェーズはレビューに進みます。";
+"%1$@, %2$d helpers" = "%1$@、補助 %2$d";

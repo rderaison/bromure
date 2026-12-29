@@ -33,7 +33,9 @@ extension CodingTaskEngine {
     /// A task just reached Review: check it, when that's on. Its checkout
     /// may still be on its way (looked up after the move).
     func reachedReview(_ taskID: UUID) {
-        guard let t = store.task(taskID), t.stage == .testing, wantsCheck(t) else { return }
+        guard let t = store.task(taskID), t.stage == .testing else { return }
+        if t.parentTaskID != nil { pumpQueue() }   // a helper is free
+        guard wantsCheck(t) else { return }
         beginCheck(taskID)
     }
 
@@ -67,9 +69,13 @@ extension CodingTaskEngine {
         store.mutate(taskID) { $0.check = nil }   // ends the run (`onCheckDropped`)
     }
 
+    private func lead(of t: CodingTask) -> TaskLead? { t.parentTaskID.flatMap { store.task($0)?.lead } }
+
     private func beginCheck(_ taskID: UUID) {
         guard let t = store.task(taskID), t.check?.phase != .running else { return }
-        let able = Self.checkers(writer: t.tool, configured: delegate?.readyAgents(for: t.profileID) ?? [])
+        var able = Self.checkers(writer: t.tool, configured: delegate?.readyAgents(for: t.profileID) ?? [])
+        // A led task's phase: its lead looks at it first.
+        if let lead = lead(of: t), let i = able.firstIndex(of: lead.tool) { able.insert(able.remove(at: i), at: 0) }
         let run = TaskCheck(phase: .running, runID: UUID(), checker: (able.first ?? t.tool).rawValue,
                             startedAt: Date(), sentBack: t.check?.sentBack ?? 0)
         store.mutate(taskID) { $0.check = run }

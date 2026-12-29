@@ -7,6 +7,7 @@ import { useEditor } from '../ctx';
 import { PROFILE_COLORS, capitalize, val } from '../model';
 import { Caption, CaptionTertiary, InfoTip } from '../ui';
 import { CHECK_EXPLANATION, choiceOf, onOff } from '../../boards/check';
+import { groupsOf, routeText } from '../../boards/taskModel';
 import { SIZED_TOOLS, SIZES, SIZE_EXPLANATION, setTemplateModel, sizeLabel, templateModel } from '../../boards/sizes';
 import { toolName } from '../../boards/model';
 
@@ -39,7 +40,7 @@ export function GRow({ label, children, help, tall }: { label: React.ReactNode; 
 }
 
 export function GeneralPane() {
-  const { doc, set, isTemplate, appTaskFinish, appTaskCheck, siblings } = useEditor();
+  const { doc, set, host, isTemplate, appTaskFinish, appTaskCheck, siblings } = useEditor();
   const taskCheck = choiceOf(doc.taskCheck);
   const taskFinish = doc.taskFinish as string | undefined;
   const reach = doc.agentReach as string[] | null | undefined;
@@ -88,6 +89,10 @@ export function GeneralPane() {
         </GRow>
         {/* ProfileEditorView.taskModelRows: the app's choice, in Preferences
             only — which model each task size means, by agent. */}
+        {isTemplate && <datalist id="ed-task-models">
+          {(groupsOf((host as any).state?.workspaces?.[0]) ?? []).flatMap(g => g.models.map(model =>
+            <option key={g.place + model} value={routeText({ place: g.place, model })}>{`${model} · ${g.name}`}</option>))}
+        </datalist>}
         {isTemplate && SIZED_TOOLS.map(tool => (
           <GRow key={tool} tall label={<span className="ed-grow-labelrow">Task sizes: {toolName(tool)}<InfoTip text={SIZE_EXPLANATION} /></span>}>
             <span className="ed-gsizes">
@@ -96,7 +101,7 @@ export function GeneralPane() {
               {SIZES.map(size => (
                 <label key={size} className="ed-gsize-cell">
                   <span className="ed-gsize-caption">{sizeLabel(size)}</span>
-                  <input className="ed-gsize" spellCheck={false} placeholder="Agent's own model"
+                  <input className="ed-gsize" spellCheck={false} placeholder="Agent's own model" list="ed-task-models"
                          aria-label={`${toolName(tool)}, ${sizeLabel(size)}`} value={templateModel(doc.taskModels, tool, size)}
                          onChange={e => set('taskModels', setTemplateModel(doc.taskModels, tool, size, e.target.value))} />
                 </label>

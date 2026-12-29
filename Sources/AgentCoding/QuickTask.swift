@@ -39,7 +39,7 @@ final class QuickTaskPanel {
         /// Its board has task budgets and sizes (an older host doesn't).
         var hasBudgets = true
         /// The other sources' models its tasks can run on.
-        var modelGroups: (Profile) -> [TaskModelGroup] = { $0.taskModelGroups ?? [] }
+        var modelGroups: (Profile) -> [TaskModelGroup]? = { $0.taskModelGroups }
         let choices: TaskAssigneeChoices
         /// The session in front of the user there, if any.
         let current: AgentSession?
@@ -191,9 +191,9 @@ final class QuickTaskPanel {
         }
     }
 
-    static func editorModelGroups(_ targets: [Target]) -> (Profile) -> [TaskModelGroup] {
+    static func editorModelGroups(_ targets: [Target]) -> (Profile) -> [TaskModelGroup]? {
         { p in
-            guard let t = targets.first(where: { $0.profile(p.id) != nil }), let real = t.profile(p.id) else { return [] }
+            guard let t = targets.first(where: { $0.profile(p.id) != nil }), let real = t.profile(p.id) else { return nil }
             return t.modelGroups(real)
         }
     }
@@ -409,7 +409,7 @@ struct QuickTaskView: View {
     let profiles: [Profile]
     var toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil
     var offersBudgets = true
-    var modelGroups: (Profile) -> [TaskModelGroup] = { _ in [] }
+    var modelGroups: (Profile) -> [TaskModelGroup]? = { _ in nil }
     let profileID: UUID
     let tool: Profile.Tool
     var onAdd: (String, String, TaskAssignment?, Bool) -> Void
@@ -434,7 +434,7 @@ struct QuickTaskView: View {
          initialAssignment: TaskAssignment?,
          profiles: [Profile] = [], toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil,
          offersBudgets: Bool = true,
-         modelGroups: @escaping (Profile) -> [TaskModelGroup] = { _ in [] },
+         modelGroups: @escaping (Profile) -> [TaskModelGroup]? = { _ in nil },
          profileID: UUID = UUID(), tool: Profile.Tool = .claude,
          onAdd: @escaping (String, String, TaskAssignment?, Bool) -> Void,
          onAddTask: @escaping (CodingTask) -> Void = { _ in },

@@ -46,13 +46,16 @@ export function modelsOf(ws: unknown): Models | undefined {
 export function modelFor(models: Models, tool: string, size: TaskSize): string | undefined {
   if (!(SIZED_TOOLS as readonly string[]).includes(tool)) return undefined;
   const m = models[tool]?.[size];
-  return isModel(m) ? m : undefined;
+  return isModel(m) || isRoute(m) ? m : undefined;
 }
+/** A size can mean another source's model (taskModel.ts `routeOf`). */
+const isRoute = (m: unknown): m is string => typeof m === 'string' && /^@[a-z]{1,20}:[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(m);
+const shown = (m: string) => isRoute(m) ? m.slice(m.indexOf(':') + 1) : m;
 
 /** "Small (haiku)"; without a model, the size alone. */
 export const sizeChoiceLabel = (models: Models, tool: string, s: TaskSize) => {
   const m = modelFor(models, tool, s);
-  return m ? `${sizeLabel(s)} (${m})` : sizeLabel(s);
+  return m ? `${sizeLabel(s)} (${shown(m)})` : sizeLabel(s);
 };
 
 /** Whether the editor offers a Size menu: the host has sizes, and the
@@ -73,7 +76,7 @@ export function cheaper(t: CodingTask, models: Models | undefined): Choice | nul
   const cur = sizeOf(t);
   const s = cur == null ? 'medium' : smaller(cur);
   const m = s && modelFor(models, t.tool, s);
-  return s && m && m !== t.launchedModel ? { size: s, model: m } : null;
+  return s && m && m !== t.launchedModel ? { size: s, model: shown(m) } : null;
 }
 
 /** TaskModels.stronger: a size up for a task whose checks used up their
@@ -85,7 +88,7 @@ export function stronger(t: CodingTask, models: Models | undefined): Choice | nu
   const cur = sizeOf(t);
   const s = cur && larger(cur);
   const m = s && modelFor(models, t.tool, s);
-  return s && m && m !== t.launchedModel ? { size: s, model: m } : null;
+  return s && m && m !== t.launchedModel ? { size: s, model: shown(m) } : null;
 }
 
 /** What an editor save sends for the size: a new task carries it in its
@@ -93,14 +96,18 @@ export function stronger(t: CodingTask, models: Models | undefined): Choice | nu
  *  (against the copy the editor opened) goes to the size route. A host
  *  without sizes gets neither. */
 export function sizeSave(draft: CodingTask, base: CodingTask, isNew: boolean, hasSizes: boolean):
-  { doc: CodingTask; set: { size?: TaskSize } | null } {
-  const { size: _s, ...doc } = draft;
-  void _s;
-  const want = sizeOf(draft);
+  { doc: CodingTask; set: { size?: TaskSize; model?: string } | null } {
+  const { size: _s, model: _m, ...doc } = draft;
+  void _s; void _m;
+  // Another source's model wins over a size, as on the host.
+  const model = isRoute(draft.model) ? draft.model : undefined;
+  const want = model ? undefined : sizeOf(draft);
   if (!hasSizes) return { doc: doc as CodingTask, set: null };
-  if (isNew) return { doc: (want ? { ...doc, size: want } : doc) as CodingTask, set: null };
-  if (want === sizeOf(base)) return { doc: doc as CodingTask, set: null };
-  return { doc: doc as CodingTask, set: want ? { size: want } : {} };
+  const chosen = model ? { model } : want ? { size: want } : {};
+  if (isNew) return { doc: { ...doc, ...chosen } as CodingTask, set: null };
+  const was = isRoute(base.model) ? base.model : undefined;
+  if (model === was && (model || want === sizeOf(base))) return { doc: doc as CodingTask, set: null };
+  return { doc: doc as CodingTask, set: chosen };
 }
 
 /** Preferences › Task sizes: the field's value (what's chosen, else the

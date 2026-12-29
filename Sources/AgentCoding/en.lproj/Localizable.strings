@@ -4921,3 +4921,9 @@
 "Change Model" = "Change Model";
 "Go on free on %@" = "Go on free on %@";
 "The agent keeps the conversation. It changes model the next time it's given something to do." = "The agent keeps the conversation. It changes model the next time it's given something to do.";
+"Plan with" = "Plan with";
+"No one" = "No one";
+"Planner" = "Planner";
+"Agents at once" = "Agents at once";
+"A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review." = "A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review.";
+"%1$@, %2$d helpers" = "%1$@, %2$d helpers";

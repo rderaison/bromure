@@ -5974,7 +5974,50 @@ def _task_model(tool, model, branch):
                 + p + "env_key=BROMURE_TASK_KEY"
                 + (" -c model_context_window=%d" % context if context > 0 else "")
                 + " --model " + name), {"BROMURE_TASK_KEY": key}
+    if tool == "omp":
+        provider = _omp_task_provider(name, key, base, context)
+        if not provider:
+            return None
+        # Every role, so none falls back to a paid model.
+        return "".join(" --%s %s/%s" % (role, provider, name)
+                       for role in ("model", "smol", "slow", "plan")), {"BROMURE_TASK_KEY": key}
     return None
+
+
+@_config_locked
+def _omp_task_provider(name, key, base, context):
+    """A provider of its own for a task's model in omp's models.yml (omp takes
+    none from flags or variables). Outside the block the launcher rewrites, so
+    it's kept, and enabled, like one of the user's. Returns its name."""
+    provider = "bromure-task-" + key.split("-")[2][:12]
+    path = os.path.join(HOME, ".omp", "agent", "models.yml")
+    begin, end = "  # >>> " + provider, "  # <<< " + provider
+    block = [begin, "  %s:" % provider, "    api: openai-completions",
+             '    baseUrl: "%s/v1"' % base, "    apiKey: BROMURE_TASK_KEY", "    models:",
+             '      - id: "%s"' % name, '        name: "%s"' % name]
+    if context > 0:
+        block.append("        contextWindow: %d" % context)
+    block.append(end)
+    try:
+        lines = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        if begin in lines and end in lines[lines.index(begin):]:
+            at = lines.index(begin)
+            del lines[at:lines.index(end, at) + 1]
+        at = next((i for i, l in enumerate(lines) if l.rstrip() in ("providers:", "providers: {}")), None)
+        if at is None:
+            lines.append("providers:")
+            at = len(lines) - 1
+        lines[at] = "providers:"
+        lines[at + 1:at + 1] = block
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _replace_file(path, "\n".join(lines) + "\n")
+    except (OSError, ValueError) as e:
+        log("worktree", "omp task provider write failed:", e)
+        return ""
+    return provider
 
 
 def _task_model_file(branch):
@@ -6176,7 +6219,7 @@ def _seed_question_hooks():
         log("plan", "question hook seeding failed: %s" % e)
 
 
-def _plan_tab(cwd, slug, display, tool, prompt_b64):
+def _plan_tab(cwd, slug, display, tool, prompt_b64, model=""):
     """Planning interview for a coding-board task: runs IN the task's
     configured directory — no worktree. Planning writes no code, and the
     agent must see the tree exactly as the user left it (uncommitted work
@@ -6201,7 +6244,12 @@ def _plan_tab(cwd, slug, display, tool, prompt_b64):
     except OSError:
         pass
     env = {"BROMURE_AC_WT_TOOL": tool, "BROMURE_AC_WT_PROMPT": prompt_b64}
-    flags = _YOLO_FLAGS.get(tool, "") + _task_mcp_setup(branch, tool, cwd)
+    run_on = _task_model(tool, model, branch)
+    if run_on is None:
+        worktree_err("plan: this workspace can't use the model it was given")
+        return
+    env.update(run_on[1])
+    flags = _YOLO_FLAGS.get(tool, "") + run_on[0] + _task_mcp_setup(branch, tool, cwd)
     if flags:
         env["BROMURE_AC_WT_FLAGS"] = flags
     if _YOLO_FLAGS.get(tool):
@@ -6285,7 +6333,7 @@ def _plan_claude_sdk_ready():
 _PLAN_DRIVER_TOOLS = ("claude", "codex", "grok")
 
 
-def _plan_stream(cwd, slug, display, tool, prompt_b64):
+def _plan_stream(cwd, slug, display, tool, prompt_b64, model=""):
     """Planning interview over the plan-stream driver: a headless process
     that runs the agent's machine protocol and emits normalized NDJSON to
     the host on vsock 5832 — no tmux window, no transcript scraping. Any
@@ -6301,16 +6349,16 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
         # No machine-protocol driver for this agent (kimi, omp): the
         # visible tmux planning session works for every agent.
         log("plan", "no plan driver for %s — tmux planning session" % tool)
-        _plan_tab(cwd, slug, display, tool, prompt_b64)
+        _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     if not os.path.exists(_PLAN_DRIVER) or not shutil.which(tool):
         log("plan", "driver or %s binary missing — tmux fallback" % tool)
-        _plan_tab(cwd, slug, display, tool, prompt_b64)
+        _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     if tool == "claude":
         if not shutil.which("node") or not _plan_claude_sdk_ready():
             log("plan", "claude driver deps missing — tmux fallback")
-            _plan_tab(cwd, slug, display, tool, prompt_b64)
+            _plan_tab(cwd, slug, display, tool, prompt_b64, model)
             return
         # Board MCP config the node driver loads (claude branch of
         # _task_mcp_setup; the returned CLI flag is irrelevant here).
@@ -6319,6 +6367,23 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
     if tool == "grok":
         # Grok's folder trust also gates project-scope MCP servers.
         _pretrust(tool, cwd)
+    run_on = _task_model(tool, model, branch)
+    if run_on is None:
+        worktree_err("plan: this workspace can't use the model it was given")
+        return
+    # The driver starts the agent: its model goes there as variables, set
+    # after the workspace's own.
+    run_env = dict(run_on[1])
+    if tool == "claude" and model:
+        try:
+            with open(_task_model_file(branch), encoding="utf-8") as f:
+                run_env.update(json.load(f)["env"])
+        except (OSError, ValueError, KeyError):
+            pass
+        if run_on[0]:
+            run_env["BROMURE_PLAN_MODEL"] = run_on[0].split()[-1]
+    elif tool == "codex" and run_on[0]:
+        run_env["BROMURE_PLAN_FLAGS"] = run_on[0].replace(" --model ", " -c model=")
     logf = None
     try:
         logf = open(os.path.join(OUTBOX, "plan-driver.log"), "a")
@@ -6336,6 +6401,7 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
             ["bash", "-c",
              "for f in %s/proxy.env %s/api_key.env; do " % (META, META) +
              'if [ -r "$f" ]; then set -a; . "$f"; set +a; fi; done; '
+             "".join("export %s=%s; " % (k, shlex.quote(v)) for k, v in run_env.items()) +
              'exec python3 "$@"', "plan-driver",
              _PLAN_DRIVER, tool, branch, cwd, prompt_b64],
             cwd=cwd, stdin=_DEVNULL,
@@ -6344,7 +6410,7 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
         if logf:
             logf.close()
         log("plan", "driver spawn failed (%s) — tmux fallback" % e)
-        _plan_tab(cwd, slug, display, tool, prompt_b64)
+        _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     if logf:
         logf.close()   # the child holds its own copy of the fd
@@ -6384,9 +6450,9 @@ def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base="",
         # the vsock 5832 listener; without it (old host) plans keep the
         # tmux transcript path.
         if os.path.exists(_PLAN_STREAM_FLAG):
-            _plan_stream(cwd, slug, display, tool, prompt_b64)
+            _plan_stream(cwd, slug, display, tool, prompt_b64, model)
         else:
-            _plan_tab(cwd, slug, display, tool, prompt_b64)
+            _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     root = _worktree_main_root(cwd) if os.path.isdir(cwd) else None
     if mode == "task" and root == os.path.expanduser("~"):
