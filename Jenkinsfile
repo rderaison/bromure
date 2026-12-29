@@ -12,6 +12,11 @@ pipeline {
             choices: ['stable', 'beta'],
             description: 'Appcast channel the release is published on. Only used when PUSH_RELEASE is checked.'
         )
+        booleanParam(
+            name: 'GITHUB_RELEASE',
+            defaultValue: true,
+            description: 'With PUSH_RELEASE on the stable channel: also create the vX.Y.Z GitHub release (tagged at this build\'s commit) and attach the DMG, so the Releases page lists every version the updater ships. Notes of an existing release are kept. Needs the GITHUB_RELEASE_TOKEN credential (Contents read & write).'
+        )
     }
 
     environment {
@@ -91,6 +96,33 @@ pipeline {
                             --channel "${RELEASE_CHANNEL}" \
                             --min-system-version "14.0"
                     '''
+                }
+            }
+        }
+
+        // The updater reads the appcast, but the GitHub Releases page was
+        // filled in by hand and fell behind it (issue #75). Runs after the
+        // appcast push and never fails the build: the release is already
+        // live for users, so a GitHub hiccup only marks the build unstable
+        // and the stage can be re-run (it is idempotent).
+        stage('GitHub Release') {
+            when { expression { return params.PUSH_RELEASE && params.GITHUB_RELEASE && params.RELEASE_CHANNEL == 'stable' } }
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                    withCredentials([
+                        string(credentialsId: 'GITHUB_RELEASE_TOKEN', variable: 'GITHUB_TOKEN')
+                    ]) {
+                        sh '''
+                            set -euo pipefail
+                            node tools/github-release.mjs \
+                                --repo rderaison/bromure \
+                                --file "${WORKSPACE}/Bromure-${BROMURE_VERSION}.dmg" \
+                                --version "${BROMURE_VERSION}" \
+                                --commit "${GIT_COMMIT}" \
+                                --tag-prefix v \
+                                --name-prefix "Bromure Web Browser"
+                        '''
+                    }
                 }
             }
         }
