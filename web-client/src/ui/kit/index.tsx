@@ -168,36 +168,56 @@ export function useMenu() {
 }
 
 function MenuView({ state, close }: { state: MenuState; close: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ x: state.x, y: state.y });
-  useLayoutEffect(() => {
-    const el = ref.current; if (!el) return;
-    const r = el.getBoundingClientRect();
-    setPos({ x: Math.max(4, Math.min(state.x, window.innerWidth - r.width - 4)),
-             y: Math.max(4, Math.min(state.y, window.innerHeight - r.height - 4)) });
-  }, [state]);
   useEffect(() => {
-    const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) close(); };
+    const onDown = (e: MouseEvent) => { if (!(e.target as Element | null)?.closest?.('.menu')) close(); };
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
     setTimeout(() => window.addEventListener('mousedown', onDown), 0);
     window.addEventListener('keydown', onKey);
     window.addEventListener('blur', close);
     return () => { window.removeEventListener('mousedown', onDown); window.removeEventListener('keydown', onKey); window.removeEventListener('blur', close); };
   }, [close]);
-  return createPortal(
-    <div ref={ref} className="menu" style={{ left: pos.x, top: pos.y, minWidth: state.minWidth }} onContextMenu={e => e.preventDefault()}>
+  return <MenuPane state={state} close={close} />;
+}
+
+/** One menu; an item's submenu opens beside it, on hover or click. */
+function MenuPane({ state, close, beside }: { state: MenuState; close: () => void; beside?: DOMRect }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [pos, setPos] = useState({ x: state.x, y: state.y });
+  const [sub, setSub] = useState<{ index: number; from: DOMRect; state: MenuState } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current; if (!el) return;
+    const r = el.getBoundingClientRect();
+    // No room to the right of its item: on the left.
+    const x = beside && state.x + r.width + 4 > window.innerWidth ? beside.left - r.width + 2 : state.x;
+    setPos({ x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
+             y: Math.max(4, Math.min(state.y, window.innerHeight - r.height - 4)) });
+  }, [state, beside]);
+  const openSub = (index: number, it: MenuItem, el: HTMLElement) => {
+    if (sub?.index === index) return;
+    if (!it.submenu || it.disabled) { setSub(null); return; }
+    const from = el.getBoundingClientRect();
+    setSub({ index, from, state: { x: from.right - 2, y: from.top - 5, items: it.submenu } });
+  };
+  return <>{createPortal(
+    <div ref={ref} className="menu" style={{ left: pos.x, top: pos.y, minWidth: state.minWidth }} onContextMenu={e => e.preventDefault()}
+         onScroll={() => setSub(null)}>
       {state.items.map((it, i) => it.separator ? <div key={i} className="menu-sep" />
         : it.header ? <div key={i} className="menu-header">{it.header}</div>
         : (
-          <div key={i} className={cx('menu-item', it.disabled && 'disabled', it.destructive && 'destructive')}
-               onMouseUp={() => { if (it.disabled) return; close(); it.action?.(); }}>
+          <div key={i} className={cx('menu-item', it.disabled && 'disabled', it.destructive && 'destructive', sub?.index === i && 'open')}
+               aria-haspopup={it.submenu ? 'menu' : undefined}
+               onMouseEnter={e => openSub(i, it, e.currentTarget)}
+               onMouseUp={e => { if (it.disabled) return; if (it.submenu) { openSub(i, it, e.currentTarget); return; } close(); it.action?.(); }}>
             {state.items.some(x => x.checked !== undefined) && <span className="menu-check">{it.checked ? <SF name="checkmark" size={11} weight={700} /> : null}</span>}
             {it.icon && <SF name={it.icon} size={14} />}
             <span>{it.label}</span>
             {it.shortcut && <span className="menu-shortcut">{it.shortcut}</span>}
+            {it.submenu && <span className="menu-shortcut"><SF name="chevron.right" size={9} weight={700} /></span>}
           </div>
         ))}
-    </div>, document.body);
+    </div>, document.body)}
+    {sub && <MenuPane key={sub.index} state={sub.state} beside={sub.from} close={close} />}
+  </>;
 }
 
 // ── Popover ───────────────────────────────────────────────────────────────
