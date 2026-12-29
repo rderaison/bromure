@@ -1726,10 +1726,22 @@ struct ProfileEditorView: View {
         }
     }
 
+    /// The machine's other sources of models, for the sizes.
+    private var taskModelGroups: [TaskModelGroup] {
+        #if os(macOS)
+        if let remote = localModelsRemoteAny as? RemoteModelBackend { return remote.taskModelGroups() }
+        return TaskRoute.groups(ModelSettingsStore.shared.settings)
+        #else
+        return []
+        #endif
+    }
+
     /// The model each task size means: the app's choice, in Preferences.
     @ViewBuilder
     private var taskModelRows: some View {
-        if draft.id == ProfileStore.templateID { TaskModelRows(chosen: $draft.taskModels) }
+        if draft.id == ProfileStore.templateID {
+            TaskModelRows(chosen: $draft.taskModels, groups: taskModelGroups)
+        }
     }
 
     /// How much Kimi Code asks before acting in this workspace. Never Ask
@@ -5736,6 +5748,8 @@ struct RemoteModelBackend {
     /// `scope`: the configuration being tested, whose stored key a redacted
     /// one stands for.
     var probeServer: (_ baseURL: String, _ apiKey: String?, _ scope: EngineProbeScope) async throws -> [String]
+    /// The models its tasks can run on besides the agents' own.
+    var taskModelGroups: () -> [TaskModelGroup] = { [] }
 }
 
 /// A custom-server probe that failed on the remote (its reason, verbatim).
@@ -8003,6 +8017,8 @@ struct InfoTip: View {
 /// Preferences' rows for the model each task size means, one per agent.
 struct TaskModelRows: View {
     @Binding var chosen: [String: [String: String]]?
+    /// Models of other sources a size can mean too.
+    var groups: [TaskModelGroup] = []
 
     var body: some View {
         ForEach(TaskModels.tools, id: \.self) { tool in
@@ -8012,11 +8028,21 @@ struct TaskModelRows: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(size.label).font(.system(size: 10)).foregroundStyle(.secondary)
                                 .accessibilityHidden(true)
-                            TextField(size.label, text: model(tool, size),
-                                      prompt: Text(NSLocalizedString("Agent's own model", comment: "task size preference")))
-                                .labelsHidden()
-                                .textFieldStyle(.roundedBorder)
-                                .multilineTextAlignment(.leading)
+                            HStack(spacing: 2) {
+                                if let r = TaskRoute(model(tool, size).wrappedValue) {
+                                    Text(r.model).font(.system(size: 12)).lineLimit(1).truncationMode(.middle)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .help(r.model)
+                                        .frame(height: 22)
+                                } else {
+                                    TextField(size.label, text: model(tool, size),
+                                              prompt: Text(NSLocalizedString("Agent's own model", comment: "task size preference")))
+                                        .labelsHidden()
+                                        .textFieldStyle(.roundedBorder)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                if !groups.isEmpty { sources(tool, size) }
+                            }
                         }
                         .frame(width: 125)
                     }
@@ -8028,6 +8054,28 @@ struct TaskModelRows: View {
                 }
             }
         }
+    }
+
+    /// Another source's model for a size, or back to a name typed in.
+    private func sources(_ tool: Profile.Tool, _ size: TaskSize) -> some View {
+        Menu {
+            Button(TaskModels.defaults[tool.rawValue]?[size.rawValue]
+                   ?? NSLocalizedString("Agent's own model", comment: "task size preference")) {
+                model(tool, size).wrappedValue = TaskModels.defaults[tool.rawValue]?[size.rawValue] ?? ""
+            }
+            ForEach(groups, id: \.place) { g in
+                Section(g.name) {
+                    ForEach(g.models, id: \.self) { m in
+                        Button(m) { model(tool, size).wrappedValue = TaskRoute(place: g.place, model: m)?.text ?? "" }
+                    }
+                }
+            }
+        } label: { Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)) }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel(NSLocalizedString("Other models", comment: "task size preference: menu"))
     }
 
     private func model(_ tool: Profile.Tool, _ size: TaskSize) -> Binding<String> {

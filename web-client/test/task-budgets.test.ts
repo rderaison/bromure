@@ -23,8 +23,8 @@ const B = (b: any) => budgetOf(withBudget(b))!;
 
 describe('reading a budget', () => {
   it('takes the host’s figures, tolerating what’s missing', () => {
-    expect(B({ dollars: 5, spend: spend(62_000, 1.24) })).toEqual({ dollars: 5, spent: 1.24, tokens: 62_000, unpricedTokens: 0, stopped: false, uncounted: false });
-    expect(B({ dollars: 5 })).toEqual({ dollars: 5, spent: 0, tokens: 0, unpricedTokens: 0, stopped: false, uncounted: false });
+    expect(B({ dollars: 5, spend: spend(62_000, 1.24) })).toEqual({ dollars: 5, spent: 1.24, tokens: 62_000, unpricedTokens: 0, stopped: false, uncounted: false, free: false });
+    expect(B({ dollars: 5 })).toEqual({ dollars: 5, spent: 0, tokens: 0, unpricedTokens: 0, stopped: false, uncounted: false, free: false });
     expect(B({ dollars: 5, spend: { usage: { input: 10, cacheRead: 20, cacheWrite: 30, output: 40, cacheWriteLong: 30 } } }).tokens).toBe(100);
     expect(B({ dollars: 5, stoppedAt: '2026-12-28T01:00:00Z', uncounted: true })).toMatchObject({ stopped: true, uncounted: true });
     expect(B({ dollars: 5, uncounted: 'yes', spend: { dollars: -1 } })).toMatchObject({ uncounted: false, spent: 0 });

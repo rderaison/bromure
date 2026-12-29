@@ -129,9 +129,10 @@ struct ModelSpend: Codable, Equatable, Sendable {
     var unpricedTokens = 0
 
     init() {}
-    init(_ u: ModelUsage, model: String?) {
+    /// `cost`: what its seller said it cost; else by the model's list price.
+    init(_ u: ModelUsage, model: String?, cost: Double? = nil) {
         usage = u
-        if let p = model.flatMap(ModelPrice.of) { dollars = p.cost(u) } else { unpricedTokens = u.total }
+        if let cost { dollars = cost } else if let p = model.flatMap(ModelPrice.of) { dollars = p.cost(u) } else { unpricedTokens = u.total }
     }
 
     var isEmpty: Bool { usage.isEmpty }

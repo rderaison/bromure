@@ -30,6 +30,8 @@ struct ModelUsageMeter {
     private(set) var model: String?
     private(set) var usage = ModelUsage()
     private(set) var sawUsage = false
+    /// What the seller says it cost, in dollars (OpenRouter does).
+    private(set) var cost: Double?
 
     private var line = Data()
     /// The line is longer than `maxLine`: skipped to its end.
@@ -92,6 +94,7 @@ struct ModelUsageMeter {
     /// field by field (`message_delta` may name only the output).
     private mutating func take(_ u: [String: Any]) {
         func n(_ d: [String: Any]?, _ k: String) -> Int? { (d?[k] as? NSNumber).map { max(0, $0.intValue) } }
+        if let c = (u["cost"] as? NSNumber)?.doubleValue, c.isFinite, c >= 0 { cost = c }
         if u["prompt_tokens"] != nil || u["input_tokens_details"] != nil {
             // OpenAI: the cached tokens are part of the input.
             let details = u["input_tokens_details"] as? [String: Any] ?? u["prompt_tokens_details"] as? [String: Any]

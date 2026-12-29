@@ -8,11 +8,14 @@ import {
   type TaskBudget, BUDGET_HELP, budgetText, budgetTint, dollarText, fraction, raised, step, unpricedText,
 } from './budget';
 import type { Choice, TaskSize } from './sizes';
+import type { Route } from './taskModel';
 
-export function BudgetLine({ budget: b, onRaise, cheaper, onStop }: {
+export function BudgetLine({ budget: b, onRaise, cheaper, freeModels, onFreeModel, onStop }: {
   budget: TaskBudget; onRaise?: (dollars: number, size?: TaskSize) => void;
   /** A size down it could go on with. */
-  cheaper?: Choice | null; onStop?: () => void;
+  cheaper?: Choice | null;
+  /** Models that cost nothing it could go on with. */
+  freeModels?: Route[]; onFreeModel?: (anchor: DOMRect) => void; onStop?: () => void;
 }) {
   const warn = unpricedText(b);
   return (
@@ -35,6 +38,13 @@ export function BudgetLine({ budget: b, onRaise, cheaper, onStop }: {
         <div className="bd-hrow">
           <Button size="small" className="truncate" title="Go on with a smaller model, which costs less."
                   onClick={e => { e.stopPropagation(); onRaise(raised(b), cheaper.size); }}>Add {dollarText(step(b))} on {cheaper.model}</Button>
+        </div>
+      )}
+      {b.stopped && onFreeModel && !!freeModels?.length && (
+        <div className="bd-hrow">
+          <Button size="small" className="truncate" title="Go on with a model of your own server or this machine, which costs nothing."
+                  onClick={e => { e.stopPropagation(); onFreeModel((e.currentTarget as HTMLElement).getBoundingClientRect()); }}>
+            {freeModels.length === 1 ? `Go on free on ${freeModels[0].model}` : 'Go On for Free…'}</Button>
         </div>
       )}
     </div>

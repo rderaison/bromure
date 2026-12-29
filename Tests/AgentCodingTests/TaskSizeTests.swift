@@ -129,6 +129,10 @@ struct TaskSizeTests {
         #expect(asked.count == 2)
         r.store.mutate(r.id) { $0.launchedModel = "haiku" }
         #expect(await !r.engine.closeForOtherModel(task(), branch: "wt/x"))
+        // Oh My Pi too, which has no sizes.
+        r.store.mutate(r.id) { $0.tool = .omp; $0.launchedModel = nil; $0.model = "@server:q" }
+        #expect(await r.engine.closeForOtherModel(task(), branch: "wt/x"))
+        r.store.mutate(r.id) { $0.tool = .claude; $0.launchedModel = "haiku" }
         // Can't be read: left alone.
         r.engine.setSize(r.id, nil)
         r.host.answer = { _ in "" }

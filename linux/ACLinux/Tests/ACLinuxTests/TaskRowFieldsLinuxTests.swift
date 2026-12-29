@@ -52,11 +52,15 @@ extension DaemonGlobalSuites {
             let host = LinuxSessionHost(daemon: d, stateDir: dir + "/state")
             let before = (TaskChecking.appDefault, TaskModels.appDefault)
             defer { TaskChecking.appDefault = before.0; TaskModels.appDefault = before.1 }
+            // Never turned on here: the default is in UserDefaults, which
+            // the suite's other processes read (TaskCheckTests needs it
+            // off). The save writes the key, off as the template says.
+            UserDefaults.standard.removeObject(forKey: TaskChecking.appDefaultKey)
             var template = host.store.loadTemplate()
-            template.taskCheck = !before.0
+            template.taskCheck = false
             template.taskModels = ["codex": ["large": "gpt-row-test-large"]]
             try host.store.saveTemplate(template)
-            #expect(TaskChecking.appDefault == !before.0)
+            #expect(UserDefaults.standard.object(forKey: TaskChecking.appDefaultKey) as? Bool == false, "written by the save")
             #expect(TaskModels.appDefault.model(.codex, .large) == "gpt-row-test-large")
             await d.shutdown()
         }

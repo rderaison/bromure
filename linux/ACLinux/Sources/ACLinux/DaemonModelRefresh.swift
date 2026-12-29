@@ -32,6 +32,8 @@ extension Daemon {
     /// with the restage (pushLiveCredentials pushes them every time).
     // @port ACAppDelegate.refreshModelsForRunningWorkspaces() h=c64dcbdbe066ff8d @bd69274f
     func refreshModelsForRunningWorkspaces() async {
+        // Where tasks on another source's model go follows the settings too.
+        await MainActor.run { LinuxSessionHost.shared?.registerAllTaskRoutes() }
         for rec in registry.records where live[rec.id] != nil && rec.kube == nil && !rec.managed && rec.registration != true {
             guard let stored = existingProfile(for: rec) else { continue }
             // Fusion's legs and credentials follow the same settings.

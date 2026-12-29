@@ -579,7 +579,8 @@ class CodexDriver(Driver):
         self._q_lock = threading.Lock()
 
     def run(self):
-        argv = ["codex", "app-server"]
+        # The task's model, when it has one (agentd's _plan_stream).
+        argv = ["codex", "app-server"] + os.environ.get("BROMURE_PLAN_FLAGS", "").split()
         if os.path.exists(TASK_MCP_SHIM):
             # Board MCP wiring: same per-invocation `-c` TOML overrides that
             # agentd's _task_mcp_setup uses for `codex exec` — the -c flag is

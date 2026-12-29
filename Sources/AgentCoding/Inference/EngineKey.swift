@@ -83,16 +83,25 @@ enum EngineKey {
         return "brk-\(pid)-\(tag(forCompactID: pid))"
     }
 
+    /// The key of one task's agent, whose requests go to that task's model
+    /// (`TaskRoute.id`) instead of the workspace's.
+    static func forRoute(profileID: UUID, route: String) -> String {
+        let id = compact(profileID) + "-" + route
+        return "brk-\(id)-\(tag(forCompactID: id))"
+    }
+
     /// Validate a guest key; return the profileID it identifies, or nil if it's
     /// malformed or the HMAC tag doesn't verify.
-    static func profileID(forKey key: String) -> UUID? {
-        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "brk" else { return nil }
-        let pid = String(parts[1]), provided = String(parts[2])
-        guard pid.count == 32 else { return nil }
-        let expected = tag(forCompactID: pid)
-        guard constantTimeEqual(provided, expected) else { return nil }
-        return uuid(fromCompact: pid)
+    static func profileID(forKey key: String) -> UUID? { identity(forKey: key)?.profileID }
+
+    /// The same, with the task's route when it's a task's key.
+    static func identity(forKey key: String) -> (profileID: UUID, route: String?)? {
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3 || parts.count == 4, parts[0] == "brk", parts[1].count == 32 else { return nil }
+        let route = parts.count == 4 ? parts[2] : nil
+        let expected = tag(forCompactID: parts[1] + (route.map { "-" + $0 } ?? ""))
+        guard constantTimeEqual(parts[parts.count - 1], expected), let id = uuid(fromCompact: parts[1]) else { return nil }
+        return (id, route)
     }
 
     private static func uuid(fromCompact pid: String) -> UUID? {

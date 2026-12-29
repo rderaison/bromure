@@ -21,12 +21,13 @@ import {
 } from './model';
 import { KanbanColumn, Card, WorkspaceChip, StatusPill, MiniSpinner, PrimaryButton, columnWidth, confirm, useTick } from './kanban';
 import { attachmentsOf, handOverSteps } from './attachments';
-import { TaskEditorSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
+import { TaskEditorSheet, TypedModelSheet, AssignTaskSheet, TaskAnswerSheet, BatchMergeSheet, assigneeChoices } from './TaskSheets';
 import { openTaskReview, openTaskTranscript } from './TaskReview';
 import { checkOf, checkMenuItem, hostChecks } from './check';
 import { CheckLine } from './CheckLine';
 import { runCheck, setBudget, setSize } from './checkActions';
 import { cheaper, stronger, modelsOf, type Choice, type TaskSize } from './sizes';
+import { freeModels, groupsOf, modelMenu, offersModel, pickOf, routeText, type ModelGroup, type Route } from './taskModel';
 import { budgetOf, hostBudgets } from './budget';
 import { BudgetLine } from './BudgetLine';
 import './boards.css';
@@ -56,6 +57,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
   const boardRef = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState(1000);
   const openMenu = useMenu();
+  /** The card whose model is being typed in. */
+  const [typingModel, setTypingModel] = useState<{ id: string; group: ModelGroup; now: string } | null>(null);
 
   useLayoutEffect(() => {
     const el = boardRef.current; if (!el) return;
@@ -135,6 +138,21 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
       else if (step === 'assign' && t.assignment) A.assign(t.id, t.assignment);
       else if (step === 'plan') A.plan(t.id);
     }
+  };
+  /** "Change Model" on a card under way; none when its agent has no choice. */
+  const changeModel = (t: CodingTask): MenuItem[] => {
+    const ws = workspaceOf(st, t.profileID), models = modelsOf(ws);
+    if (!models || !offersModel(models, t.tool) || t.delegationID) return [];
+    return [{ label: 'Change Model', submenu: modelMenu(t.tool, models, groupsOf(ws), pickOf(t),
+      p => setSize(host, t.id, p.size, false, undefined, p.model),
+      (group, now) => setTypingModel({ id: t.id, group, now })) }];
+  };
+  /** Its budget used up: on a model that costs nothing it goes on at once. */
+  const freeChoice = (t: CodingTask) => {
+    const ws = workspaceOf(st, t.profileID), free = freeModels(t, modelsOf(ws), groupsOf(ws));
+    const use = (r: Route) => setSize(host, t.id, undefined, false, undefined, routeText(r));
+    return { freeModels: free, onFreeModel: (at: DOMRect) =>
+      free.length === 1 ? void use(free[0]) : openMenu(at, free.map(r => ({ label: r.model, action: () => use(r) }))) };
   };
   const requestMarkDone = (t: CodingTask) => {
     if (t.stage === 'testing' && isNoCode(t)) { A.markDone(t.id); return; }
@@ -318,9 +336,11 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                                   onMarkDone={() => requestMarkDone(t)} onMoveToReview={() => A.toTesting(t.id)}
                                   onRaiseBudget={hostBudgets(st) ? (d, size) => setBudget(host, t.id, d, undefined, size) : undefined} onStop={() => A.stop(t.id)}
                                   cheaper={cheaper(t, modelsOf(workspaceOf(st, t.profileID)))}
+                                  {...freeChoice(t)}
                                   menu={() => [
                                     { label: 'Open Session', action: () => A.jumpToRun(t) },
                                     t.restartNeeded ? { label: 'Start Over', action: () => A.startOver(t.id) } : { label: 'Restart Session', action: () => A.resume(t.id) },
+                                    ...changeModel(t),
                                     { label: 'Move to Review', action: () => A.toTesting(t.id) },
                                     { label: 'Mark Done', action: () => requestMarkDone(t) },
                                     { label: 'Stop & Return to Backlog', action: () => A.stop(t.id) },
@@ -350,6 +370,7 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
                 if (t.landing?.phase === 'needsYou') m.push({ label: 'Retry Landing', action: () => A.retryLanding(t.id) });
                 const check = checkMenuItem(t, hostChecks(host, st));
                 if (check) m.push({ label: check.label, action: () => runCheck(host, t.id, check.run) });
+                if (landable) m.push(...changeModel(t));
                 if (landable) m.push({ label: 'Mark Done', action: () => requestMarkDone(t) });
                 if (batchable(t)) m.push({ label: selReview.has(t.id) ? 'Deselect' : 'Select for a Batch Merge', action: () => toggle(selReview, t.id, setSelReview) });
                 if (!isNoCode(t) && !isLocating(t) && landable) m.push({ label: `Merge into ${landingTarget(t) ?? 'parent'}…`, action: () => A.merge(t.id) });
@@ -390,6 +411,8 @@ export function TaskBoardView({ host, newTaskToken }: { host: RemoteHost; newTas
         </div>
       </div>
 
+      {typingModel && <TypedModelSheet group={typingModel.group} now={typingModel.now} onClose={() => setTypingModel(null)}
+                                       onUse={m => { setSize(host, typingModel.id, undefined, false, undefined, m); setTypingModel(null); }} />}
       {editing && (
         <TaskEditorSheet host={host} st={st} task={editing.task} isNew={editing.isNew} choices={choices}
                          siblings={editing.task.parentTaskID ? tasks.filter(x => x.parentTaskID === editing.task.parentTaskID && x.id !== editing.task.id).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)) : []}
@@ -574,9 +597,10 @@ function PlanCard({ t, n, accent, parentTitle, deps, depsMet, selected, onToggle
   );
 }
 
-function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, onRaiseBudget, cheaper, onStop, menu }: {
+function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMarkDone, onMoveToReview, onRaiseBudget, cheaper, freeModels, onFreeModel, onStop, menu }: {
   t: CodingTask; st: RemoteState; ws: string; accent: string; onOpen: () => void; onResume: () => void; onStartOver: () => void; onMarkDone: () => void;
-  onMoveToReview: () => void; onRaiseBudget?: (dollars: number, size?: TaskSize) => void; cheaper?: Choice | null; onStop?: () => void; menu: () => MenuItem[];
+  onMoveToReview: () => void; onRaiseBudget?: (dollars: number, size?: TaskSize) => void; cheaper?: Choice | null;
+  freeModels?: Route[]; onFreeModel?: (anchor: DOMRect) => void; onStop?: () => void; menu: () => MenuItem[];
 }) {
   const budget = budgetOf(t);
   const usedUp = budget?.stopped === true;
@@ -608,7 +632,7 @@ function InProgressCard({ t, st, ws, accent, onOpen, onResume, onStartOver, onMa
         <div className="bd-card-title">{t.title}</div>
         {t.startedAt && <div className="bd-meta-line"><SF name="clock" size={10.5} /><span className="truncate">started {relNamed(t.startedAt)}</span></div>}
         {t.lastError && <ErrorLine text={t.lastError} />}
-        {budget && <BudgetLine budget={budget} onRaise={onRaiseBudget} cheaper={cheaper} onStop={onStop} />}
+        {budget && <BudgetLine budget={budget} onRaise={onRaiseBudget} cheaper={cheaper} freeModels={freeModels} onFreeModel={onFreeModel} onStop={onStop} />}
         {stoppedWithoutHandIn && (
           <div className="bd-hrow" style={{ gap: 6, alignItems: 'baseline' }}>
             <span className="bd-meta-line" style={{ color: 'var(--orange)', minWidth: 0 }}

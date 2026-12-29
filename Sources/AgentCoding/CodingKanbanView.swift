@@ -455,8 +455,12 @@ struct CodingKanbanView: View {
         /// `size`: and go on with that size's model (nil: as it was).
         var setBudget: ((_ id: UUID, _ dollars: Double?, _ size: TaskSize?) -> Void)? = nil
         /// Set a saved task's size (nil: its agent's own model); `sendBack`:
-        /// and send a reviewed one back to the agent on it.
-        var setSize: ((_ id: UUID, _ size: TaskSize?, _ sendBack: Bool) -> Void)? = nil
+        /// and send a reviewed one back to the agent on it. `model`: one of
+        /// another source instead (`TaskRoute`).
+        var setSize: ((_ id: UUID, _ size: TaskSize?, _ model: String?, _ sendBack: Bool) -> Void)? = nil
+        /// The other sources' models a workspace's tasks can run on.
+        /// nil: its host is older, and knows neither those nor planners.
+        var modelGroups: (Profile) -> [TaskModelGroup]? = { $0.taskModelGroups }
         /// Whether this board's host has sizes (a remote one may be older).
         var offersSizes: () -> Bool = { true }
         /// Whether this board's host has budgets (a remote one may be older).
@@ -479,6 +483,8 @@ struct CodingKanbanView: View {
 
     /// The editor sheet's subject: an existing task or a fresh draft.
     @State private var editing: CodingTask?
+    /// A task under way whose model is being changed.
+    @State private var changingModel: CodingTask?
     /// The "who picks this up" sheet's subject.
     @State private var assigning: CodingTask?
     /// Why a save's attachment changes didn't all go.
@@ -578,6 +584,15 @@ struct CodingKanbanView: View {
         // the board was just mounted for it or already on stage.
         .onAppear { consumeNewTaskRequest() }
         .onChange(of: model.newTaskRequested) { _, _ in consumeNewTaskRequest() }
+        .sheet(item: $changingModel) { task in
+            let p = profilesProvider().first { $0.id == task.profileID }
+            TaskModelSheet(task: task, models: p?.models ?? .appDefault, groups: p.flatMap(actions.modelGroups) ?? [],
+                           onCancel: { changingModel = nil },
+                           onUse: { size, model in
+                               actions.setSize?(task.id, size, model, false)
+                               changingModel = nil
+                           })
+        }
         .sheet(item: $editing) { task in
             TaskEditorSheet(
                 task: task,
@@ -612,6 +627,7 @@ struct CodingKanbanView: View {
                 offersChecks: actions.offersChecks(),
                 offersBudgets: actions.offersBudgets(),
                 offersSizes: actions.offersSizes(),
+                modelGroups: actions.modelGroups,
                 onSaveAttachments: (actions.takesAttachments() ? actions.saveWithAttachments : nil).map { saveFiles in
                     { saved, add, remove, then in
                         TaskDraftDefaults.remember(saved)
@@ -1083,8 +1099,21 @@ struct CodingKanbanView: View {
 
     /// Likewise its size.
     private func saveSize(of saved: CodingTask, opened: CodingTask) {
-        guard saved.size != opened.size, store.task(saved.id) != nil else { return }
-        actions.setSize?(saved.id, saved.size, false)
+        guard saved.size != opened.size || saved.model != opened.model, store.task(saved.id) != nil else { return }
+        actions.setSize?(saved.id, saved.size, saved.model, false)
+    }
+
+    /// "Change Model…" for a task under way; nil: its agent has no choice.
+    private func changeModelItem(_ task: CodingTask) -> [CardMenuItem.Draft] {
+        guard TaskModels.routed.contains(task.tool), models(for: task) != nil else { return [] }
+        return [.init(title: NSLocalizedString("Change Model…", comment: "task card menu")) { changingModel = task }]
+    }
+
+    /// The models that cost nothing a task out of budget could go on with.
+    private func freeModels(for task: CodingTask) -> [TaskRoute] {
+        guard task.budget?.isStopped == true, TaskModels.routed.contains(task.tool), models(for: task) != nil,
+              let p = profilesProvider().first(where: { $0.id == task.profileID }) else { return [] }
+        return (actions.modelGroups(p) ?? []).filter(\.isFree).flatMap { g in g.models.compactMap { TaskRoute(place: g.place, model: $0) } }
     }
 
     /// The sizes' models where a task runs; nil: its host has no sizes.
@@ -1125,11 +1154,14 @@ struct CodingKanbanView: View {
                     onMoveToReview: { actions.moveToTesting(task.id) },
                     onRaiseBudget: actions.setBudget.map { set in { set(task.id, $0, $1) } },
                     cheaper: models(for: task)?.cheaper(for: task),
+                    freeModels: freeModels(for: task),
+                    onFreeModel: { actions.setSize?(task.id, nil, $0.text, false) },
                     onStop: { actions.stop(task.id) },
                     menu: CardMenuItem.list([
                         .init(title: NSLocalizedString("Open Session", comment: "task card")) {
                             actions.jumpToRun(task)
                         },
+                    ] + changeModelItem(task) + [
                         task.restartNeeded == true
                             ? .init(title: NSLocalizedString("Start Over", comment: "task card")) {
                                 actions.startOver(task.id)
@@ -1234,7 +1266,7 @@ struct CodingKanbanView: View {
                     onAnswer: { await actions.answer(task.id, $0, $1, $2) },
                     attachmentLimit: actions.answerAttachmentLimit,
                     stronger: models(for: task)?.stronger(for: task),
-                    onStronger: actions.setSize.map { set in { set(task.id, $0, true) } },
+                    onStronger: actions.setSize.map { set in { set(task.id, $0, nil, true) } },
                     menu: testingMenu(task))
                     .draggable(task.id.uuidString)
                     .modifier(RemovableCard(title: task.title, stage: task.stage,
@@ -1269,6 +1301,7 @@ struct CodingKanbanView: View {
                         : NSLocalizedString("Check Again", comment: "review card menu")) { check(task.id, true) })
         }
         if landable {
+            d += changeModelItem(task)
             d.append(.init(title: NSLocalizedString("Mark Done", comment: "review")) { requestMarkDone(task) })
         }
         if actions.mergeBatch != nil, batchable(task) {
@@ -2510,6 +2543,9 @@ private struct InProgressTaskCard: View {
     var onRaiseBudget: ((Double, TaskSize?) -> Void)? = nil
     /// A size down it could go on with.
     var cheaper: TaskModels.Choice? = nil
+    /// Models that cost nothing it could go on with.
+    var freeModels: [TaskRoute] = []
+    var onFreeModel: (TaskRoute) -> Void = { _ in }
     var onStop: (() -> Void)? = nil
     /// The card's menu (built by the column: it knows every action).
     var menu: [CardMenuItem] = []
@@ -2607,7 +2643,8 @@ private struct InProgressTaskCard: View {
                             CardErrorLine(text: err)
                         }
                         if let budget = task.budget {
-                            TaskBudgetLine(budget: budget, onRaise: onRaiseBudget, cheaper: cheaper, onStop: onStop)
+                            TaskBudgetLine(budget: budget, onRaise: onRaiseBudget, cheaper: cheaper,
+                                           freeModels: freeModels, onFreeModel: onFreeModel, onStop: onStop)
                         }
                         if stoppedWithoutHandIn, task.budget?.isStopped != true {
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -2689,6 +2726,129 @@ private struct InProgressTaskCard: View {
     }
 }
 
+/// The models a task can run on, as the items of a menu: its agent's own, a
+/// size's, or another source's.
+struct TaskModelItems: View {
+    let tool: Profile.Tool
+    let models: TaskModels
+    let groups: [TaskModelGroup]
+    @Binding var size: TaskSize?
+    @Binding var model: String?
+    /// The source whose model is to be typed in (`TypedTaskModel`).
+    @Binding var typing: TaskModelGroup?
+    /// The agent these are for is the one chosen (a planner's menu has one
+    /// list per agent).
+    var isChosen = true
+    var onOther: () -> Void = {}
+
+    var body: some View {
+        item(NSLocalizedString("Agent's own model", comment: "task size preference"), nil, nil)
+        if TaskModels.tools.contains(tool) {
+            Section(NSLocalizedString("By size", comment: "task editor: models by the task's size")) {
+                ForEach(TaskSize.allCases, id: \.self) { item(models.label(tool, $0), $0, nil) }
+            }
+        }
+        ForEach(groups, id: \.place) { g in
+            Section(g.name) {
+                ForEach(g.models, id: \.self) { m in item(m, nil, TaskRoute(place: g.place, model: m)) }
+                if g.takesAny {
+                    Button(NSLocalizedString("Other…", comment: "task editor: type a model's name")) {
+                        onOther()
+                        typing = g
+                    }
+                }
+            }
+        }
+    }
+
+    private func item(_ name: String, _ s: TaskSize?, _ route: TaskRoute?) -> some View {
+        let now = TaskRoute(model)
+        return Toggle(name, isOn: Binding(get: { isChosen && now == route && (now != nil || size == s) }, set: { _ in
+            size = s
+            model = route?.text
+        }))
+    }
+
+    /// What a chip says is chosen.
+    static func value(_ size: TaskSize?, _ model: String?, tool: Profile.Tool, models: TaskModels) -> String {
+        TaskRoute(model)?.model ?? size.map { models.label(tool, $0) }
+            ?? NSLocalizedString("Agent's own", comment: "task editor chip: the agent's own model")
+    }
+}
+
+/// Asks for a model's name when the menu doesn't have it.
+struct TypedTaskModel: ViewModifier {
+    @Binding var source: TaskModelGroup?
+    @Binding var size: TaskSize?
+    @Binding var model: String?
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: source) { _, g in
+                if let g { name = TaskRoute(model).flatMap { $0.place == g.place ? $0.model : nil } ?? "" }
+            }
+            .alert(source?.name ?? "", isPresented: Binding(get: { source != nil }, set: { if !$0 { source = nil } }),
+                   presenting: source) { g in
+                TextField(NSLocalizedString("Model", comment: "task editor chip"), text: $name)
+                Button(NSLocalizedString("Use", comment: "task editor: use the typed model")) {
+                    guard let r = TaskRoute(place: g.place, model: name.trimmingCharacters(in: .whitespaces)) else { return }
+                    size = nil
+                    model = r.text
+                }
+                Button(NSLocalizedString("Cancel", comment: ""), role: .cancel) {}
+            } message: { _ in
+                Text(NSLocalizedString("The model's name, exactly as its source spells it.", comment: "task editor"))
+            }
+    }
+}
+
+/// "Change Model…" on the card of a task already under way.
+struct TaskModelSheet: View {
+    let task: CodingTask
+    let models: TaskModels
+    let groups: [TaskModelGroup]
+    var onCancel: () -> Void
+    var onUse: (TaskSize?, String?) -> Void
+    @State private var size: TaskSize?
+    @State private var model: String?
+    @State private var typing: TaskModelGroup?
+
+    init(task: CodingTask, models: TaskModels, groups: [TaskModelGroup],
+         onCancel: @escaping () -> Void, onUse: @escaping (TaskSize?, String?) -> Void) {
+        self.task = task; self.models = models; self.groups = groups
+        self.onCancel = onCancel; self.onUse = onUse
+        _size = State(initialValue: task.size)
+        _model = State(initialValue: task.model)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(task.title).font(.headline).lineLimit(2)
+            Menu(TaskModelItems.value(size, model, tool: task.tool, models: models)) {
+                TaskModelItems(tool: task.tool, models: models, groups: groups, size: $size, model: $model, typing: $typing)
+            }
+            Text(NSLocalizedString("The agent keeps the conversation. It changes model the next time it's given something to do.", comment: "task card: change model"))
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button(NSLocalizedString("Cancel", comment: ""), action: onCancel).keyboardShortcut(.cancelAction)
+                Button(NSLocalizedString("Change Model", comment: "task card: button")) { onUse(size, model) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(size == task.size && model == task.model)
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(width: 380)
+        #else
+        .presentationDetents([.medium])
+        #endif
+        .modifier(TypedTaskModel(source: $typing, size: $size, model: $model))
+    }
+}
+
 /// A task's budget on its card: how much of it is used, and, once it's used
 /// up, the two ways on.
 struct TaskBudgetLine: View {
@@ -2697,6 +2857,8 @@ struct TaskBudgetLine: View {
     var onRaise: ((Double, TaskSize?) -> Void)? = nil
     /// ... and go on with a smaller model, when there's one.
     var cheaper: TaskModels.Choice? = nil
+    var freeModels: [TaskRoute] = []
+    var onFreeModel: (TaskRoute) -> Void = { _ in }
     var onStop: (() -> Void)? = nil
 
     private var tint: Color {
@@ -2742,12 +2904,26 @@ struct TaskBudgetLine: View {
                 if let onRaise, let cheaper {
                     // Its own row: a model's name doesn't fit beside the others.
                     Button(String(format: NSLocalizedString("Add %1$@ on %2$@", comment: "task budget: button; dollars, then a model's name"),
-                                  ModelSpend.dollarText(budget.step), cheaper.model)) {
+                                  ModelSpend.dollarText(budget.step), TaskRoute.name(cheaper.model))) {
                         onRaise(Self.raised(budget), cheaper.size)
                     }
                     .lineLimit(1)
                     .controlSize(.small)
                     .help(NSLocalizedString("Go on with a smaller model, which costs less.", comment: "task budget"))
+                }
+                if freeModels.count == 1, let m = freeModels.first {
+                    Button(String(format: NSLocalizedString("Go on free on %@", comment: "task budget: button; %@ = a model's name"), m.model)) { onFreeModel(m) }
+                        .lineLimit(1)
+                        .controlSize(.small)
+                        .help(NSLocalizedString("Go on with a model of your own server or this machine, which costs nothing.", comment: "task budget"))
+                } else if !freeModels.isEmpty {
+                    Menu(NSLocalizedString("Go On for Free", comment: "task budget: menu of the user's own models")) {
+                        ForEach(freeModels, id: \.self) { m in Button(m.model) { onFreeModel(m) } }
+                    }
+                    .menuStyle(.button)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(NSLocalizedString("Go on with a model of your own server or this machine, which costs nothing.", comment: "task budget"))
                 }
             }
         }
@@ -3290,7 +3466,7 @@ private struct TestingTaskCard: View {
                 }
                 if let stronger, let onStronger {
                     Button(String(format: NSLocalizedString("Try on %@", comment: "task card: send it back to the agent on this model"),
-                                  stronger.model)) { onStronger(stronger.size) }
+                                  TaskRoute.name(stronger.model))) { onStronger(stronger.size) }
                         .controlSize(.small)
                         .help(NSLocalizedString("Send what the check found back to the agent, on a stronger model.", comment: "task card"))
                 }
@@ -3410,6 +3586,8 @@ struct TaskEditorSheet: View {
     var offersBudgets = true
     /// ... and sizes.
     var offersSizes = true
+    /// The other sources' models a workspace's tasks can run on.
+    var modelGroups: (Profile) -> [TaskModelGroup]? = { $0.taskModelGroups }
     /// Save with attachment changes — the task, files to attach, attachments
     /// to take off, and what to do once they're saved — instead of `onSave`,
     /// when there are any. nil: attaching isn't offered here (the files
@@ -3427,6 +3605,10 @@ struct TaskEditorSheet: View {
     @State private var importing = false
     #endif
     @State private var editingFolder = false
+    /// The source whose model is being typed in.
+    @State private var typingModelOf: TaskModelGroup?
+    @State private var typingLeadModelOf: TaskModelGroup?
+    @State private var typingLeadTool = Profile.Tool.claude
     @State private var assigneeQuery = ""
     @FocusState private var titleFocused: Bool
 
@@ -3477,40 +3659,63 @@ struct TaskEditorSheet: View {
     var body: some View {
         Group {
             if compact {
-                ScrollView { formContent.padding(18) }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        header
+                        fields
+                        footer
+                    }
+                    .padding(18)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                formContent
-                    .padding(.horizontal, 26)
-                    .padding(.top, 22)
-                    .padding(.bottom, 18)
-                    .frame(width: glass ? 760 : 720)
-                    .frame(minHeight: 520, idealHeight: 600, maxHeight: 680)
+                // The fields fill the room between the header and the
+                // buttons, and scroll when they need more of it.
+                VStack(alignment: .leading, spacing: 14) {
+                    header.padding(.horizontal, 26)
+                    GeometryReader { room in
+                        ScrollView {
+                            FillHeight(height: room.size.height) {
+                                fields.padding(.horizontal, 26)
+                            }
+                        }
+                        .scrollBounceBehavior(.basedOnSize)
+                    }
+                    footer.padding(.horizontal, 26)
+                }
+                .padding(.top, 22)
+                .padding(.bottom, 18)
+                .frame(width: glass ? 760 : 720)
+                .frame(minHeight: 520, idealHeight: 600, maxHeight: 680)
             }
         }
         .modifier(EditorChrome(glass: glass))
+        .modifier(TypedTaskModel(source: $typingModelOf, size: $task.size, model: $task.model))
         .onAppear { if isNew { titleFocused = true } }
     }
 
-    private var formContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline) {
-                Label(isNew ? NSLocalizedString("New Task", comment: "task editor")
-                            : NSLocalizedString("Edit Task", comment: "task editor"),
-                      systemImage: isNew ? "plus.circle.fill" : "pencil.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !isNew {
-                    TaskDateLabel(task: task, full: true)
-                }
-                if task.stage != .backlog {
-                    Text(task.stage.rawValue.capitalized)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Label(isNew ? NSLocalizedString("New Task", comment: "task editor")
+                        : NSLocalizedString("Edit Task", comment: "task editor"),
+                  systemImage: isNew ? "plus.circle.fill" : "pencil.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Spacer()
+            if !isNew {
+                TaskDateLabel(task: task, full: true)
             }
+            if task.stage != .backlog {
+                Text(task.stage.rawValue.capitalized)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
+            }
+        }
+    }
+
+    private var fields: some View {
+        VStack(alignment: .leading, spacing: 16) {
             // No title yet: the one it'll get from the description, greyed.
             TextField(task.title.isEmpty && !Self.titled(task).title.isEmpty
                       ? Self.titled(task).title
@@ -3532,8 +3737,6 @@ struct TaskEditorSheet: View {
                 .foregroundStyle(.red)
             }
 
-            optionsRow
-
             descriptionCard
                 .layoutPriority(1)
 
@@ -3549,8 +3752,6 @@ struct TaskEditorSheet: View {
             if !siblings.isEmpty {
                 dependencyChips
             }
-
-            footer
         }
     }
 
@@ -3583,10 +3784,9 @@ struct TaskEditorSheet: View {
     // MARK: Chips
 
     private var chips: some View {
-        // Wraps on narrow widths (a phone).
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) { chipList }
-            VStack(alignment: .leading, spacing: 8) { chipList }
+        LegendFlow(spacing: 8, lineSpacing: 8) {
+            chipList
+            optionsList
         }
     }
 
@@ -3760,73 +3960,145 @@ struct TaskEditorSheet: View {
         }
     }
 
-    /// The folder's "create it" switch (the start error points at it) and
-    /// how the task leaves review once approved.
-    private var optionsRow: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { optionsList }
-            VStack(alignment: .leading, spacing: 8) { optionsList }
+    /// A setting of the task as a chip: its menu, and what it's set to.
+    /// Tinted when it's the task's own, not the default.
+    private func optionChip<Items: View>(_ icon: String, _ name: String, _ value: String, set: Bool, help: String,
+                                         @ViewBuilder items: () -> Items) -> some View {
+        Menu {
+            items()
+        } label: {
+            chipLabel(icon, "\(name): \(value)", tint: .accentColor, active: set)
         }
-        .font(.system(size: 11.5))
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(help)
     }
 
+    /// The task's own model from another source.
+    private var route: TaskRoute? { TaskRoute(task.model) }
+
+    /// Who plans it, and how many agents carry the plan out.
+    private var leadChip: some View {
+        let models = selectedProfile?.models ?? .appDefault
+        let groups = selectedProfile.flatMap(modelGroups) ?? []
+        return optionChip("list.bullet.clipboard", NSLocalizedString("Plan with", comment: "task editor chip"),
+                          task.lead.map { $0.summary(models) }
+                              ?? NSLocalizedString("No one", comment: "task editor chip: no agent plans the task"),
+                          set: task.lead != nil,
+                          help: NSLocalizedString("A strong agent plans the task and splits it into phases; the task's own agent, a cheaper one, carries them out, several at a time. Each phase comes to Review.", comment: "task editor")) {
+            Toggle(NSLocalizedString("No one", comment: "task editor chip: no agent plans the task"),
+                   isOn: Binding(get: { task.lead == nil }, set: { _ in task.lead = nil }))
+            Section(NSLocalizedString("Planner", comment: "task editor: the agent that plans")) {
+                ForEach(toolChoices) { spec in
+                    if TaskModels.routed.contains(spec.tool) {
+                        Menu(spec.tool.displayName) {
+                            TaskModelItems(tool: spec.tool, models: models, groups: groups,
+                                           size: leadBinding(spec.tool, \.size), model: leadBinding(spec.tool, \.model),
+                                           typing: $typingLeadModelOf, isChosen: task.lead?.tool == spec.tool,
+                                           onOther: { typingLeadTool = spec.tool })
+                        }
+                    } else {
+                        Toggle(spec.tool.displayName, isOn: Binding(
+                            get: { task.lead?.tool == spec.tool },
+                            set: { _ in task.lead = TaskLead(tool: spec.tool, helpers: task.lead?.helpers) }))
+                    }
+                }
+            }
+            if task.lead != nil {
+                Picker(NSLocalizedString("Agents at once", comment: "task editor: how many carry the plan out"),
+                       selection: Binding(get: { task.lead?.atOnce ?? 2 }, set: { task.lead?.helpers = $0 })) {
+                    ForEach(TaskLead.choices, id: \.self) { Text("\($0)").tag($0) }
+                }
+                .pickerStyle(.menu)
+            }
+        }
+        .modifier(TypedTaskModel(source: $typingLeadModelOf, size: leadBinding(typingLeadTool, \.size),
+                                 model: leadBinding(typingLeadTool, \.model)))
+    }
+
+    /// A planner's model: setting one makes `tool` the planner.
+    private func leadBinding<V>(_ tool: Profile.Tool, _ path: WritableKeyPath<TaskLead, V?>) -> Binding<V?> {
+        Binding(get: { task.lead?.tool == tool ? task.lead?[keyPath: path] : nil }, set: {
+            if task.lead?.tool != tool { task.lead = TaskLead(tool: tool, helpers: task.lead?.helpers) }
+            task.lead?[keyPath: path] = $0
+        })
+    }
+
+    /// How the task runs, and how it leaves review once approved.
     @ViewBuilder private var optionsList: some View {
+        if offersSizes, TaskModels.routed.contains(task.tool) {
+            let models = selectedProfile?.models ?? .appDefault
+            optionChip("sparkles", NSLocalizedString("Model", comment: "task editor chip"),
+                       TaskModelItems.value(task.size, task.model, tool: task.tool, models: models),
+                       set: route != nil || task.size != nil,
+                       help: NSLocalizedString("The model this task's agent runs on. The workspace's other agents keep theirs. A task under way changes model the next time it's given something to do.", comment: "task editor")) {
+                TaskModelItems(tool: task.tool, models: models, groups: selectedProfile.flatMap(modelGroups) ?? [],
+                               size: $task.size, model: $task.model, typing: $typingModelOf)
+            }
+        }
+        if offersSizes, decidedByAssignee == nil, task.parentTaskID == nil, task.stage == .backlog,
+           selectedProfile.flatMap(modelGroups) != nil {
+            leadChip
+        }
+        if offersBudgets {
+            optionChip("dollarsign.circle", NSLocalizedString("Budget", comment: "task budget preference"),
+                       task.budget.map { ModelSpend.dollarText($0.dollars) }
+                        ?? NSLocalizedString("No limit", comment: "task budget preference"),
+                       set: task.budget != nil,
+                       help: NSLocalizedString("When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription.", comment: "task budget preference")) {
+                Picker(NSLocalizedString("Budget", comment: "task budget preference"), selection: Binding(
+                    get: { task.budget?.dollars },
+                    set: { d in
+                        guard let d else { task.budget = nil; return }
+                        if task.budget == nil { task.budget = TaskBudget(dollars: d) } else { task.budget?.dollars = d }
+                    })) {
+                    Text(NSLocalizedString("No limit", comment: "task budget preference")).tag(Double?.none)
+                    ForEach(budgetChoices, id: \.self) { Text(ModelSpend.dollarText($0)).tag(Double?.some($0)) }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        }
+        if offersChecks {
+            let preset = TaskChecking.label(selectedProfile?.taskCheck ?? TaskChecking.appDefault)
+            optionChip("checkmark.shield", NSLocalizedString("Check", comment: "task editor chip: check the finished task"),
+                       task.checkWork.map(TaskChecking.label) ?? preset,
+                       set: task.checkWork != nil, help: TaskChecking.explanation) {
+                Picker(NSLocalizedString("Check finished tasks", comment: "task check preference"), selection: $task.checkWork) {
+                    Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"), preset))
+                        .tag(Bool?.none)
+                    Text(TaskChecking.label(true)).tag(Bool?.some(true))
+                    Text(TaskChecking.label(false)).tag(Bool?.some(false))
+                }
+                .pickerStyle(.inline)
+            }
+        }
+        let finish = selectedProfile?.taskFinish ?? TaskFinish.appDefault
+        optionChip("arrow.triangle.merge", NSLocalizedString("Once approved", comment: "task editor chip: what happens then"),
+                   (task.finish ?? finish).label, set: task.finish != nil,
+                   help: NSLocalizedString("What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.", comment: "task editor")) {
+            Picker(NSLocalizedString("When a task is approved", comment: "task finish preference"), selection: Binding(
+                get: { task.finish },
+                set: { task.finish = $0 })) {
+                Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"), finish.label))
+                    .tag(TaskFinish?.none)
+                ForEach(TaskFinish.allCases, id: \.self) { f in
+                    Text(f.label).tag(TaskFinish?.some(f))
+                }
+            }
+            .pickerStyle(.inline)
+        }
+        // The start error points at it.
         if decidedByAssignee == nil {
             Toggle(NSLocalizedString("Create folder & git repo if needed", comment: "task editor"),
                    isOn: Binding(get: { task.initRepo ?? false },
                                  set: { task.initRepo = $0 ? true : nil }))
                 .platformCheckboxToggle()
+                .font(.system(size: 11.5))
+                .fixedSize()
                 .help(NSLocalizedString("Make the folder and an empty git repository when they don't exist yet — tasks run on their own branch.", comment: "task editor"))
-        }
-        Picker(NSLocalizedString("When a task is approved", comment: "task finish preference"), selection: Binding(
-            get: { task.finish },
-            set: { task.finish = $0 })) {
-            Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"),
-                        (selectedProfile?.taskFinish ?? TaskFinish.appDefault).label))
-                .tag(TaskFinish?.none)
-            ForEach(TaskFinish.allCases, id: \.self) { f in
-                Text(f.label).tag(TaskFinish?.some(f))
-            }
-        }
-        .pickerStyle(.menu)
-        .fixedSize()
-        .help(NSLocalizedString("What happens when you approve the task in Review: merged into the branch it came from, or opened as a pull request.", comment: "task editor"))
-        if offersChecks {
-        Picker(NSLocalizedString("Check finished tasks", comment: "task check preference"), selection: $task.checkWork) {
-            Text(String(format: NSLocalizedString("Workspace default (%@)", comment: "task editor"),
-                        TaskChecking.label(selectedProfile?.taskCheck ?? TaskChecking.appDefault)))
-                .tag(Bool?.none)
-            Text(TaskChecking.label(true)).tag(Bool?.some(true))
-            Text(TaskChecking.label(false)).tag(Bool?.some(false))
-        }
-        .pickerStyle(.menu)
-        .fixedSize()
-        .help(TaskChecking.explanation)
-        }
-        if offersSizes, TaskModels.tools.contains(task.tool) {
-        Picker(NSLocalizedString("Size", comment: "task size preference"), selection: $task.size) {
-            Text(NSLocalizedString("Agent's own model", comment: "task size preference")).tag(TaskSize?.none)
-            ForEach(TaskSize.allCases, id: \.self) { s in
-                Text((selectedProfile?.models ?? .appDefault).label(task.tool, s)).tag(TaskSize?.some(s))
-            }
-        }
-        .pickerStyle(.menu)
-        .fixedSize()
-        .help(TaskSize.explanation)
-        }
-        if offersBudgets {
-        Picker(NSLocalizedString("Budget", comment: "task budget preference"), selection: Binding(
-            get: { task.budget?.dollars },
-            set: { d in
-                guard let d else { task.budget = nil; return }
-                if task.budget == nil { task.budget = TaskBudget(dollars: d) } else { task.budget?.dollars = d }
-            })) {
-            Text(NSLocalizedString("No limit", comment: "task budget preference")).tag(Double?.none)
-            ForEach(budgetChoices, id: \.self) { Text(ModelSpend.dollarText($0)).tag(Double?.some($0)) }
-        }
-        .pickerStyle(.menu)
-        .fixedSize()
-        .help(NSLocalizedString("When the task has used this much, its agent stops and the card asks you. Counted at the models' list prices, also on a subscription.", comment: "task budget preference"))
         }
     }
 
@@ -4282,7 +4554,8 @@ enum TaskCardsPreview {
         }
         func running(_ t: CodingTask, _ s: SessionBucket = .working) -> InProgressTaskCard {
             InProgressTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", status: s, onOpen: {},
-                               onRaiseBudget: { _, _ in }, cheaper: .init(size: .medium, model: "sonnet"), onStop: {})
+                               onRaiseBudget: { _, _ in }, cheaper: .init(size: .medium, model: "sonnet"),
+                               freeModels: [TaskRoute(place: TaskRoute.server, model: "qwen3-coder:30b")!], onStop: {})
         }
         func review(_ t: CodingTask) -> TestingTaskCard {
             TestingTaskCard(task: t, accentHex: "#3B82F6", workspaceName: "web", onOpen: {},

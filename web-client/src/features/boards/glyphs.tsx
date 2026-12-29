@@ -92,8 +92,3 @@ export function RingGlyph({ size = 14, color = 'currentColor', style }: G) {
 export function PaperplaneFillGlyph({ size = 11.5, color = 'currentColor', style }: G) {
   return <svg {...box(12, 12, size, style)}><path d="M11.4 0.6Q11.7 0.9 11.5 1.3L7.4 11.2Q7.1 11.8 6.6 11.2L5.2 6.8 0.8 5.4Q0.2 5 0.8 4.6L10.7 0.5Q11.1 0.3 11.4 0.6Z" fill={color} /></svg>;
 }
-
-/** `chevron.up.chevron.down` — a pop-up button's indicator. */
-export function UpDownGlyph({ size = 7.5, color = 'currentColor', weight = 1.5, style }: G & { weight?: number }) {
-  return <svg {...box(7.5, 12, size, style)} fill="none" stroke={color} strokeWidth={weight} strokeLinecap="round" strokeLinejoin="round"><path d="M0.8 4.2L3.75 0.9 6.7 4.2M0.8 7.8L3.75 11.1 6.7 7.8" /></svg>;
-}

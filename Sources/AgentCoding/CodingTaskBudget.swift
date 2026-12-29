@@ -27,12 +27,16 @@ extension CodingTaskEngine {
             // than this task; a Mac's own agents don't go through the proxy.
             let counted = t.delegationID == nil && delegate.countsSpending(for: t.profileID)
             b.uncounted = counted ? nil : true
+            let free = t.runsFree(delegate.profile(for: t.profileID)?.models ?? .appDefault)
+            b.free = free ? true : nil
             if counted {
                 b.conversations = Array(Set(b.conversations).union(conversations(of: t))).sorted()
                 b.spend = spendLedger.spend(t.profileID, b.conversations)
+                // Free too: what costs nothing isn't asked about, and an agent
+                // still on (or back on) a paid model is.
                 held[t.id] = .init(profileID: t.profileID, conversations: Set(b.conversations), dollars: b.dollars)
             }
-            if !counted || b.spend.dollars < b.dollars {
+            if !counted || free || b.spend.dollars < b.dollars {
                 b.stoppedAt = nil
             } else if b.stoppedAt == nil {
                 b.stoppedAt = Date()
@@ -41,6 +45,7 @@ extension CodingTaskEngine {
             if b != t.budget { store.mutate(t.id) { $0.budget = b } }
         }
         spendLedger.setBudgets(held)
+        delegate.taskModelsChanged()
     }
 
     private func conversations(of t: CodingTask) -> [String] {
@@ -49,6 +54,8 @@ extension CodingTaskEngine {
         var ids = delegate.agentSessionStore.sessions
             .filter { $0.profileID == t.profileID && ($0.id == t.sessionID || (branch != nil && $0.worktreeBranch == branch)) }
             .compactMap { $0.agentTranscriptID?.lowercased() }
+        // What went to another source's model, by the task's own key.
+        if !t.routes(delegate.profile(for: t.profileID)?.models ?? .appDefault).isEmpty { ids.append(CodingTask.spendKey(t.id)) }
         // The check's own conversation (Claude is told which id to use).
         if let run = t.check?.runID { ids.append(run.uuidString.lowercased()) }
         return ids
@@ -61,7 +68,7 @@ extension CodingTaskEngine {
     func setBudget(_ taskID: UUID, dollars: Double?, size: TaskSize? = nil) -> Bool {
         guard let t = store.task(taskID) else { return false }
         if let dollars, !(dollars.isFinite && TaskBudget.range.contains(dollars)) { return false }
-        if let size { store.mutate(taskID) { $0.size = size } }
+        if let size { store.mutate(taskID) { $0.size = size; $0.model = nil } }
         let wasStopped = t.budget?.isStopped == true
         store.mutate(taskID) { $0.budget = TaskBudget.merged(edited: dollars.map { TaskBudget(dollars: $0) }, stored: $0.budget) }
         syncBudgets()

@@ -35,7 +35,8 @@ Everything on this page works identically from a remote [rich client](14-remote-
 - **Create folder & git repo if needed** — for greenfield work: starting or planning first runs `mkdir` + `git init` (with an empty root commit) when the folder is not already its own repository. Leave it off for a folder inside an existing repo.
 - **When approved** — how the task leaves Review: **Workspace default** (the machine's choice, itself defaulting to Preferences — see [General](07-settings/general.mdx)), **Merge into the branch**, or **Open a pull request**.
 - **Check finished tasks** — whether a second agent [checks the work](#checking) before you review it: **Workspace default** (off unless turned on), **On** or **Off**.
-- **Size** — how much model the task needs: **Small**, **Medium** or **Large**, or **Agent's own model** (default). See [Sizes](#sizes). Claude Code and Codex tasks only.
+- **Model** — what the task's agent runs on: **Agent's own model** (default), a size (**Small**, **Medium**, **Large**), or a model from another source, such as your own server. See [Models](#models). Claude Code, Codex and Oh My Pi tasks only.
+- **Plan with** — an agent that plans the task and splits it up for others to carry out. See [A planner and its helpers](#a-planner-and-its-helpers).
 - **Budget** — the most the task may spend: **No limit** (default) or an amount in dollars. See [Budgets](#budgets).
 
 A new task starts on the workspace and folder you used last.
@@ -152,11 +153,25 @@ The bar turns orange at 80%. When the budget is used up, the agent finishes the 
 
 A budget is a guard against runaway spending, not an exact limit: the last reply can take the task a little over. The card tells you when it can't hold a task to its budget: some models have no published price, and agents that run directly on a Mac, or a task handed to a session that also does other work, can't be counted.
 
-### Sizes
+### Models
 
 A task's **Size** decides which model its agent starts on. **Preferences → General → Task sizes** says which model each size means for Claude Code and for Codex. Claude Code starts out with `haiku`, `sonnet` and `opus`; for Codex, fill in the model names you want. An empty field means the agent's own model.
 
+Under the sizes, the **Model** menu lists every other source set up in **Preferences → Models**: your own server, models on this Mac, and providers such as OpenRouter. Pick one, or choose **Other…** and type a model's name. Only this task uses it; the workspace's other agents keep theirs. A size can mean such a model too.
+
+To change the model of a task that is already under way, right-click its card and choose **Change Model…**. The new model takes over the next time the agent is given something to do. A model of a provider such as OpenRouter counts toward the task's budget. A model on your own server or on this Mac costs nothing, so a task that used up its budget can go on with one: its card offers **Go on free on *model***.
+
+A workspace that was already running when Bromure was updated has to be restarted once before its tasks can use another source's model.
+
 When an agent plans a task, it suggests a size for each phase, and you can change it. If a task with a size still has problems after its last check, its card offers **Try on *model***, which sends what the check found back to the agent on the next size up. Changing model keeps the conversation: Bromure closes the agent between two turns and resumes it on the new model.
+
+### A planner and its helpers
+
+Let a strong model do the thinking and cheaper ones the work. In **Plan with**, choose the planner's agent and model, and under **Agents at once** how many helpers may work at the same time (two unless you change it). The task's own **Agent** and **Model** are the helpers'. For example: plan with Claude Code on `opus`, carry out with Oh My Pi on a model of your own server.
+
+When you start the task, the planner splits it into phases, and the helpers start on them, each on its own branch. A budget is shared out evenly between the phases. Each finished phase comes to **Review**. A phase that depends on another starts once you have approved the one it depends on.
+
+**Plan First** stops after the plan, so you can read it and start the phases yourself.
 
 ## Landing
 
@@ -203,7 +218,7 @@ The whole board is mirrored on the app's control socket for [rich clients](14-re
 | `POST /tasks/<id>/stop` | Stop the agent and return the task to the Backlog (worktree kept). |
 | `POST /tasks/<id>/check` | Have a second agent check a task in Review. `{"run": false}` skips the check under way. |
 | `POST /tasks/<id>/budget` | Set what a task may spend: `{"dollars": 10}`, or `{}` for no limit. Add `"size"` to go on with that size's model. |
-| `POST /tasks/<id>/size` | Set its size: `{"size": "small"}`, `medium` or `large`, or `{}` for the agent's own model. `"sendBack": true` also sends a reviewed task's comments back to the agent. |
+| `POST /tasks/<id>/size` | Set its model: `{"size": "small"}`, `medium` or `large`, `{"model": "@server:qwen3-coder:30b"}` for a model of your own server, or `{}` for the agent's own model. `"sendBack": true` also sends a reviewed task's comments back to the agent. |
 | `POST /tasks/<id>/to-testing`, `/to-in-progress` | Move it to Review or In Progress by hand. |
 | `POST /tasks/<id>/destroy` | Stop the agent, delete the worktree and branch, remove the task. |
 | `DELETE /tasks/<id>` | Remove the task only. |

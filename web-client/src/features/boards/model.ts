@@ -43,6 +43,8 @@ export interface CodingTask {
   budget?: unknown;
   /** How much model it needs (sizes.ts; absent: its agent's own) and the model its agent was last started on. */
   size?: string; launchedModel?: string;
+  /** One of another source instead (taskModel.ts), and who plans it. */
+  model?: string; lead?: unknown;
   [k: string]: unknown;
 }
 
@@ -72,7 +74,7 @@ export function movedOn(opened: CodingTask, now: CodingTask) {
 }
 
 /** The fields of a card that stay editable once it has started. */
-const STILL_EDITABLE = ['title', 'details', 'finish', 'checkWork', 'budget', 'size'] as const;
+const STILL_EDITABLE = ['title', 'details', 'finish', 'checkWork', 'budget', 'size', 'model'] as const;
 
 /** The editor's draft carried over to the card as it is `now`: what the user
  *  changed in the fields still editable there, nothing else. */

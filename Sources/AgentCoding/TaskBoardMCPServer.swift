@@ -323,6 +323,13 @@ final class TaskBoardMCPServer: MCPLineHandler {
                     createdAt: base.addingTimeInterval(Double(titles.count) * 1.0),
                     parentTaskID: task.id)
                 sub.size = (item["size"] as? String).flatMap(TaskSize.init(rawValue:))
+                if task.lead != nil {
+                    // Carried out as the task itself would have been.
+                    sub.size = sub.size ?? task.size
+                    sub.model = task.model
+                    sub.checkWork = task.checkWork
+                    sub.finish = task.finish
+                }
                 store.upsert(sub)
                 titles.append(title)
                 slotIDs.append(sub.id)

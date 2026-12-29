@@ -509,7 +509,11 @@ final class RemoteHostController {
             removeRepo: { [weak self] repo in self?.removeServerModel(repo: repo) },
             installedSizeGB: { [weak self] repo in self?.serverModelSizesGB[repo] },
             probeServer: { [host] base, key, scope in
-                try await Self.probeServerEngine(host: host, baseURL: base, apiKey: key, scope: scope) })
+                try await Self.probeServerEngine(host: host, baseURL: base, apiKey: key, scope: scope) },
+            taskModelGroups: { [weak self] in
+                let all = self?.profiles ?? []
+                return (all.first { $0.modelOverride == nil && $0.taskModelGroups != nil } ?? all.first)?.taskModelGroups ?? []
+            })
     }
 
     /// "Test Connection" for a custom inference server, run BY THE REMOTE
@@ -2822,8 +2826,9 @@ final class RemoteHostController {
         taskCommand(id, "budget", body: body)
     }
 
-    func setTaskSize(_ id: UUID, _ size: TaskSize?, sendBack: Bool) {
+    func setTaskSize(_ id: UUID, _ size: TaskSize?, model: String? = nil, sendBack: Bool) {
         var body: [String: Any] = ["sendBack": sendBack]
+        if let model { body["model"] = model }
         if let size { body["size"] = size.rawValue }
         taskCommand(id, "size", body: body)
     }
@@ -3738,8 +3743,15 @@ final class RemoteHostController {
                           userInfo: [NSLocalizedDescriptionKey: msg])
         }
     }
+    /// The task as it's saved on the host: no planner is said, not left out
+    /// (a client from before planners leaves it out, and it's kept).
+    static func taskDoc(_ task: CodingTask) -> [String: Any]? {
+        var doc = ACAppDelegate.codableToDict(task)
+        if task.lead == nil { doc?["lead"] = NSNull() }
+        return doc
+    }
     func upsertTask(_ task: CodingTask) {
-        guard let doc = ACAppDelegate.codableToDict(task) else { return }
+        guard let doc = Self.taskDoc(task) else { return }
         send("POST", "/tasks", body: doc)
     }
 
@@ -3853,7 +3865,7 @@ final class RemoteHostController {
     /// `{append}`). nil when everything went; else why not (what went
     /// before stays).
     func saveTask(_ task: CodingTask, adding files: [DroppedFile], removing: [UUID]) async -> String? {
-        guard let doc = ACAppDelegate.codableToDict(task) else {
+        guard let doc = Self.taskDoc(task) else {
             return NSLocalizedString("The task couldn't be saved.", comment: "task attachments: fat client")
         }
         let host = self.host
@@ -4400,7 +4412,7 @@ struct RemoteToolbarBar: View {
     private var showMachineControls: Bool { !sessionOnStage }
     /// A session whose machine isn't running: its name still leads to the settings.
     private var restingMachine: SessionListModel.ProfileRow? {
-        guard entry == nil, model.sessionsFirst, model.selectedRoomID == nil,
+        guard entry == nil, model.sessionsFirst, model.selectedRoomID == nil, !model.stageHasNoMachine,
               model.selectedSessionID != nil, let pid = model.selectedSessionProfileID else { return nil }
         return model.profileRows.first { $0.id == pid }
     }
@@ -4439,13 +4451,14 @@ struct RemoteToolbarBar: View {
                 keysPill(row.id)
             }
             // A room spans machines: nothing machine-specific in its bar.
-            if model.selectedRoomID != nil, entry != nil {
+            if model.selectedRoomID != nil, entry != nil, !model.stageHasNoMachine {
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
                 HeaderIcon(system: "sidebar.right", help: "Show or hide the Files pane (⌃⌘E)",
                            active: model.filePaneOpen) { onToggleFilePane() }
             }
-            if model.selectedRoomID == nil, let entry, !(model.sessionsFirst && model.newSessionSelected) {
+            if model.selectedRoomID == nil, let entry, !model.stageHasNoMachine,
+               !(model.sessionsFirst && model.newSessionSelected) {
                 if showMachineControls {
                     FusionToggle(model: entry.model) { on in onToggleFusion(entry.id, on) }
                     // Sessions-first has no terminal/chat flip: a session is a
@@ -7032,7 +7045,7 @@ final class RemoteHostWindow: NSWindow {
                     retryLanding: { [weak self] id in self?.sendLanding(id, "retry-landing") },
                     check: { c.taskCommand($0, "check", body: ["run": $1]) },
                     setBudget: { c.setTaskBudget($0, $1, $2) },
-                    setSize: { c.setTaskSize($0, $1, sendBack: $2) },
+                    setSize: { c.setTaskSize($0, $1, model: $2, sendBack: $3) },
                     offersSizes: { c.sizesTasks },
                     offersBudgets: { c.hostHasBudgets },
                     offersChecks: { c.checksTasks }),

@@ -220,6 +220,12 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     var budget: TaskBudget? = nil
     /// How much model it needs (see TaskSize.swift). nil: its agent's own.
     var size: TaskSize? = nil
+    /// ... or a model from another source (`TaskRoute`), which wins.
+    var model: String? = nil
+    /// Who plans it, when that's another agent (`TaskLead`).
+    var lead: TaskLead? = nil
+    /// Started with a lead: the phases of its plan run by themselves.
+    var runsPlan: Bool? = nil
     /// The model its agent was last started on; nil: the agent's own.
     var launchedModel: String? = nil
 
@@ -1008,6 +1014,10 @@ final class CodingTaskStore {
             // take it away.
             t.budget = tasks[i].budget
             t.size = tasks[i].size   // likewise (`setSize`)
+            t.model = tasks[i].model
+            t.runsPlan = tasks[i].runsPlan
+            // Its phases are being carried out: how many at once stands.
+            if t.runsPlan == true { t.lead = tasks[i].lead }
             t.launchedModel = tasks[i].launchedModel
             let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
@@ -1015,6 +1025,7 @@ final class CodingTaskStore {
             if !Self.sameContent(tasks[i], t) { t.updatedAt = Date() }
             tasks[i] = t
             if checking, t.check == nil { onCheckDropped?(t.id) }
+            if before.takesHelper, !t.takesHelper { onHelperFree?() }
             noteBudget(before, t)
         } else {
             var t = task
@@ -1044,8 +1055,10 @@ final class CodingTaskStore {
 
     func remove(_ id: UUID) {
         let checking = task(id)?.check?.phase == .running
+        let freesHelper = task(id)?.takesHelper == true
         tasks.removeAll { $0.id == id }
         save()
+        if freesHelper { onHelperFree?() }
         if checking { onCheckDropped?(id) }
         // The card is gone; its archived transcript goes with it. (The
         // fat-client mirror never calls remove — deletes ride the tunnel.)
@@ -1404,9 +1417,11 @@ final class CodingTaskStore {
     func upsert(doc: [String: Any], decode: ([String: Any]) -> CodingTask?) -> Result<CodingTask, TaskAttachmentError> {
         var doc = doc
         let wire = (doc.removeValue(forKey: "attachments") as? [[String: Any]]) ?? []
-        guard let decoded = decode(doc) else {
+        guard var decoded = decode(doc) else {
             return .failure(TaskAttachmentError(message: "Not a task"))
         }
+        // A client that doesn't know planners doesn't say (none: null).
+        if doc["lead"] == nil, let kept = task(decoded.id)?.lead { decoded.lead = kept }
         let uploads = wire.filter { $0["data"] != nil }
         var files: [(name: String, data: Data, isImage: Bool)] = []
         for w in uploads {
@@ -1551,6 +1566,7 @@ final class CodingTaskStore {
         save()
         if let run = before.check, run.phase == .running, tasks[i].check?.runID != run.runID { onCheckDropped?(id) }
         if handedIn { onReview?(id) }
+        if before.takesHelper, !(task(id)?.takesHelper ?? false) { onHelperFree?() }
         noteBudget(before, task(id) ?? before)
     }
 
@@ -1558,8 +1574,10 @@ final class CodingTaskStore {
     /// or its stage (the engine counts and holds it anew).
     @ObservationIgnored var onBudgetInput: (() -> Void)?
     private func noteBudget(_ a: CodingTask, _ b: CodingTask) {
-        guard a.budget != nil || b.budget != nil,
+        func routed(_ t: CodingTask) -> Bool { t.model != nil || t.launchedModel?.hasPrefix("@") == true }
+        guard a.budget != nil || b.budget != nil || routed(a) || routed(b),
               a.budget?.dollars != b.budget?.dollars || a.sessionID != b.sessionID || a.stage != b.stage
+                || a.model != b.model || a.launchedModel != b.launchedModel
                 || a.branch != b.branch || a.profileID != b.profileID || a.check?.runID != b.check?.runID else { return }
         onBudgetInput?()
     }
@@ -1571,6 +1589,10 @@ final class CodingTaskStore {
     /// A card just moved into Review, however it got there (the engine
     /// starts its check from here).
     @ObservationIgnored var onReview: ((UUID) -> Void)?
+
+    /// A phase stopped being worked on: handed in, stopped, removed, or it
+    /// couldn't start. Another may take its place.
+    @ObservationIgnored var onHelperFree: (() -> Void)?
 
     /// Review comments that never reached the agent, on a stage change:
     /// handed back to Review with some still pending → they're flagged
@@ -3175,6 +3197,8 @@ final class CodingTaskEngine {
         self.store = store
         self.delegate = delegate
         store.onReview = { [weak self] id in self?.reachedReview(id) }
+        // Once the change that freed it is whole.
+        store.onHelperFree = { [weak self] in Task { @MainActor in self?.pumpQueue() } }
         store.onBudgetInput = { [weak self] in self?.syncBudgets() }
         store.onCheckDropped = { [weak self] id in self?.checkRuns[id]?.task.cancel() }
     }
@@ -3242,7 +3266,7 @@ final class CodingTaskEngine {
         (the Task/Agent tools): the board tracks only this session, and \
         ending your turn while delegated work runs aborts the planning. \
         When the phases are filed, summarize them here and run this command \
-        to end the planning session: `sh ~/.bromure/agent-status.sh done`
+        to end the planning session: `sh ~/.bromure/agent-status.sh done`\(helpersNote(task))
 
         The task brief:
 
@@ -3458,6 +3482,7 @@ final class CodingTaskEngine {
                 "The workspace no longer exists", comment: "task start") }
             return
         }
+        if startLed(task) { return }
         // Unmet dependencies: queue, don't launch. pumpQueue() fires the
         // start again when the last dependency reaches Done.
         let unmet = task.unmetDependencies(in: store.tasks)
@@ -3572,14 +3597,22 @@ final class CodingTaskEngine {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
             }
+            // The model first: starting a big one, or asking its server,
+            // takes a moment.
+            let model = self.model(for: current)
+            let launch = await self.launchModel(model, for: current)
+            if let why = launch.refusal { refuse(why); return }
+            guard let still = self.store.task(taskID), still.startingAt != nil, still.stage == priorStage else {
+                self.store.mutate(taskID) { $0.startingAt = nil }
+                return
+            }
             // Kimi takes no opening message at launch (only its one-shot mode
             // does): it starts interactive and the brief is typed in once its
             // input is up.
             let brief = Self.prompt(for: current, attached: staged.paths, notAttached: staged.failed)
             let typedBrief = AgentPaneProbe.typesOpeningMessage(current.tool) ? brief : nil
-            let model = self.model(for: current)
             let args = Self.launchArgs(guestPath: guestPath, slug: slug, task: current,
-                                       brief: typedBrief == nil ? brief : "", model: model)
+                                       brief: typedBrief == nil ? brief : "", model: launch.argument)
             // Checks passed: In Progress, on the branch the launch makes.
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
@@ -3862,10 +3895,10 @@ final class CodingTaskEngine {
         let args = [guestPath, slug,
                     String(format: NSLocalizedString("Plan: %@", comment: "plan tab"),
                            task.title),
-                    task.tool.rawValue,
-                    AgentPaneProbe.typesOpeningMessage(task.tool) ? "" : Self.plannerPrompt(for: task), "plan"]
+                    task.planTool.rawValue,
+                    AgentPaneProbe.typesOpeningMessage(task.planTool) ? "" : Self.plannerPrompt(for: task), "plan"]
         let profileID = task.profileID
-        let isClaude = task.tool == .claude
+        let isClaude = task.planTool == .claude
         store.mutate(taskID) {
             $0.branchSlug = slug
             $0.validationRequestedAt = Date()
@@ -3910,14 +3943,17 @@ final class CodingTaskEngine {
             if isClaude {
                 await delegate.pretrustGuestPath(profileID: profileID, dir: guestPath)
             }
+            let launch = await self.launchModel(task.lead?.chosenModel(delegate.profile(for: profileID)?.models ?? .appDefault), for: task)
+            if let why = launch.refusal { revert(why); return }
             guard delegate.automationWorktreeCommand(
-                profileNameOrID: profileID.uuidString, action: "run", args: args) else {
+                profileNameOrID: profileID.uuidString, action: "run",
+                args: args + (launch.argument.map { ["", $0] } ?? [])) else {
                 revert(NSLocalizedString("Couldn't reach the workspace — is it running?",
                                          comment: "task plan"))
                 return
             }
             BACDebug.log("tasks", "planning session for “\(task.title)” → \(slug)")
-            if AgentPaneProbe.typesOpeningMessage(task.tool) {
+            if AgentPaneProbe.typesOpeningMessage(task.planTool) {
                 self.typeOpeningBrief(taskID, profileID: profileID, branch: "wt/" + slug,
                                       text: Self.plannerPrompt(for: task), worker: task.workerName)
             }
@@ -3980,7 +4016,7 @@ final class CodingTaskEngine {
     func pumpQueue() {
         for t in store.tasks
         where (t.stage == .planning || t.stage == .backlog) && t.queuedAt != nil
-            && t.unmetDependencies(in: store.tasks).isEmpty {
+            && t.unmetDependencies(in: store.tasks).isEmpty && hasFreeHelper(t) {
             BACDebug.log("tasks", "“\(t.title)”: dependencies met — auto-starting")
             start(t.id)
         }
@@ -4106,7 +4142,7 @@ final class CodingTaskEngine {
         }) {
             guard !settling.contains(parent.id) else { return }
             settling.insert(parent.id)
-            let tool = parent.tool
+            let tool = parent.planTool
             Task { [weak self] in
                 // Subagents the planner spawned may still be exploring — or
                 // about to file phases through the MCP. Settle before judging.
@@ -4121,6 +4157,7 @@ final class CodingTaskEngine {
                 }
                 BACDebug.log("tasks", "planning session done for “\(parent.title)”")
                 self.store.mutate(parent.id) { $0.planCompletedAt = Date() }
+                self.runPhases(of: parent.id)
                 self.closeSessionTab(profileID: profileID, branch: branch,
                                      afterSeconds: 10)
                 self.planWatchdogs[parent.id]?.cancel()
@@ -4531,6 +4568,15 @@ final class CodingTaskEngine {
         if atRest, case .type = route, await closeForOtherModel(task, branch: branch) {
             guard stillRun(taskID, run) else { return false }
             route = .relaunch(closeWindow: nil)
+        } else if atRest, case .type = route, let now = store.task(taskID), now.budget?.isStopped == true,
+                  TaskRoute(model(for: now))?.isFree == true {
+            // Its agent couldn't be closed: typed into, it would be refused.
+            store.mutate(taskID) {
+                $0.lastError = String(format: NSLocalizedString(
+                    "%@ is still busy in the task's session, so it wasn't moved to the other model — try again in a moment.",
+                    comment: "task model; %@ = the agent"), task.workerName)
+            }
+            return false
         }
         switch route {
         case .type:
@@ -4633,6 +4679,8 @@ final class CodingTaskEngine {
         }
         let typed = AgentPaneProbe.typesOpeningMessage(task.tool)
         let model = store.task(taskID).flatMap { self.model(for: $0) }
+        let launch = await launchModel(model, for: store.task(taskID) ?? task)
+        if let why = launch.refusal { fail(why); return false }
         // Last look before the agent is launched (and the archived session
         // brought back for it, above).
         guard stillRun(taskID, run) else {
@@ -4642,7 +4690,7 @@ final class CodingTaskEngine {
         guard delegate.automationWorktreeCommand(
             profileNameOrID: profileID.uuidString, action: "task-resume",
             args: [root, branch, store.task(taskID)?.parentBranch ?? "",
-                   task.title, task.tool.rawValue, typed ? "" : prompt, "continue"] + (model.map { [$0] } ?? [])) else {
+                   task.title, task.tool.rawValue, typed ? "" : prompt, "continue"] + (launch.argument.map { [$0] } ?? [])) else {
             fail(NSLocalizedString("Couldn't reach the workspace — is it running?", comment: "task start"))
             return false
         }
@@ -5774,6 +5822,7 @@ final class CodingTaskEngine {
         } else {
             BACDebug.log("tasks", "“\(parent.title)”: streamed planning complete")
             store.mutate(parent.id) { $0.planCompletedAt = Date() }
+            runPhases(of: parent.id)
             planWatchdogs[parent.id]?.cancel()
             planWatchdogs[parent.id] = nil
         }

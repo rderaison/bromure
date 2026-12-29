@@ -5816,7 +5816,12 @@ def _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=False,
     if not yolo and host_flags:
         flags = host_flags.strip()
     if task:
-        flags += _model_flag(tool, model)
+        run_on = _task_model(tool, model, branch)
+        if run_on is None:
+            worktree_err("task: this workspace can't use the model it was given")
+            return
+        flags += run_on[0]
+        _env.update(run_on[1])
         flags += _task_mcp_setup(branch, tool, wt_dir)
     if review:
         _review_mcp_setup(tool, wt_dir)
@@ -5908,6 +5913,147 @@ def _model_flag(tool, model):
     return " --model " + model
 
 
+def _task_model(tool, model, branch):
+    """The host's model for a task: a plain name (`_model_flag`), or, as a
+    JSON object, one from another source than the agent's own ({"model",
+    "key", "base"[, "context"]}): the host's model proxy sends whoever holds
+    `key` there. The workspace's own settings, and its other agents, stay as
+    they are. Returns (flags, env), or None when it can't be used: the agent
+    must not start on another model than the one asked for."""
+    if not (model or "").startswith("{"):
+        # Back from another source: its settings go.
+        try:
+            os.unlink(_task_model_file(branch))
+        except OSError:
+            pass
+        return _model_flag(tool, model), {}
+    try:
+        r = json.loads(model)
+        name, key, base = r["model"], r["key"], r["base"]
+        context = int(r.get("context") or 0)
+        # Words of a command line the shell splits, unquoted.
+        ok = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}", name)
+              and re.fullmatch(r"brk-[0-9a-f-]{1,120}", key)
+              and re.fullmatch(r"[0-9a-f]{16}", r["id"])
+              and re.fullmatch(r"https://[a-z0-9.-]{1,100}", base))
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not ok:
+        return None
+    if tool == "claude":
+        # Settings, not variables: the tab's shell exports the workspace's
+        # own over any given to it, and Claude's settings win over both.
+        env = {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_AUTH_TOKEN": key,
+               "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_USE_BEDROCK": "",
+               "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        for var in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+            env[var] = name
+        if context > 0:
+            # It takes a model it doesn't know for one with a million tokens.
+            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(context)
+        path = _task_model_file(branch)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"env": env}, f)
+            os.replace(path + ".new", path)
+        except OSError as e:
+            log("worktree", "task model settings write failed:", e)
+            return None
+        return " --settings=" + path + " --model " + name, {}
+    if tool == "codex":
+        p = " -c model_providers.bromure-task."
+        # No quotes: Codex takes what isn't TOML as the text it is.
+        return (" -c model_provider=bromure-task"
+                + p + "name=Bromure"
+                + p + "base_url=" + base + "/v1"
+                + p + "wire_api=responses"
+                + p + "env_key=BROMURE_TASK_KEY"
+                + (" -c model_context_window=%d" % context if context > 0 else "")
+                + " --model " + name), {"BROMURE_TASK_KEY": key}
+    if tool == "omp":
+        provider = _omp_task_provider(name, r["id"], base, context)
+        if not provider:
+            return None
+        # Every role, so none falls back to a paid model.
+        return "".join(" --%s %s/%s" % (role, provider, name)
+                       for role in ("model", "smol", "slow", "plan")), {"BROMURE_TASK_KEY": key}
+    return None
+
+
+@_config_locked
+def _omp_task_provider(name, ident, base, context):
+    """A provider of its own for a task's model in omp's models.yml (omp takes
+    none from flags or variables). Outside the block the launcher rewrites, so
+    it's kept, and enabled, like one of the user's. Returns its name."""
+    provider = "bromure-task-" + ident
+    path = os.path.join(HOME, ".omp", "agent", "models.yml")
+    begin, end = "  # >>> " + provider, "  # <<< " + provider
+    block = [begin, "  %s:" % provider, "    api: openai-completions",
+             '    baseUrl: "%s/v1"' % base, "    apiKey: BROMURE_TASK_KEY", "    models:",
+             '      - id: "%s"' % name, '        name: "%s"' % name]
+    if context > 0:
+        block.append("        contextWindow: %d" % context)
+    block.append(end)
+    try:
+        lines = []
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        if begin in lines and end in lines[lines.index(begin):]:
+            at = lines.index(begin)
+            del lines[at:lines.index(end, at) + 1]
+        at = next((i for i, l in enumerate(lines) if l.rstrip() in ("providers:", "providers: {}")), None)
+        if at is None:
+            lines.append("providers:")
+            at = len(lines) - 1
+        lines[at] = "providers:"
+        lines[at + 1:at + 1] = block
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        _replace_file(path, "\n".join(lines) + "\n")
+    except (OSError, ValueError) as e:
+        log("worktree", "omp task provider write failed:", e)
+        return ""
+    return provider
+
+
+def _task_model_file(branch):
+    return os.path.join(HOME, ".bromure", "task-model-%s.json" % branch.replace("/", "-"))
+
+
+def _codex_session(wt_dir):
+    """The id of Codex's latest conversation in `wt_dir`, or "". `resume
+    --last` only looks among those of the provider it's started with, so a
+    task moved to another one would start over."""
+    root = os.path.join(HOME, ".codex", "sessions")
+    found = []
+    for d, _, names in os.walk(root):
+        for n in names:
+            if n.startswith("rollout-") and n.endswith(".jsonl"):
+                p = os.path.join(d, n)
+                try:
+                    found.append((os.path.getmtime(p), p))
+                except OSError:
+                    pass
+    for _, p in sorted(found, reverse=True)[:200]:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                meta = json.loads(f.readline()).get("payload") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        sid = meta.get("id") or ""
+        if (meta.get("cwd") == wt_dir and isinstance(sid, str)
+                and re.fullmatch(r"[0-9a-fA-F-]{36}", sid)
+                # A subagent's isn't the task's.
+                and not isinstance(meta.get("source"), dict)):
+            return sid
+    return ""
+
+
 def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
                  resume=False, model=""):
     """Coding-board review feedback: reopen an agent tab in an EXISTING
@@ -5930,12 +6076,21 @@ def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
         worktree_err("task-resume: no worktree checkout for %s" % branch)
         return
     env = {"BROMURE_AC_WT_TOOL": tool, "BROMURE_AC_WT_PROMPT": prompt_b64}
-    flags = (_YOLO_FLAGS.get(tool, "") + _model_flag(tool, model)
+    run_on = _task_model(tool, model, branch)
+    if run_on is None:
+        worktree_err("task-resume: this workspace can't use the model it was given")
+        return
+    env.update(run_on[1])
+    flags = (_YOLO_FLAGS.get(tool, "") + run_on[0]
              + _task_mcp_setup(branch, tool, wt_dir))
     _delegation_mcp_setup(tool, wt_dir)
     if resume and _RESUME_FLAGS.get(tool):
         # Resume flags FIRST (codex's is a subcommand).
-        flags = (_RESUME_FLAGS[tool] + " " + flags).strip()
+        again = _RESUME_FLAGS[tool]
+        if tool == "codex":
+            sid = _codex_session(wt_dir)
+            again = "resume " + sid if sid else again
+        flags = (again + " " + flags).strip()
     if flags:
         env["BROMURE_AC_WT_FLAGS"] = flags
     if _YOLO_FLAGS.get(tool):
@@ -6065,7 +6220,7 @@ def _seed_question_hooks():
         log("plan", "question hook seeding failed: %s" % e)
 
 
-def _plan_tab(cwd, slug, display, tool, prompt_b64):
+def _plan_tab(cwd, slug, display, tool, prompt_b64, model=""):
     """Planning interview for a coding-board task: runs IN the task's
     configured directory — no worktree. Planning writes no code, and the
     agent must see the tree exactly as the user left it (uncommitted work
@@ -6090,7 +6245,12 @@ def _plan_tab(cwd, slug, display, tool, prompt_b64):
     except OSError:
         pass
     env = {"BROMURE_AC_WT_TOOL": tool, "BROMURE_AC_WT_PROMPT": prompt_b64}
-    flags = _YOLO_FLAGS.get(tool, "") + _task_mcp_setup(branch, tool, cwd)
+    run_on = _task_model(tool, model, branch)
+    if run_on is None:
+        worktree_err("plan: this workspace can't use the model it was given")
+        return
+    env.update(run_on[1])
+    flags = _YOLO_FLAGS.get(tool, "") + run_on[0] + _task_mcp_setup(branch, tool, cwd)
     if flags:
         env["BROMURE_AC_WT_FLAGS"] = flags
     if _YOLO_FLAGS.get(tool):
@@ -6174,7 +6334,7 @@ def _plan_claude_sdk_ready():
 _PLAN_DRIVER_TOOLS = ("claude", "codex", "grok")
 
 
-def _plan_stream(cwd, slug, display, tool, prompt_b64):
+def _plan_stream(cwd, slug, display, tool, prompt_b64, model=""):
     """Planning interview over the plan-stream driver: a headless process
     that runs the agent's machine protocol and emits normalized NDJSON to
     the host on vsock 5832 — no tmux window, no transcript scraping. Any
@@ -6190,16 +6350,16 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
         # No machine-protocol driver for this agent (kimi, omp): the
         # visible tmux planning session works for every agent.
         log("plan", "no plan driver for %s — tmux planning session" % tool)
-        _plan_tab(cwd, slug, display, tool, prompt_b64)
+        _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     if not os.path.exists(_PLAN_DRIVER) or not shutil.which(tool):
         log("plan", "driver or %s binary missing — tmux fallback" % tool)
-        _plan_tab(cwd, slug, display, tool, prompt_b64)
+        _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     if tool == "claude":
         if not shutil.which("node") or not _plan_claude_sdk_ready():
             log("plan", "claude driver deps missing — tmux fallback")
-            _plan_tab(cwd, slug, display, tool, prompt_b64)
+            _plan_tab(cwd, slug, display, tool, prompt_b64, model)
             return
         # Board MCP config the node driver loads (claude branch of
         # _task_mcp_setup; the returned CLI flag is irrelevant here).
@@ -6208,6 +6368,23 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
     if tool == "grok":
         # Grok's folder trust also gates project-scope MCP servers.
         _pretrust(tool, cwd)
+    run_on = _task_model(tool, model, branch)
+    if run_on is None:
+        worktree_err("plan: this workspace can't use the model it was given")
+        return
+    # The driver starts the agent: its model goes there as variables, set
+    # after the workspace's own.
+    run_env = dict(run_on[1])
+    if tool == "claude" and model:
+        try:
+            with open(_task_model_file(branch), encoding="utf-8") as f:
+                run_env.update(json.load(f)["env"])
+        except (OSError, ValueError, KeyError):
+            pass
+        if run_on[0]:
+            run_env["BROMURE_PLAN_MODEL"] = run_on[0].split()[-1]
+    elif tool == "codex" and run_on[0]:
+        run_env["BROMURE_PLAN_FLAGS"] = run_on[0].replace(" --model ", " -c model=")
     logf = None
     try:
         logf = open(os.path.join(OUTBOX, "plan-driver.log"), "a")
@@ -6225,6 +6402,7 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
             ["bash", "-c",
              "for f in %s/proxy.env %s/api_key.env; do " % (META, META) +
              'if [ -r "$f" ]; then set -a; . "$f"; set +a; fi; done; '
+             "".join("export %s=%s; " % (k, shlex.quote(v)) for k, v in run_env.items()) +
              'exec python3 "$@"', "plan-driver",
              _PLAN_DRIVER, tool, branch, cwd, prompt_b64],
             cwd=cwd, stdin=_DEVNULL,
@@ -6233,7 +6411,7 @@ def _plan_stream(cwd, slug, display, tool, prompt_b64):
         if logf:
             logf.close()
         log("plan", "driver spawn failed (%s) — tmux fallback" % e)
-        _plan_tab(cwd, slug, display, tool, prompt_b64)
+        _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     if logf:
         logf.close()   # the child holds its own copy of the fd
@@ -6273,9 +6451,9 @@ def _automation_run_body(cwd, slug, display, tool, prompt_b64, mode="", base="",
         # the vsock 5832 listener; without it (old host) plans keep the
         # tmux transcript path.
         if os.path.exists(_PLAN_STREAM_FLAG):
-            _plan_stream(cwd, slug, display, tool, prompt_b64)
+            _plan_stream(cwd, slug, display, tool, prompt_b64, model)
         else:
-            _plan_tab(cwd, slug, display, tool, prompt_b64)
+            _plan_tab(cwd, slug, display, tool, prompt_b64, model)
         return
     root = _worktree_main_root(cwd) if os.path.isdir(cwd) else None
     if mode == "task" and root == os.path.expanduser("~"):

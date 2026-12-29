@@ -86,7 +86,7 @@ const MAP: Record<string, L> = {
   'ellipsis.curlybraces': 'Braces', 'cat.fill': 'Cat', 'fox.fill': 'Squirrel', 'cube.box.fill': 'Box', 'key.radiowaves.forward': 'KeySquare',
   'key.radiowaves.forward.fill': 'KeySquare', 'key.viewfinder': 'ScanLine',
   // boards: coding tasks + automations
-  'arrow.turn.down.right': 'CornerDownRight', 'arrowshape.turn.up.left.fill': 'Reply', 'checkmark.shield': 'ShieldCheck', 'doc.questionmark': 'FileQuestionMark',
+  'arrow.turn.down.right': 'CornerDownRight', 'arrowshape.turn.up.left.fill': 'Reply', 'checkmark.shield': 'ShieldCheck', 'list.bullet.clipboard': 'ClipboardList', 'dollarsign.circle': 'CircleDollarSign', 'doc.questionmark': 'FileQuestionMark',
   'exclamationmark.bubble.fill': 'MessageSquareDot', 'forward.end': 'SkipForward', 'pencil.circle.fill': 'SquarePen', 'person.crop.circle.fill': 'CircleUser',
   'person.fill.checkmark': 'UserCheck', 'plus.circle': 'CirclePlus', 'plus.circle.fill': 'CirclePlus', 'point.topleft.down.to.point.bottomright.curvepath': 'GitCommitHorizontal',
   'tray.full.fill': 'Inbox', 'exclamationmark': 'CircleExclamationPoint',

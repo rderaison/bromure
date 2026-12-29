@@ -241,7 +241,8 @@ struct BromureAC: ParsableCommand {
             case let w where w.hasPrefix("subagents"):
                 (view, size) = SubagentsPreview.view(w)
             case "task-sizes":
-                (view, size) = (AnyView(Form { TaskModelRows(chosen: .constant(["codex": ["small": "gpt-6-luna"]])) }
+                (view, size) = (AnyView(Form { TaskModelRows(chosen: .constant(["codex": ["small": "gpt-6-luna"], "claude": ["small": "@server:qwen3-coder:30b"]]),
+                                                               groups: [.init(place: "server", name: "Custom server", models: ["qwen3-coder:30b"])]) }
                     .formStyle(.grouped)), NSSize(width: 660, height: 180))
             case "task-cards":
                 (view, size) = TaskCardsPreview.view()
@@ -1172,6 +1173,8 @@ final class ACAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     /// session header, the workspace's Models settings and `/state` read it so
     /// a fallback to the API key is never silent.
     var subscriptionAuthNotes: [UUID: [Profile.Tool: Profile.SubscriptionResolution]] = [:]
+    /// The on-device engine holds models for tasks (`startTaskModelsOnDevice`).
+    var taskModelsOnDevice: Set<String> = []
 
     /// Debounced observer of the global Models settings (Combine).
     var modelSettingsObserver: Any?

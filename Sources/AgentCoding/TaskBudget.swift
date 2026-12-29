@@ -15,6 +15,9 @@ struct TaskBudget: Codable, Equatable, Sendable {
     /// Its agent's spending doesn't come by here (a Mac's own agents, a
     /// session that also does other work): shown, never enforced.
     var uncounted: Bool?
+    /// Its model costs nothing (the user's own server, on-device): nothing
+    /// to hold it to.
+    var free: Bool?
 
     static let presets: [Double] = [1, 2, 5, 10, 20, 50]
     static let range: ClosedRange<Double> = 0.01...10_000
@@ -40,7 +43,7 @@ struct TaskBudget: Codable, Equatable, Sendable {
 
     /// What part of it no dollar limit can hold; nil: none.
     var unpricedText: String? {
-        guard uncounted != true, spend.unpricedTokens > 0 else { return nil }
+        guard uncounted != true, free != true, spend.unpricedTokens > 0 else { return nil }
         return String(format: NSLocalizedString("%@ tokens have no known price and don't count toward the budget", comment: "task budget"),
                       ModelSpend.short(spend.unpricedTokens))
     }
