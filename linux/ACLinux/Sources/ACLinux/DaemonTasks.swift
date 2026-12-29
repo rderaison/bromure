@@ -23,7 +23,10 @@ extension Daemon {
         let doc = (body.foundationObject as? [String: Any]) ?? [:]
         switch (method, path) {
         case ("GET", "/tasks"): return await reply { $0.taskList() }
-        case ("POST", "/tasks"): return await okReply { $0.upsertTask(doc) }
+        case ("POST", "/tasks"):
+            // No on-device engine here: said, not a task that can't start.
+            if let why = TaskRoute.deviceRefusal(task: doc) { return ControlResponse(400, ["ok": .bool(false), "error": .string(why)]) }
+            return await okReply { $0.upsertTask(doc) }
         case ("GET", let p) where p.hasPrefix("/tasks/") && p.hasSuffix("/transcript"):
             guard let id = UUID(uuidString: Self.segment(p.dropFirst("/tasks/".count).dropLast("/transcript".count)))
             else { return .error(400, "Bad task id") }
@@ -172,7 +175,7 @@ extension SessionStores {
     /// `DELETE /tasks/<id>`): macOS's, less what needs its task dispatcher
     /// (assign, answer, recall, locate); the plan stream's relay is
     /// DaemonPlanStreams.swift's.
-    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=a285acad498ba77d @283ceeaa4
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onTaskCommand h=46e69f02d2f3be1b @b0163653c
     func taskCommand(_ id: UUID, _ action: String, _ body: [String: Any]) -> [String: Any] {
         guard let engine = codingTaskEngine else { return ["error": "no task engine"] }
         guard codingTasks.task(id) != nil else { return ["error": "unknown task"] }
@@ -241,8 +244,12 @@ extension SessionStores {
             let pr = body["prURL"] as? String
             Task { @MainActor in _ = await engine.reportLanding(id, status: status, summary: summary, prURL: pr) }
         case "size":
-            // {size: small|medium|large}; without it, the agent's own model.
+            // {size: small|medium|large}, or {model: "@server:qwen3:32b"}
+            // for one of another source; neither: the agent's own. No
+            // on-device engine here.
+            if TaskRoute(body["model"] as? String)?.place == TaskRoute.device { return ["ok": false, "error": TaskRoute.deviceRefusal] }
             engine.setSize(id, (body["size"] as? String).flatMap(TaskSize.init(rawValue:)),
+                           model: body["model"] as? String,
                            sendBack: body["sendBack"] as? Bool == true)
         case "budget":
             // {dollars: n}; without it (or null), no limit.

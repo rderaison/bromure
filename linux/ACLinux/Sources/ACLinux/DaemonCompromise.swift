@@ -44,14 +44,19 @@ extension Daemon {
     func workspaceRows(_ recs: [VMRecord]) async -> [JSONValue] {
         let profiles = recs.map { existingProfile(for: $0) }
         let subscribed = profiles.map { $0.map(subscribedProviders(for:)) ?? [] }
-        let ready: [UUID: [Profile.ToolSpec]] = await MainActor.run {
-            var out: [UUID: [Profile.ToolSpec]] = [:]
+        let (ready, options): ([UUID: [Profile.ToolSpec]], [UUID: [TaskModelGroup]]) = await MainActor.run {
+            var out: [UUID: [Profile.ToolSpec]] = [:], groups: [UUID: [TaskModelGroup]] = [:]
             for (p, sub) in zip(profiles, subscribed) {
-                if let p { out[p.id] = p.readyToolSpecs(ModelSettingsStore.shared.effective(for: p), subscribed: sub) }
+                guard let p else { continue }
+                let settings = ModelSettingsStore.shared.effective(for: p)
+                out[p.id] = p.readyToolSpecs(settings, subscribed: sub)
+                groups[p.id] = TaskRoute.groups(settings)
             }
-            return out
+            return (out, groups)
         }
-        return zip(recs, profiles).map { compromisedRow($0, profile: $1, ready: $1.flatMap { ready[$0.id] }) }
+        return zip(recs, profiles).map {
+            compromisedRow($0, profile: $1, ready: $1.flatMap { ready[$0.id] }, taskModelOptions: $1.flatMap { options[$0.id] } ?? [])
+        }
     }
 
     /// A workspace row of /state, as macOS's: its run state and size, its
@@ -59,9 +64,10 @@ extension Daemon {
     /// values), the agents it can run, whether something restricts its
     /// traffic, Squelch, a boot failure, terminal appearance overrides.
     // partial: cpuCount is the VM record's; no attached Mac's agents (a server lists only its own)
-    // @port ACAppDelegate.automationWorkspaceList() h=1b723906f75d17ac @aa28d3464
+    // @port ACAppDelegate.automationWorkspaceList() h=779717224537ad5a @b0163653c
     // @port ACAppDelegate.static homeImageBytes(_: URL) h=0a65e360ff407aee @d3ebbda2
-    func compromisedRow(_ rec: VMRecord, profile: Profile?, ready: [Profile.ToolSpec]?) -> JSONValue {
+    func compromisedRow(_ rec: VMRecord, profile: Profile?, ready: [Profile.ToolSpec]?,
+                        taskModelOptions: [TaskModelGroup] = []) -> JSONValue {
         guard case .object(var o) = rec.workspaceJSON else { return rec.workspaceJSON }
         o["compromised"] = .bool(profile.map { Self.isCompromised($0, store: profileStore) } ?? false)
         let dir = vmDir(rec.id)
@@ -99,6 +105,9 @@ extension Daemon {
             // How its tasks finish, are checked, and each size's model (a
             // dictionary: carried whole, not only the plain values).
             for (k, v) in profile.taskRowFields { if let j = JSONValue(foundation: v) { o[k] = j } }
+            // The other sources' models its tasks can run on; there even
+            // when empty (its absence says an older host).
+            o["taskModelOptions"] = .array(taskModelOptions.compactMap { JSONValue(foundation: $0.row) })
         }
         // Squelch's setting and what it saved (macOS: the workspace row's
         // squelch / squelchSummary).

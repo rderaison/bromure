@@ -13,6 +13,73 @@ extension LinuxSessionHost: CodingTaskHost, AutomationHost {
     // @port ACAppDelegate.countsSpending(for: Profile.ID) h=f3b93192007e8099 @81c2dd9e8
     func countsSpending(for id: Profile.ID) -> Bool { LinuxMachines.shared?.attached[id] == nil }
 
+    // MARK: Tasks on other models
+
+    /// A task's model on another source, made reachable for its agent about
+    /// to start: the proxy told where the task's key leads, and what the
+    /// guest needs. No on-device engine here: an "@device:" one is refused
+    /// (the launch says it isn't available; the daemon log, why).
+    // @port ACAppDelegate.prepareTaskRoute(_: TaskRoute, for: CodingTask) h=11a333f4b5824d88 @149f8b328
+    // partial: no on-device place (the built-in engine is macOS-only): an "@device:" route is refused
+    func prepareTaskRoute(_ route: TaskRoute, for task: CodingTask) async -> String? {
+        let id = task.profileID
+        guard route.place != TaskRoute.device else {
+            FileHandle.standardError.write(Data("bromure-ac daemon: a task's model “\(route.model)” is on-device: \(TaskRoute.deviceRefusal)\n".utf8))
+            return nil
+        }
+        guard let p = profile(for: id) else { return nil }
+        let settings = ModelSettingsStore.shared.effective(for: p)
+        guard let target = route.target(settings, profileID: id, awsRegion: p.awsCredentials.region, task: task.id),
+              let e = target.engine else { return nil }
+        InferenceRepairProxy.shared.addTaskRoute(id, route.id(for: task.id), target)
+        InferenceRepairProxy.shared.startIfNeeded()
+        var context = Profile.contextWindow(ofModel: target.model, in: settings)
+            ?? EngineModelMeta.meta(base: e.base, model: target.model)?.context
+        if context == nil, !e.isBedrock {
+            context = await Task.detached {
+                EngineModelMeta.refresh(base: e.base, apiKey: e.apiKey, model: target.model, waitUpTo: 1.5)?.context
+            }.value
+        }
+        return route.launchArgument(profileID: id, task: task.id, context: context)
+    }
+
+    /// Tasks came, went or changed their model: every workspace's task
+    /// routes told to the proxy again.
+    // @port ACAppDelegate.taskModelsChanged() h=a8cd17f770e266d8 @728ade6f7
+    // partial: no on-device models to load or let go (macOS: startTaskModelsOnDevice); the proxy is told every workspace's task routes again instead
+    func taskModelsChanged() { registerAllTaskRoutes() }
+
+    /// Where a workspace's tasks go, told to the proxy (its Models settings
+    /// changed, it starts, the daemon was restarted).
+    // @port ACAppDelegate.registerTaskRoutes(for: Profile) h=0c5e81f262a6bcff @728ade6f7
+    // partial: no on-device models (startTaskModelsOnDevice)
+    func registerTaskRoutes(for p: Profile) {
+        guard let tasks = SessionStores.shared?.codingTasks.tasks else { return }
+        TaskRoute.register(tasks, for: p, settings: ModelSettingsStore.shared.effective(for: p))
+    }
+
+    /// The same for every workspace with a task that isn't done, and those
+    /// told routes before (told none, when they have none any more).
+    // @port-skip linux-only: registerTaskRoutes(for:) for all workspaces at once (the daemon's start, a task's change, the Models settings' change)
+    func registerAllTaskRoutes() {
+        guard let tasks = SessionStores.shared?.codingTasks.tasks else { return }
+        let live = Set(tasks.filter { $0.stage != .done }.map(\.profileID))
+        let profiles = ProfileStore().loadAll()
+        var routed = Set<UUID>()
+        for id in live.union(Self.taskRouteProfiles) {
+            guard let p = profiles.first(where: { $0.id == id }) else {
+                InferenceRepairProxy.shared.setTaskRoutes(id, [:])
+                continue
+            }
+            TaskRoute.register(tasks, for: p, settings: ModelSettingsStore.shared.effective(for: p))
+            if !InferenceRepairProxy.shared.taskEngines(for: id).isEmpty { routed.insert(id) }
+        }
+        Self.taskRouteProfiles = routed
+    }
+
+    /// The workspaces last told task routes.
+    @MainActor static var taskRouteProfiles: Set<UUID> = []
+
     // MARK: The guest
 
     /// A task's transcript: its archived copy, else the guest's, else (a
@@ -293,4 +360,18 @@ extension LinuxSessionHost: SwitchboardHost {
     /// The Macs attached to this server (macOS: ACAppDelegate.attachedMachines).
     // @port-skip linux-only: LinuxMachines' roster (DaemonMachines)
     var attachedMachines: [UUID: AttachedMachine] { LinuxMachines.shared?.attached ?? [:] }
+}
+
+extension TaskRoute {
+    /// Why a task can't run on an on-device model here.
+    // @port-skip linux-only: the built-in on-device engine is macOS-only
+    static let deviceRefusal = "On-device models run only on a Mac's built-in engine, which this server doesn't have: pick a model from the custom server or a provider for the task."
+
+    /// A task (or its planner) set to an on-device model: why that's refused
+    /// here. `doc`: a task as a client sends it.
+    // @port-skip linux-only: the built-in on-device engine is macOS-only
+    static func deviceRefusal(task doc: [String: Any]) -> String? {
+        let models = [doc["model"] as? String, (doc["lead"] as? [String: Any])?["model"] as? String]
+        return models.contains { TaskRoute($0)?.place == device } ? deviceRefusal : nil
+    }
 }

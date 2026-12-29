@@ -61,6 +61,9 @@ extension Daemon {
             automations.start()
             tasks.resumePlanningWatchdogs()
             tasks.startHousekeeping()
+            // Tasks that ran on a model of their own before a restart keep
+            // their route (the VMs were adopted before the tasks were read).
+            host.registerAllTaskRoutes()
             // Delegations between agents, and the board's dispatcher (tasks
             // handed to a session or a room come back through them).
             let delegations = DelegationEngine(store: stores.delegations, sessions: stores.sessions,

@@ -99,9 +99,11 @@ extension Daemon {
     /// on the built-in engine is told it's macOS-only (the daemon log; its
     /// agents' calls get the proxy's wire-shaped "no engine" error).
     // partial: external engines only (the built-in MLX engine is macOS-only); status to the daemon log (no pane)
-    // @port ACAppDelegate.startLocalEngineIfNeeded(for: Profile) h=f08c2a0c5693ee85 @7057d502
+    // @port ACAppDelegate.startLocalEngineIfNeeded(for: Profile) h=f54029bab3d69891 @b0163653c
     func startLocalEngineIfNeeded(for profile: Profile) {
         let pid = profile.id
+        // Its tasks on a model of their own, whatever the workspace's agents use.
+        Task { @MainActor in LinuxSessionHost.shared?.registerTaskRoutes(for: profile) }
         guard !profile.distinctLocalModelIDs.isEmpty else {
             InferenceRepairProxy.shared.setExternalEngine(pid, nil)
             return
