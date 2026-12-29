@@ -50,6 +50,11 @@ protocol CodingTaskHost: CheckoutRemovalHost, MachineTypeHost {
     func readyAgents(for id: Profile.ID) -> [Profile.Tool]
     /// Its agents' model traffic goes through the proxy, which counts it.
     func countsSpending(for id: Profile.ID) -> Bool
+    /// Make `route` reachable for a task's agent about to start, and say what
+    /// the guest needs (`TaskRoute.launchArgument`); nil: it isn't set up.
+    func prepareTaskRoute(_ route: TaskRoute, for id: Profile.ID) async -> String?
+    /// Tasks came, went or changed: a model only they used can be let go.
+    func taskModelsChanged()
     func startProfileForAutomation(_ id: Profile.ID, detached: Bool)
     func unattendedLaunchRefusal(_ id: Profile.ID) -> String?
     /// The workspace's live tab roster; nil while it isn't attached here.
@@ -70,6 +75,8 @@ protocol CodingTaskHost: CheckoutRemovalHost, MachineTypeHost {
 
 extension CodingTaskHost {
     func countsSpending(for id: Profile.ID) -> Bool { true }
+    func prepareTaskRoute(_ route: TaskRoute, for id: Profile.ID) async -> String? { nil }
+    func taskModelsChanged() {}
     func readyAgents(for id: Profile.ID) -> [Profile.Tool] { profile(for: id)?.allToolSpecs.map(\.tool) ?? [] }
     /// waitForSessionQuiet with ACAppDelegate's defaults (20 s quiet, 30 min cap).
     func waitForSessionQuiet(profileID: Profile.ID, branch: String, tool: Profile.Tool? = nil) async -> Bool {

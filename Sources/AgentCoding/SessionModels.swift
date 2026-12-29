@@ -475,6 +475,11 @@ final class SessionListModel {
     /// that VM's Docker node in the source list.
     var dockerSelectedID: Profile.ID?
     /// True when the Grid is the active stage surface.
+    /// What's on stage belongs to no machine (the inbox, the task board,
+    /// automations): the toolbar names none, nor its keys. The last one
+    /// picked stays selected underneath.
+    var stageHasNoMachine: Bool { inboxSelected || taskBoardSelected || automationBoardSelected }
+
     var gridSelected = false {
         didSet { if gridSelected != oldValue { onGridSelectedChange?(gridSelected) } }
     }

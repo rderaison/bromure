@@ -95,6 +95,7 @@ extension ACAppDelegate {
     /// guest reaches it once ready via the vsock-8446 bridge. No-op when the
     /// profile needs no local model. (Single-engine phase: one model.)
     @MainActor func startLocalEngineIfNeeded(for rawProfile: Profile) {
+        registerTaskRoutes(for: rawProfile)
         // Same global-model projection as applyRouting: the local engine spins up
         // when the global tiers/local-server (not per-workspace fields) call for it.
         let profile = rawProfile.overlaidWithGlobalModels(ModelSettingsStore.shared.effective(for: rawProfile),

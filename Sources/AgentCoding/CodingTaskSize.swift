@@ -6,17 +6,42 @@ import Foundation
 extension CodingTaskEngine {
     /// The model `t`'s agent is to run on; nil: its own.
     func model(for t: CodingTask) -> String? {
-        t.size.flatMap { (delegate?.profile(for: t.profileID)?.models ?? .appDefault).model(t.tool, $0) }
+        t.chosenModel(delegate?.profile(for: t.profileID)?.models ?? .appDefault)
     }
 
     /// The user's size for a task (nil: the agent's own model). `sendBack`: a
     /// reviewed task's comments go to the agent now, on the new model.
     /// Otherwise it takes hold when the agent next starts or is given more.
-    func setSize(_ taskID: UUID, _ size: TaskSize?, sendBack: Bool = false) {
+    /// `model`: one from another source instead (`TaskRoute`). A task whose
+    /// budget is used up goes on at once when its new model costs nothing.
+    func setSize(_ taskID: UUID, _ size: TaskSize?, model: String? = nil, sendBack: Bool = false) {
         guard let t = store.task(taskID) else { return }
-        store.mutate(taskID) { $0.size = size }
+        let route = TaskRoute(model)
+        store.mutate(taskID) { $0.size = route == nil ? size : nil; $0.model = route?.text }
+        syncBudgets()
+        if t.budget?.isStopped == true, t.stage == .inProgress, store.task(taskID)?.budget?.isStopped != true {
+            resumeSession(taskID, atRest: true)   // its turn was refused
+            return
+        }
         guard sendBack, t.stage == .testing, t.landing == nil else { return }
         Task { await self.sendBack(taskID) }
+    }
+
+    /// `model` as the guest takes it: a name as it is, another source's with
+    /// what the agent needs to reach it (nil: the agent's own). A source that
+    /// isn't there says why, and the agent isn't started: it would run, and
+    /// spend, on another model than the user chose.
+    func launchModel(_ model: String?, for t: CodingTask) async -> (argument: String?, refusal: String?) {
+        guard let route = TaskRoute(model) else { return (model, nil) }
+        guard let delegate else { return (nil, nil) }
+        let ready = try? await delegate.guestExec(profileID: t.profileID, command: TaskRoute.guestCheck, timeout: 10)
+        guard ready?.contains("yes") == true else {
+            return (nil, NSLocalizedString("Restart the workspace once to run its tasks on other models.", comment: "task start"))
+        }
+        guard let argument = await delegate.prepareTaskRoute(route, for: t.profileID) else {
+            return (nil, String(format: NSLocalizedString("“%@” isn't available — check its source in Preferences › Models, or pick another model for the task.", comment: "task start; %@ = a model's name"), route.model))
+        }
+        return (argument, nil)
     }
 
     /// A live agent on another model than the task's: end it, so that its

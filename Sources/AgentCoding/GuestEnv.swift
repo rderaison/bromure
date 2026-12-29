@@ -337,7 +337,8 @@ extension SessionDisk {
             // for the still-running agent (its env is frozen at exec).
             let key = EngineKey.perVM(profileID: profile.id)
             for spec in profile.allToolSpecs where spec.authMode == .local {
-                for export in spec.tool.localEnvExports(model: localModel, key: key) {
+                for export in spec.tool.localEnvExports(model: localModel, key: key,
+                                                               context: Profile.Tool.claude == spec.tool ? Self.localModelContext(profile: profile) : nil) {
                     proxyLines.append("export \(export.name)=\(shellQuote(export.value))")
                 }
             }

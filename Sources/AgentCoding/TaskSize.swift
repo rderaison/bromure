@@ -44,7 +44,7 @@ public struct TaskModels: Equatable, Sendable {
     func model(_ tool: Profile.Tool, _ size: TaskSize) -> String? {
         guard Self.tools.contains(tool) else { return nil }
         let m = chosen[tool.rawValue]?[size.rawValue] ?? Self.defaults[tool.rawValue]?[size.rawValue] ?? ""
-        return Self.isModel(m) ? m : nil
+        return Self.isModel(m) || TaskRoute(m) != nil ? m : nil
     }
 
     mutating func set(_ tool: Profile.Tool, _ size: TaskSize, _ model: String) {
@@ -68,7 +68,7 @@ public struct TaskModels: Equatable, Sendable {
 
     /// "Small (haiku)"; without a model, the size alone.
     func label(_ tool: Profile.Tool, _ size: TaskSize) -> String {
-        model(tool, size).map { "\(size.label) (\($0))" } ?? size.label
+        model(tool, size).map { "\(size.label) (\(TaskRoute.name($0)))" } ?? size.label
     }
 
     /// A size and its model, as a card's button offers it.

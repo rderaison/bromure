@@ -95,6 +95,26 @@ final class InferenceRepairProxy: @unchecked Sendable {
         modelMapLock.lock(); defer { modelMapLock.unlock() }; return externalEngineByProfile[profileID]
     }
 
+    /// Where tasks on a model of their own go, by workspace and route
+    /// (`EngineKey.forRoute`).
+    private var taskRoutes: [UUID: [String: TaskRouteTarget]] = [:]
+
+    func setTaskRoutes(_ profileID: UUID, _ routes: [String: TaskRouteTarget]) {
+        modelMapLock.lock(); taskRoutes[profileID] = routes.isEmpty ? nil : routes; modelMapLock.unlock()
+    }
+    func addTaskRoute(_ profileID: UUID, _ id: String, _ target: TaskRouteTarget) {
+        modelMapLock.lock(); taskRoutes[profileID, default: [:]][id] = target; modelMapLock.unlock()
+    }
+    func taskRoute(_ id: String, for profileID: UUID) -> TaskRouteTarget? {
+        modelMapLock.lock(); defer { modelMapLock.unlock() }; return taskRoutes[profileID]?[id]
+    }
+    /// The servers a workspace's tasks are sent to.
+    func taskEngines(for profileID: UUID) -> [ExternalEngine.Config] {
+        modelMapLock.lock(); defer { modelMapLock.unlock() }
+        return taskRoutes[profileID]?.values.compactMap(\.engine) ?? []
+    }
+
+
     /// Start the accept loop if not already running. Idempotent.
     func startIfNeeded(enginePort: Int = InferenceService.enginePort) {
         lock.lock(); defer { lock.unlock() }
@@ -374,6 +394,23 @@ final class InferenceRepairProxy: @unchecked Sendable {
     /// closes the connection).
     static func respond(to req: Request, enginePort: Int,
                         streamFD: Int32? = nil) -> Data? {
+        // Who asks, and where that leads: a task's own model by its key,
+        // else the workspace's engine (nil: the built-in one).
+        let who = caller(of: req)
+        let pid = who?.profileID
+        var task: TaskRouteTarget?
+        if let who, let route = who.route {
+            task = shared.taskRoute(route, for: who.profileID)
+            // Never the workspace's engine instead: the user chose this one.
+            guard task != nil else {
+                let why = "This task's model isn't set up any more. Pick another for the task, or set its source up again in Preferences › Models."
+                let body = (API.of(path: req.path)?.wire ?? .chat).errorJSON(message: why, type: "api_error")
+                return httpResponse(status: 503, headers: [("Content-Type", "application/json")],
+                                    body: (try? JSONSerialization.data(withJSONObject: body)) ?? Data())
+            }
+        }
+        let external = task != nil ? task?.engine : pid.flatMap { shared.externalEngine(for: $0) }
+
         // Anything that isn't a repairable inference POST: transparent proxy.
         guard let api = API.of(path: req.path), req.method == "POST",
               var payload = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any] else {
@@ -381,21 +418,20 @@ final class InferenceRepairProxy: @unchecked Sendable {
             // all other passthrough traffic still targets the built-in engine.
             if req.method == "GET",
                req.path.split(separator: "?").first.map(String.init) == "/v1/models",
-               let pid = profileID(in: req), let ext = shared.externalEngine(for: pid) {
-                return externalModels(ext, pid: pid)
+               let ext = external {
+                return externalModels(ext, pid: pid, model: task?.model)
             }
             return passthrough(req, enginePort: enginePort)
         }
-
-        // Identify the calling VM from its per-VM key (nil for admin/internal).
-        let pid = profileID(in: req)
 
         // Guests are configured with the real model name. Remap only the
         // legacy `bromure-local` sentinel (old guests) and RETIRED names — a
         // running agent's env is frozen at exec, so after a live model switch
         // it keeps sending the old name until restarted. Anything else passes
         // through untouched.
-        if let pid, let m = payload["model"] as? String,
+        if let task {
+            payload["model"] = task.model
+        } else if let pid, let m = payload["model"] as? String,
            let repo = shared.remappedLocalModel(for: m, profileID: pid) {
             payload["model"] = repo
         }
@@ -410,7 +446,7 @@ final class InferenceRepairProxy: @unchecked Sendable {
         // into this wire's native message — everything downstream (rescue,
         // continuation, SSE, tracing) is engine-agnostic.
         let sendUpstream: ([String: Any]) -> (Data?, Int)
-        if let pid, let ext = shared.externalEngine(for: pid) {
+        if let ext = external {
             let wire = api.wire
             sendUpstream = { p in externalSend(p, wire: wire, config: ext) }
         } else {
@@ -464,7 +500,7 @@ final class InferenceRepairProxy: @unchecked Sendable {
         if let streamFD, let pid,
            ProcessInfo.processInfo.environment["BROMURE_LOCAL_STREAM"] != "0" {
             let handled: Bool
-            if let ext = shared.externalEngine(for: pid) {
+            if let ext = external {
                 handled = streamConversation(req: req, payload: payload, api: api,
                                              pid: pid, ext: ext, clientFD: streamFD)
             } else {
@@ -793,9 +829,9 @@ final class InferenceRepairProxy: @unchecked Sendable {
 
     /// The calling VM's profile id, recovered from the request's per-VM bearer
     /// key (nil for the admin key / internal probes).
-    private static func profileID(in req: Request) -> UUID? {
+    private static func caller(of req: Request) -> (profileID: UUID, route: String?)? {
         let rawAuth = req.headerValue("authorization") ?? ""
-        return EngineKey.profileID(forKey: rawAuth.hasPrefix("Bearer ")
+        return EngineKey.identity(forKey: rawAuth.hasPrefix("Bearer ")
                                    ? String(rawAuth.dropFirst(7)) : rawAuth)
     }
 
@@ -828,14 +864,15 @@ final class InferenceRepairProxy: @unchecked Sendable {
 
     /// Relay `GET /v1/models` to a workspace's external engine (readiness
     /// probes / model listings from the guest).
-    private static func externalModels(_ config: ExternalEngine.Config, pid: UUID?) -> Data {
+    private static func externalModels(_ config: ExternalEngine.Config, pid: UUID?, model: String? = nil) -> Data {
         // bedrock-runtime has no `GET /models`; answer with the model(s) this
         // workspace was configured for, so CLIs that list before they chat
         // (grok) see something to pick.
-        if config.isBedrock {
-            let ids = pid.flatMap { InferenceRepairProxy.shared.activeModel(for: $0) }.map { [$0] } ?? []
+        // A task's key gets its one model, whatever else the server has.
+        if config.isBedrock || model != nil {
+            let ids = model.map { [$0] } ?? pid.flatMap { InferenceRepairProxy.shared.activeModel(for: $0) }.map { [$0] } ?? []
             let body: [String: Any] = ["object": "list",
-                                       "data": ids.map { ["id": $0, "object": "model", "owned_by": "bedrock"] }]
+                                       "data": ids.map { ["id": $0, "object": "model", "owned_by": config.isBedrock ? "bedrock" : "bromure"] }]
             return httpResponse(status: 200, headers: [("Content-Type", "application/json")],
                                 body: (try? JSONSerialization.data(withJSONObject: body)) ?? Data())
         }

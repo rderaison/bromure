@@ -99,6 +99,7 @@
 		CB303ECEE71062E6A832A82E /* InstructionPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB3F332F6F0778503324D9BD /* InstructionPresets.swift */; };
 		10A3ACDB90C2C0DA80497153 /* KubeCluster.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DD18B9BFD8961799C389C4D /* KubeCluster.swift */; };
 		C22000EE6F92FE9C79B2529F /* KubeDashboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FF94FEB3AA32BE0A68F4651 /* KubeDashboard.swift */; };
+		8C32C3E9F4AF9E384C75B6EA /* LegendFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B41FCB708D9207F1A4B4ADE5 /* LegendFlow.swift */; };
 		E91B787E2C9DBFF12D604A3C /* MermaidFence.swift in Sources */ = {isa = PBXBuildFile; fileRef = 475294421C25AAB556D7138F /* MermaidFence.swift */; };
 		5B0B1C8FEBA226F85DDB0ADA /* Mitm__AWSHosts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 973AE7CA5D171BEAFC1E8641 /* Mitm__AWSHosts.swift */; };
 		B1F1D8FE74937BA7AC128D69 /* Mitm__ConsentCredentialID.swift in Sources */ = {isa = PBXBuildFile; fileRef = D44A614A9C984367AC672221 /* Mitm__ConsentCredentialID.swift */; };
@@ -166,6 +167,7 @@
 		31571A31F4EDC3C5DF559C1C /* TaskCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DB5E4509F52394CCC8683F1 /* TaskCheck.swift */; };
 		BDF59927FC8BD8E72B801424 /* TaskReviewData.swift in Sources */ = {isa = PBXBuildFile; fileRef = 059A5141791AC286B7CD1AA4 /* TaskReviewData.swift */; };
 		4BF4E4865F2143314C7662CD /* TaskReviewWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11FEF541E24DB2C62EEC2E6A /* TaskReviewWindow.swift */; };
+		C21EE87B4F85CB60BCBA22C4 /* TaskRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 523023D55F213ED0D2C45CD0 /* TaskRoute.swift */; };
 		35CD52D3455040664BCA8C90 /* TaskSize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 191909E00B44467A5A216493 /* TaskSize.swift */; };
 		87E7E20668933BD88F05A9F7 /* TaskTranscriptArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9EAFE4A4D25130FF04AF961 /* TaskTranscriptArchive.swift */; };
 		273ACE71B4D5E451211255EF /* TaskTranscriptWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 397F71D65F9055561BA4C3D0 /* TaskTranscriptWindow.swift */; };
@@ -317,6 +319,7 @@
 		CB3F332F6F0778503324D9BD /* InstructionPresets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "InstructionPresets.swift"; path = "Sources/BromureRemote/_shared/InstructionPresets.swift"; sourceTree = "<group>"; };
 		8DD18B9BFD8961799C389C4D /* KubeCluster.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "KubeCluster.swift"; path = "Sources/BromureRemote/_shared/KubeCluster.swift"; sourceTree = "<group>"; };
 		8FF94FEB3AA32BE0A68F4651 /* KubeDashboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "KubeDashboard.swift"; path = "Sources/BromureRemote/_shared/KubeDashboard.swift"; sourceTree = "<group>"; };
+		B41FCB708D9207F1A4B4ADE5 /* LegendFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "LegendFlow.swift"; path = "Sources/BromureRemote/_shared/LegendFlow.swift"; sourceTree = "<group>"; };
 		475294421C25AAB556D7138F /* MermaidFence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MermaidFence.swift"; path = "Sources/BromureRemote/_shared/MermaidFence.swift"; sourceTree = "<group>"; };
 		973AE7CA5D171BEAFC1E8641 /* Mitm__AWSHosts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__AWSHosts.swift"; path = "Sources/BromureRemote/_shared/Mitm__AWSHosts.swift"; sourceTree = "<group>"; };
 		D44A614A9C984367AC672221 /* Mitm__ConsentCredentialID.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "Mitm__ConsentCredentialID.swift"; path = "Sources/BromureRemote/_shared/Mitm__ConsentCredentialID.swift"; sourceTree = "<group>"; };
@@ -384,6 +387,7 @@
 		4DB5E4509F52394CCC8683F1 /* TaskCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskCheck.swift"; path = "Sources/BromureRemote/_shared/TaskCheck.swift"; sourceTree = "<group>"; };
 		059A5141791AC286B7CD1AA4 /* TaskReviewData.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskReviewData.swift"; path = "Sources/BromureRemote/_shared/TaskReviewData.swift"; sourceTree = "<group>"; };
 		11FEF541E24DB2C62EEC2E6A /* TaskReviewWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskReviewWindow.swift"; path = "Sources/BromureRemote/_shared/TaskReviewWindow.swift"; sourceTree = "<group>"; };
+		523023D55F213ED0D2C45CD0 /* TaskRoute.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskRoute.swift"; path = "Sources/BromureRemote/_shared/TaskRoute.swift"; sourceTree = "<group>"; };
 		191909E00B44467A5A216493 /* TaskSize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskSize.swift"; path = "Sources/BromureRemote/_shared/TaskSize.swift"; sourceTree = "<group>"; };
 		A9EAFE4A4D25130FF04AF961 /* TaskTranscriptArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskTranscriptArchive.swift"; path = "Sources/BromureRemote/_shared/TaskTranscriptArchive.swift"; sourceTree = "<group>"; };
 		397F71D65F9055561BA4C3D0 /* TaskTranscriptWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "TaskTranscriptWindow.swift"; path = "Sources/BromureRemote/_shared/TaskTranscriptWindow.swift"; sourceTree = "<group>"; };
@@ -559,6 +563,7 @@
 				CB3F332F6F0778503324D9BD /* InstructionPresets.swift */,
 				8DD18B9BFD8961799C389C4D /* KubeCluster.swift */,
 				8FF94FEB3AA32BE0A68F4651 /* KubeDashboard.swift */,
+				B41FCB708D9207F1A4B4ADE5 /* LegendFlow.swift */,
 				475294421C25AAB556D7138F /* MermaidFence.swift */,
 				973AE7CA5D171BEAFC1E8641 /* Mitm__AWSHosts.swift */,
 				D44A614A9C984367AC672221 /* Mitm__ConsentCredentialID.swift */,
@@ -626,6 +631,7 @@
 				4DB5E4509F52394CCC8683F1 /* TaskCheck.swift */,
 				059A5141791AC286B7CD1AA4 /* TaskReviewData.swift */,
 				11FEF541E24DB2C62EEC2E6A /* TaskReviewWindow.swift */,
+				523023D55F213ED0D2C45CD0 /* TaskRoute.swift */,
 				191909E00B44467A5A216493 /* TaskSize.swift */,
 				A9EAFE4A4D25130FF04AF961 /* TaskTranscriptArchive.swift */,
 				397F71D65F9055561BA4C3D0 /* TaskTranscriptWindow.swift */,
@@ -855,6 +861,7 @@
 				CB303ECEE71062E6A832A82E /* InstructionPresets.swift in Sources */,
 				10A3ACDB90C2C0DA80497153 /* KubeCluster.swift in Sources */,
 				C22000EE6F92FE9C79B2529F /* KubeDashboard.swift in Sources */,
+				8C32C3E9F4AF9E384C75B6EA /* LegendFlow.swift in Sources */,
 				E91B787E2C9DBFF12D604A3C /* MermaidFence.swift in Sources */,
 				5B0B1C8FEBA226F85DDB0ADA /* Mitm__AWSHosts.swift in Sources */,
 				B1F1D8FE74937BA7AC128D69 /* Mitm__ConsentCredentialID.swift in Sources */,
@@ -922,6 +929,7 @@
 				31571A31F4EDC3C5DF559C1C /* TaskCheck.swift in Sources */,
 				BDF59927FC8BD8E72B801424 /* TaskReviewData.swift in Sources */,
 				4BF4E4865F2143314C7662CD /* TaskReviewWindow.swift in Sources */,
+				C21EE87B4F85CB60BCBA22C4 /* TaskRoute.swift in Sources */,
 				35CD52D3455040664BCA8C90 /* TaskSize.swift in Sources */,
 				87E7E20668933BD88F05A9F7 /* TaskTranscriptArchive.swift in Sources */,
 				273ACE71B4D5E451211255EF /* TaskTranscriptWindow.swift in Sources */,

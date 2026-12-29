@@ -24,12 +24,18 @@ enum PIIEngineScope {
         InferenceRepairProxy.shared.externalEngine(for: $0)
     }
 
+    nonisolated(unsafe) static var taskEngines: (UUID) -> [ExternalEngine.Config] = {
+        InferenceRepairProxy.shared.taskEngines(for: $0)
+    }
+
     /// The host a locally-routed turn of `profileID` really goes to, when
     /// it's off this Mac; nil when the engine is on-device.
     static func offMacEngineHost(profileID: UUID) -> String? {
-        guard let host = externalEngine(profileID)?.base.host, !host.isEmpty,
-              !isOnThisMac(host) else { return nil }
-        return host
+        // A task on a model of its own counts for the whole workspace: which
+        // of its agents asks isn't known here, and swapping values for one
+        // that stays on this Mac does no harm.
+        ([externalEngine(profileID)].compactMap { $0 } + taskEngines(profileID))
+            .compactMap(\.base.host).first { !$0.isEmpty && !isOnThisMac($0) }
     }
 
     /// Loopback, unspecified, this Mac's own name, or one of its interface

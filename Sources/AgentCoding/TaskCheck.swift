@@ -106,6 +106,7 @@ extension Profile {
         taskFinish = (row["taskFinish"] as? String).flatMap(TaskFinish.init(rawValue:)) ?? .merge
         taskCheck = row["taskCheck"] as? Bool
         taskModels = row["taskModels"] as? [String: [String: String]]
+        taskModelGroups = (row["taskModelOptions"] as? [[String: Any]])?.compactMap(TaskModelGroup.init(row:))
     }
 
     /// The model of each task size here.

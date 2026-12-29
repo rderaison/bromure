@@ -47,6 +47,7 @@ SHARED = [
     "TaskCheck.swift",          # a task's check (CodingTasks)
     "TaskBudget.swift",         # a task's budget (CodingTasks)
     "TaskSize.swift",           # and its size
+    "TaskRoute.swift",          # or a model of another source
     "ModelUsage.swift",         # its tokens
     "ModelPrices.swift",        # and dollars
     "CodingTaskCommands.swift", # the guest commands both engines build (relaunch, transcript chunk, clone, branch names)
@@ -128,6 +129,7 @@ SHARED = [
     "AutomationKanbanView.swift",
     "AutomationBoard.swift",
     "CodingKanbanView.swift",
+    "LegendFlow.swift",
     "ScheduledAutomationViews.swift",
     "AutomationRunWindow.swift",
     "AutomationRunArchive.swift",

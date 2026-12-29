@@ -5816,7 +5816,12 @@ def _worktree_create(cwd, slug, display, tool, prompt_b64, yolo=False,
     if not yolo and host_flags:
         flags = host_flags.strip()
     if task:
-        flags += _model_flag(tool, model)
+        run_on = _task_model(tool, model, branch)
+        if run_on is None:
+            worktree_err("task: this workspace can't use the model it was given")
+            return
+        flags += run_on[0]
+        _env.update(run_on[1])
         flags += _task_mcp_setup(branch, tool, wt_dir)
     if review:
         _review_mcp_setup(tool, wt_dir)
@@ -5908,6 +5913,103 @@ def _model_flag(tool, model):
     return " --model " + model
 
 
+def _task_model(tool, model, branch):
+    """The host's model for a task: a plain name (`_model_flag`), or, as a
+    JSON object, one from another source than the agent's own ({"model",
+    "key", "base"[, "context"]}): the host's model proxy sends whoever holds
+    `key` there. The workspace's own settings, and its other agents, stay as
+    they are. Returns (flags, env), or None when it can't be used: the agent
+    must not start on another model than the one asked for."""
+    if not (model or "").startswith("{"):
+        # Back from another source: its settings go.
+        try:
+            os.unlink(_task_model_file(branch))
+        except OSError:
+            pass
+        return _model_flag(tool, model), {}
+    try:
+        r = json.loads(model)
+        name, key, base = r["model"], r["key"], r["base"]
+        context = int(r.get("context") or 0)
+        # Words of a command line the shell splits, unquoted.
+        ok = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}", name)
+              and re.fullmatch(r"brk-[0-9a-f-]{1,120}", key)
+              and re.fullmatch(r"https://[a-z0-9.-]{1,100}", base))
+    except (ValueError, KeyError, TypeError):
+        return None
+    if not ok:
+        return None
+    if tool == "claude":
+        # Settings, not variables: the tab's shell exports the workspace's
+        # own over any given to it, and Claude's settings win over both.
+        env = {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_AUTH_TOKEN": key,
+               "ANTHROPIC_API_KEY": "", "CLAUDE_CODE_USE_BEDROCK": "",
+               "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+        for var in ("ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+            env[var] = name
+        if context > 0:
+            # It takes a model it doesn't know for one with a million tokens.
+            env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(context)
+        path = _task_model_file(branch)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"env": env}, f)
+            os.replace(path + ".new", path)
+        except OSError as e:
+            log("worktree", "task model settings write failed:", e)
+            return None
+        return " --settings=" + path + " --model " + name, {}
+    if tool == "codex":
+        p = " -c model_providers.bromure-task."
+        # No quotes: Codex takes what isn't TOML as the text it is.
+        return (" -c model_provider=bromure-task"
+                + p + "name=Bromure"
+                + p + "base_url=" + base + "/v1"
+                + p + "wire_api=responses"
+                + p + "env_key=BROMURE_TASK_KEY"
+                + (" -c model_context_window=%d" % context if context > 0 else "")
+                + " --model " + name), {"BROMURE_TASK_KEY": key}
+    return None
+
+
+def _task_model_file(branch):
+    return os.path.join(HOME, ".bromure", "task-model-%s.json" % branch.replace("/", "-"))
+
+
+def _codex_session(wt_dir):
+    """The id of Codex's latest conversation in `wt_dir`, or "". `resume
+    --last` only looks among those of the provider it's started with, so a
+    task moved to another one would start over."""
+    root = os.path.join(HOME, ".codex", "sessions")
+    found = []
+    for d, _, names in os.walk(root):
+        for n in names:
+            if n.startswith("rollout-") and n.endswith(".jsonl"):
+                p = os.path.join(d, n)
+                try:
+                    found.append((os.path.getmtime(p), p))
+                except OSError:
+                    pass
+    for _, p in sorted(found, reverse=True)[:200]:
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                meta = json.loads(f.readline()).get("payload") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        sid = meta.get("id") or ""
+        if (meta.get("cwd") == wt_dir and isinstance(sid, str)
+                and re.fullmatch(r"[0-9a-fA-F-]{36}", sid)
+                # A subagent's isn't the task's.
+                and not isinstance(meta.get("source"), dict)):
+            return sid
+    return ""
+
+
 def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
                  resume=False, model=""):
     """Coding-board review feedback: reopen an agent tab in an EXISTING
@@ -5930,12 +6032,21 @@ def _task_resume(main_root, branch, parent, display, tool, prompt_b64,
         worktree_err("task-resume: no worktree checkout for %s" % branch)
         return
     env = {"BROMURE_AC_WT_TOOL": tool, "BROMURE_AC_WT_PROMPT": prompt_b64}
-    flags = (_YOLO_FLAGS.get(tool, "") + _model_flag(tool, model)
+    run_on = _task_model(tool, model, branch)
+    if run_on is None:
+        worktree_err("task-resume: this workspace can't use the model it was given")
+        return
+    env.update(run_on[1])
+    flags = (_YOLO_FLAGS.get(tool, "") + run_on[0]
              + _task_mcp_setup(branch, tool, wt_dir))
     _delegation_mcp_setup(tool, wt_dir)
     if resume and _RESUME_FLAGS.get(tool):
         # Resume flags FIRST (codex's is a subcommand).
-        flags = (_RESUME_FLAGS[tool] + " " + flags).strip()
+        again = _RESUME_FLAGS[tool]
+        if tool == "codex":
+            sid = _codex_session(wt_dir)
+            again = "resume " + sid if sid else again
+        flags = (again + " " + flags).strip()
     if flags:
         env["BROMURE_AC_WT_FLAGS"] = flags
     if _YOLO_FLAGS.get(tool):

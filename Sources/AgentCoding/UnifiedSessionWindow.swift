@@ -3944,7 +3944,8 @@ final class UnifiedSessionWindow: NSWindow, SessionPaneHost {
                         run ? engine.checkNow(id) : engine.skipCheck(id)
                     },
                     setBudget: { [weak self] in self?.acDelegate?.codingTaskEngine.setBudget($0, dollars: $1, size: $2) },
-                    setSize: { [weak self] in self?.acDelegate?.codingTaskEngine.setSize($0, $1, sendBack: $2) }),
+                    setSize: { [weak self] in self?.acDelegate?.codingTaskEngine.setSize($0, $1, model: $2, sendBack: $3) },
+                    modelGroups: { TaskRoute.groups(ModelSettingsStore.shared.effective(for: $0)) }),
                 sessionStore: delegate.homeSessionStore)
             let host = NonMovableHostingView(rootView: view)
             host.sizingOptions = []
@@ -6331,7 +6332,7 @@ struct UnifiedToolbarBar: View {
     /// A session whose machine isn't running: its name and colour still
     /// lead to the settings.
     private var restingMachine: SessionListModel.ProfileRow? {
-        guard entry == nil, model.sessionsFirst, model.selectedRoomID == nil,
+        guard entry == nil, model.sessionsFirst, model.selectedRoomID == nil, !model.stageHasNoMachine,
               model.selectedSessionID != nil, let pid = model.selectedSessionProfileID else { return nil }
         return model.profileRows.first { $0.id == pid }
     }
@@ -6339,7 +6340,7 @@ struct UnifiedToolbarBar: View {
     /// No running machine behind what's on stage, yet a session page:
     /// the machine controls stay, dimmed.
     private var placeholderControls: Bool {
-        guard model.sessionsFirst, model.selectedRoomID == nil else { return false }
+        guard model.sessionsFirst, model.selectedRoomID == nil, !model.stageHasNoMachine else { return false }
         if restingMachine != nil { return true }
         return model.newSessionSelected
     }
@@ -6372,14 +6373,15 @@ struct UnifiedToolbarBar: View {
             }
             // A room spans machines: nothing machine-specific in its bar —
             // the browser and Files follow the focused cell.
-            if model.selectedRoomID != nil, entry != nil {
+            if model.selectedRoomID != nil, entry != nil, !model.stageHasNoMachine {
                 HeaderIcon(system: "globe", help: "Show or hide the agentic browser (⌃⌘B)",
                            active: model.browserPaneOpen) { onToggleBrowser() }
                 HeaderIcon(system: "sidebar.right", help: "Show or hide the Files pane (⌃⌘E)",
                            active: model.filePaneOpen) { onToggleFilePane() }
             }
             // The new-session screen belongs to no machine: no controls at all.
-            if model.selectedRoomID == nil, let entry, !(model.sessionsFirst && model.newSessionSelected) {
+            if model.selectedRoomID == nil, let entry, !model.stageHasNoMachine,
+               !(model.sessionsFirst && model.newSessionSelected) {
                 if showMachineControls {
                     if entry.model.streamingActive { StreamingDot() }
                     if let status = entry.model.engineStatus { EngineBadge(status: status) }

@@ -59,7 +59,7 @@ enum AutomationHubPreview {
                 .padding(30)
                 .background(Color.platformWindowBackground)), NSSize(width: 680, height: 230))
         }
-        if which == "hub-task-editor" || which == "hub-task-editor-glass" {
+        if which.hasPrefix("hub-task-editor") {
             let profiles = [Profile(id: ws1, name: "Platform", tool: .claude, authMode: .token),
                             Profile(id: ws2, name: "Payments", tool: .claude, authMode: .token)]
             var t = CodingTask(title: "Checkout button misaligned on Safari",
@@ -67,10 +67,19 @@ enum AutomationHubPreview {
                                profileID: ws1, repoPath: "~/storefront")
             t.assignment = TaskAssignment(kind: .session, id: demoChoices.sessions[0].id, label: "@hotfixes")
             let glass = which.hasSuffix("glass")
-            return (AnyView(TaskEditorSheet(task: t, profiles: profiles, siblings: [], isNew: true,
+            // Every setting its own, with files and phases to depend on.
+            let full = which.hasSuffix("full")
+            if full {
+                t.assignment = nil
+                t.model = "@server:qwen3-coder:30b"; t.checkWork = true; t.budget = TaskBudget(dollars: 5); t.finish = .pullRequest
+                t.lastError = "“~/storefront” isn't a git repository of its own — tasks run on their own branch."
+            }
+            return (AnyView(TaskEditorSheet(task: t, profiles: profiles,
+                                            siblings: full ? [CodingTask(title: "Find the overlap", profileID: ws1)] : [],
+                                            isNew: !full,
                                             onSave: { _ in }, onPlan: { _ in }, onDelete: { _ in },
                                             onCancel: {}, assignees: demoChoices, canAssign: true,
-                                            glass: glass)
+                                            glass: glass, onSaveAttachments: { _, _, _, _ in })
                 .padding(glass ? 20 : 0)
                 .background(glass ? AnyView(Color.platformWindowBackground) : AnyView(Color.clear))),
                     NSSize(width: glass ? 800 : 720, height: glass ? 680 : 620))

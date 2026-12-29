@@ -1294,7 +1294,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
         /// the opus/sonnet/haiku aliases the `/model` picker maps to); we
         /// point every slot at the one local model so no slot falls back to
         /// a cloud model the engine doesn't serve.
-        public func localEnvExports(model: String, key: String) -> [(name: String, value: String)] {
+        /// `context`: the model's window. Claude takes a model it doesn't know
+        /// for one with a million tokens, and would never compact in time.
+        public func localEnvExports(model: String, key: String, context: Int? = nil) -> [(name: String, value: String)] {
             // Target the MITM sentinel host (not loopback): the request goes
             // through the proxy, so local inference gets the same prompt-injection
             // detection + trace capture as cloud. The MITM forwards to the on-host
@@ -1318,7 +1320,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
                     ("ANTHROPIC_DEFAULT_SONNET_MODEL", model),
                     ("ANTHROPIC_DEFAULT_HAIKU_MODEL", model),
                     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-                ]
+                ] + (context.map { [("CLAUDE_CODE_MAX_CONTEXT_TOKENS", String($0))] } ?? [])
             case .codex:
                 // Codex doesn't redirect via env — it uses the Responses API
                 // and a config-file provider. The real wiring is a
@@ -2433,6 +2435,9 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     public var taskCheck: Bool? = nil
     /// Which model each task size means here (nil: the app's choice; see TaskSize.swift).
     public var taskModels: [String: [String: String]]? = nil
+    /// A mirrored workspace's other models for its tasks, as its host lists
+    /// them (never saved); nil: the host is older.
+    var taskModelGroups: [TaskModelGroup]? = nil
 
     /// How much Kimi Code asks before acting here (see `KimiApprovals`).
     public var kimiApprovals: KimiApprovals = .neverAsk

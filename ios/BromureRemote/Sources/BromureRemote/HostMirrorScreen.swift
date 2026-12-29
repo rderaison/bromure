@@ -743,7 +743,7 @@ struct CodingBoardScreen: View {
                 retryLanding: { controller.taskCommand($0, "retry-landing") },
                 check: { controller.taskCommand($0, "check", body: ["run": $1]) },
                 setBudget: { controller.setTaskBudget($0, $1, $2) },
-                    setSize: { controller.setTaskSize($0, $1, sendBack: $2) },
+                    setSize: { controller.setTaskSize($0, $1, model: $2, sendBack: $3) },
                     offersSizes: { controller.sizesTasks },
                     offersBudgets: { controller.hostHasBudgets },
                     offersChecks: { controller.checksTasks }),

@@ -220,6 +220,8 @@ struct CodingTask: Codable, Identifiable, Equatable, Sendable {
     var budget: TaskBudget? = nil
     /// How much model it needs (see TaskSize.swift). nil: its agent's own.
     var size: TaskSize? = nil
+    /// ... or a model from another source (`TaskRoute`), which wins.
+    var model: String? = nil
     /// The model its agent was last started on; nil: the agent's own.
     var launchedModel: String? = nil
 
@@ -1008,6 +1010,7 @@ final class CodingTaskStore {
             // take it away.
             t.budget = tasks[i].budget
             t.size = tasks[i].size   // likewise (`setSize`)
+            t.model = tasks[i].model
             t.launchedModel = tasks[i].launchedModel
             let before = tasks[i]
             Self.keepStart(of: tasks[i], in: &t)
@@ -1558,8 +1561,10 @@ final class CodingTaskStore {
     /// or its stage (the engine counts and holds it anew).
     @ObservationIgnored var onBudgetInput: (() -> Void)?
     private func noteBudget(_ a: CodingTask, _ b: CodingTask) {
-        guard a.budget != nil || b.budget != nil,
+        func routed(_ t: CodingTask) -> Bool { t.model != nil || t.launchedModel?.hasPrefix("@") == true }
+        guard a.budget != nil || b.budget != nil || routed(a) || routed(b),
               a.budget?.dollars != b.budget?.dollars || a.sessionID != b.sessionID || a.stage != b.stage
+                || a.model != b.model || a.launchedModel != b.launchedModel
                 || a.branch != b.branch || a.profileID != b.profileID || a.check?.runID != b.check?.runID else { return }
         onBudgetInput?()
     }
@@ -3572,14 +3577,22 @@ final class CodingTaskEngine {
                 self.store.mutate(taskID) { $0.startingAt = nil }
                 return
             }
+            // The model first: starting a big one, or asking its server,
+            // takes a moment.
+            let model = self.model(for: current)
+            let launch = await self.launchModel(model, for: current)
+            if let why = launch.refusal { refuse(why); return }
+            guard let still = self.store.task(taskID), still.startingAt != nil, still.stage == priorStage else {
+                self.store.mutate(taskID) { $0.startingAt = nil }
+                return
+            }
             // Kimi takes no opening message at launch (only its one-shot mode
             // does): it starts interactive and the brief is typed in once its
             // input is up.
             let brief = Self.prompt(for: current, attached: staged.paths, notAttached: staged.failed)
             let typedBrief = AgentPaneProbe.typesOpeningMessage(current.tool) ? brief : nil
-            let model = self.model(for: current)
             let args = Self.launchArgs(guestPath: guestPath, slug: slug, task: current,
-                                       brief: typedBrief == nil ? brief : "", model: model)
+                                       brief: typedBrief == nil ? brief : "", model: launch.argument)
             // Checks passed: In Progress, on the branch the launch makes.
             self.store.mutate(taskID) {
                 $0.stage = .inProgress
@@ -4633,6 +4646,8 @@ final class CodingTaskEngine {
         }
         let typed = AgentPaneProbe.typesOpeningMessage(task.tool)
         let model = store.task(taskID).flatMap { self.model(for: $0) }
+        let launch = await launchModel(model, for: store.task(taskID) ?? task)
+        if let why = launch.refusal { fail(why); return false }
         // Last look before the agent is launched (and the archived session
         // brought back for it, above).
         guard stillRun(taskID, run) else {
@@ -4642,7 +4657,7 @@ final class CodingTaskEngine {
         guard delegate.automationWorktreeCommand(
             profileNameOrID: profileID.uuidString, action: "task-resume",
             args: [root, branch, store.task(taskID)?.parentBranch ?? "",
-                   task.title, task.tool.rawValue, typed ? "" : prompt, "continue"] + (model.map { [$0] } ?? [])) else {
+                   task.title, task.tool.rawValue, typed ? "" : prompt, "continue"] + (launch.argument.map { [$0] } ?? [])) else {
             fail(NSLocalizedString("Couldn't reach the workspace — is it running?", comment: "task start"))
             return false
         }

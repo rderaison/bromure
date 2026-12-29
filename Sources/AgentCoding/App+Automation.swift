@@ -2014,8 +2014,10 @@ extension ACAppDelegate {
                         _ = await self.codingTaskEngine.reportLanding(id, status: status, summary: summary, prURL: pr)
                     }
                 case "size":
-                    // {size: small|medium|large}; without it, the agent's own model.
+                    // {size: small|medium|large}, or {model: "@server:qwen3:32b"}
+                    // for one of another source; neither: the agent's own.
                     self.codingTaskEngine.setSize(id, (body["size"] as? String).flatMap(TaskSize.init(rawValue:)),
+                                                  model: body["model"] as? String,
                                                   sendBack: body["sendBack"] as? Bool == true)
                 case "budget":
                     // {dollars: n}; without it (or null), no limit.

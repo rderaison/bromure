@@ -38,6 +38,8 @@ final class QuickTaskPanel {
         var toolSpecs: (Profile) -> [Profile.ToolSpec] = { $0.allToolSpecs }
         /// Its board has task budgets and sizes (an older host doesn't).
         var hasBudgets = true
+        /// The other sources' models its tasks can run on.
+        var modelGroups: (Profile) -> [TaskModelGroup] = { $0.taskModelGroups ?? [] }
         let choices: TaskAssigneeChoices
         /// The session in front of the user there, if any.
         let current: AgentSession?
@@ -59,6 +61,7 @@ final class QuickTaskPanel {
             let current = d.unifiedWindow?.listModel.selectedSessionID.flatMap { d.agentSessionStore.session($0) }
             return Target(machine: NSLocalizedString("This Mac", comment: "quick task: the machine a session runs on"),
                           profiles: d.profiles, toolSpecs: { d.readyToolSpecs(for: $0) },
+                          modelGroups: { TaskRoute.groups(ModelSettingsStore.shared.effective(for: $0)) },
                           choices: d.taskDispatcher.choices(), current: current,
                           label: { d.delegationEngine.label($0) },
                           save: { d.codingTaskStore.upsert($0) },
@@ -188,6 +191,13 @@ final class QuickTaskPanel {
         }
     }
 
+    static func editorModelGroups(_ targets: [Target]) -> (Profile) -> [TaskModelGroup] {
+        { p in
+            guard let t = targets.first(where: { $0.profile(p.id) != nil }), let real = t.profile(p.id) else { return [] }
+            return t.modelGroups(real)
+        }
+    }
+
     /// The app that was in front when the panel was summoned from outside
     /// Bromure — it gets focus back when the panel closes.
     private var previousApp: NSRunningApplication?
@@ -255,6 +265,7 @@ final class QuickTaskPanel {
             toolSpecs: Self.editorToolSpecs(targets),
             // The task can go to any of them.
             offersBudgets: targets.allSatisfy(\.hasBudgets),
+            modelGroups: Self.editorModelGroups(targets),
             profileID: workspace,
             tool: tool,
             onAdd: { [weak self] title, details, assignment, keepOpen in
@@ -398,6 +409,7 @@ struct QuickTaskView: View {
     let profiles: [Profile]
     var toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil
     var offersBudgets = true
+    var modelGroups: (Profile) -> [TaskModelGroup] = { _ in [] }
     let profileID: UUID
     let tool: Profile.Tool
     var onAdd: (String, String, TaskAssignment?, Bool) -> Void
@@ -422,6 +434,7 @@ struct QuickTaskView: View {
          initialAssignment: TaskAssignment?,
          profiles: [Profile] = [], toolSpecs: ((Profile) -> [Profile.ToolSpec])? = nil,
          offersBudgets: Bool = true,
+         modelGroups: @escaping (Profile) -> [TaskModelGroup] = { _ in [] },
          profileID: UUID = UUID(), tool: Profile.Tool = .claude,
          onAdd: @escaping (String, String, TaskAssignment?, Bool) -> Void,
          onAddTask: @escaping (CodingTask) -> Void = { _ in },
@@ -435,6 +448,7 @@ struct QuickTaskView: View {
         self.profiles = profiles
         self.toolSpecs = toolSpecs
         self.offersBudgets = offersBudgets
+        self.modelGroups = modelGroups
         self.profileID = profileID
         self.tool = tool
         self.onAdd = onAdd
@@ -604,7 +618,8 @@ struct QuickTaskView: View {
             TaskEditorSheet(
                 task: draft, profiles: profiles, toolSpecs: toolSpecs, siblings: [], isNew: true,
                 onSave: onAddTask, onPlan: onPlanTask, onDelete: { _ in }, onCancel: onClose,
-                assignees: choices, canAssign: true, glass: true, offersBudgets: offersBudgets, offersSizes: offersBudgets)
+                assignees: choices, canAssign: true, glass: true, offersBudgets: offersBudgets, offersSizes: offersBudgets,
+                modelGroups: modelGroups)
                 .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
         } else {
             quick
