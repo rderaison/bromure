@@ -17,6 +17,7 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
 	"github.com/rderaison/bromure/sidecar/internal/hostexec"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/ownership"
 	"github.com/rderaison/bromure/sidecar/internal/panes"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 	"github.com/rderaison/bromure/sidecar/internal/sessions"
@@ -31,7 +32,11 @@ func serve(args []string) int {
 		fmt.Fprintln(os.Stderr, "serve: "+err.Error())
 		return 1
 	}
-	if ctlclient.Healthy() {
+	// One Sidecar per data dir: the lock is taken before anything is checked
+	// or bound, so two launched at once can't both see no socket and the
+	// second take the first's (CWE-362). A live socket still counts as
+	// another instance: a Sidecar from before the lock.
+	if !ownership.Claim(paths.InstanceLock(), 5*time.Second, ctlclient.Healthy) || ctlclient.Healthy() {
 		fmt.Fprintln(os.Stderr, "serve: Bromure Sidecar is already running")
 		return 0
 	}

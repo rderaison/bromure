@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,11 @@ import (
 // Hook applies a Claude hook's report: the window's status, transcript and
 // conversation id (what the macOS hook set as tmux options).
 func (e *Engine) Hook(r hooks.Report) {
+	// "start": ready, as done, but no turn ended -- no reply, no stamp.
+	starting := r.State == hooks.StateStart
+	if starting {
+		r.State = "done"
+	}
 	if r.State != "" {
 		// One report at a time from here to the option write, working ones
 		// too: another that read the same status would count the same move
@@ -23,7 +29,8 @@ func (e *Engine) Hook(r hooks.Report) {
 		// A turn that ended or a question, counted now (IsReply from the
 		// status the window had): before the option changes, so a refresh
 		// never sees the move without the count.
-		if r.State == "done" || r.State == "needsInput" {
+		var stamp bool
+		if !starting && (r.State == "done" || r.State == "needsInput") {
 			var before string
 			_ = e.withPanes(func(c panes.Client) error {
 				w, err := c.Get(r.Window)
@@ -31,6 +38,10 @@ func (e *Engine) Hook(r hooks.Report) {
 				return err
 			})
 			e.noteHook(r.Window, before, r.State)
+			stamp = MarksActivity(before, r.State)
+		}
+		if stamp {
+			e.setOption(r.Window, OptActiveAt, strconv.FormatInt(time.Now().Unix(), 10))
 		}
 		e.setOption(r.Window, OptStatus, r.State)
 		e.hookMu.Unlock()

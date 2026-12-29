@@ -112,6 +112,28 @@ func Slug(name string) string {
 	return t
 }
 
+// IsBranchSlug: a slug the caller made itself (an automation run's) that is
+// safe as the branch's last part and as a folder name: lowercase ASCII
+// letters, digits and single inner dashes, at most 128
+// (ScheduledAutomationEngine.machineSlug).
+func IsBranchSlug(s string) bool {
+	if s == "" || len(s) > 128 || strings.Contains(s, "--") || strings.HasPrefix(s, "-") || strings.HasSuffix(s, "-") {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// IsRepo: the folder is inside a git work tree.
+func IsRepo(dir string) bool {
+	top, ok := sh("git -C " + bp(dir) + " rev-parse --show-toplevel 2>/dev/null")
+	return ok && top != ""
+}
+
 // Made is a new checkout (virtual paths).
 type Made struct {
 	Dir, Branch, Parent, Root string
@@ -126,7 +148,8 @@ type Error struct {
 func (e *Error) Error() string { return e.Message }
 
 // Make makes the checkout (bromure-agentd's `_worktree_create`, git part).
-func Make(dir, name string, initGit bool, base, tool string) (Made, error) {
+// exactSlug names the branch when it is one (IsBranchSlug), else name does.
+func Make(dir, name string, initGit bool, base, tool, exactSlug string) (Made, error) {
 	d := bp(dir)
 	if top, _ := sh("git -C " + d + " rev-parse --show-toplevel 2>/dev/null"); top == "" {
 		if !initGit {
@@ -169,6 +192,9 @@ func Make(dir, name string, initGit bool, base, tool string) (Made, error) {
 		start, parent = base, base
 	}
 	s := Slug(name)
+	if IsBranchSlug(exactSlug) {
+		s = exactSlug
+	}
 	repoName := path.Base(root)
 	repoDirV := vpath.GuestHome + "/.bromure/worktrees/" + repoName
 	_ = os.MkdirAll(real(repoDirV), 0o755)

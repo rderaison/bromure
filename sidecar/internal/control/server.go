@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/ownership"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 )
 
@@ -95,9 +96,12 @@ type Server struct {
 const maxHeader = 1 << 20
 const maxBody = 16 << 20
 
-// Listen binds path (removing a stale socket) and serves until Close.
+// Listen binds path (removing a stale socket, never a live one) and serves
+// until Close.
 func (s *Server) Listen(path string) error {
-	_ = os.Remove(path)
+	if err := ownership.ClearStale(path); err != nil {
+		return err
+	}
 	l, err := net.Listen("unix", path)
 	if err != nil {
 		return err

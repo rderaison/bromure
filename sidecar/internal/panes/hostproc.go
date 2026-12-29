@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/ownership"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 )
 
@@ -120,7 +121,7 @@ func RunHost() int {
 	if _, err := hello(sock); err == nil {
 		return 0 // already running
 	}
-	unlock, err := lockFile(filepath.Join(paths.DataDir(), "panes.lock"))
+	unlock, err := ownership.Lock(filepath.Join(paths.DataDir(), "panes.lock"))
 	if err != nil {
 		// Another pane host holds the lock (starting up, or running): it
 		// owns the socket.

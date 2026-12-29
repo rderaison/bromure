@@ -37,28 +37,44 @@ func validTool(t string) bool {
 	return false
 }
 
+// notInstalled is the refusal for an agent this machine doesn't have, else nil.
+func notInstalled(tool string) error {
+	spec, ok := agents.Get(tool)
+	if !ok || !agents.IsKnownMissing(tool) {
+		return nil
+	}
+	if spec.Unavailable != "" {
+		return bad("%s: %s.", spec.Name, spec.Unavailable)
+	}
+	return bad("%s isn't installed on this machine. Install it from Agents in the Bromure Sidecar menu.", spec.Name)
+}
+
+// folder is a requested cwd (virtual, or "~") as its virtual and real paths.
+func folder(cwd string) (dir, real string, err error) {
+	m := vpath.Default()
+	if real, err = m.ToReal(cwd); err != nil {
+		return "", "", bad("%s", err.Error())
+	}
+	if dir, err = m.ToVirtual(real); err != nil {
+		return "", "", bad("%s", err.Error())
+	}
+	if err := vpath.CheckCwd(dir); err != nil {
+		return "", "", bad("%s: %s", dir, err.Error())
+	}
+	return dir, real, nil
+}
+
 // Start starts an agent; its session id and window index.
 func (e *Engine) Start(req StartRequest) (string, int, error) {
 	if !validTool(req.Tool) {
 		return "", 0, bad("unknown agent %s", req.Tool)
 	}
-	if spec, ok := agents.Get(req.Tool); ok && agents.IsKnownMissing(req.Tool) {
-		if spec.Unavailable != "" {
-			return "", 0, bad("%s: %s.", spec.Name, spec.Unavailable)
-		}
-		return "", 0, bad("%s isn't installed on this machine. Install it from Agents in the Bromure Sidecar menu.", spec.Name)
+	if err := notInstalled(req.Tool); err != nil {
+		return "", 0, err
 	}
-	m := vpath.Default()
-	real, err := m.ToReal(req.Cwd)
+	dir, real, err := folder(req.Cwd)
 	if err != nil {
-		return "", 0, bad("%s", err.Error())
-	}
-	dir, err := m.ToVirtual(real)
-	if err != nil {
-		return "", 0, bad("%s", err.Error())
-	}
-	if err := vpath.CheckCwd(dir); err != nil {
-		return "", 0, bad("%s: %s", dir, err.Error())
+		return "", 0, err
 	}
 	if req.CloneURL == "" {
 		if st, err := os.Stat(real); err != nil || !st.IsDir() {
@@ -692,13 +708,62 @@ func (e *Engine) StartWorktree(parent Session, name, tool, message string, initG
 	if !validTool(tool) {
 		return "", 0, bad("unknown agent %s", tool)
 	}
-	made, err := worktrees.Make(parent.Cwd, name, initGit, base, tool)
+	made, err := worktrees.Make(parent.Cwd, name, initGit, base, tool, "")
 	if err != nil {
-		if we, ok := err.(*worktrees.Error); ok {
-			return "", 0, &Error{we.Status, we.Message}
-		}
-		return "", 0, failed("%v", err)
+		return "", 0, worktreeErr(err)
 	}
+	return e.launchBranch(made, name, tool, message, ptr(parent.ID), "“"+parent.Title+"”")
+}
+
+func worktreeErr(err error) error {
+	if we, ok := err.(*worktrees.Error); ok {
+		return &Error{we.Status, we.Message}
+	}
+	return failed("%v", err)
+}
+
+// RunRequest is an automation's run.
+type RunRequest struct {
+	Tool    string
+	Cwd     string // virtual (or "~")
+	Slug    string // worktrees.IsBranchSlug
+	Name    string
+	Message string
+	Base    string
+}
+
+// StartRun is an automation's run (the VM guest's `run`): the agent on a
+// new branch wt/<slug> of the folder when it's a git repository, else in
+// the folder itself. The branch is "" when none was made.
+func (e *Engine) StartRun(req RunRequest) (id string, window int, branch string, err error) {
+	if !validTool(req.Tool) {
+		return "", 0, "", bad("unknown agent %s", req.Tool)
+	}
+	if err := notInstalled(req.Tool); err != nil {
+		return "", 0, "", err
+	}
+	dir, real, err := folder(req.Cwd)
+	if err != nil {
+		return "", 0, "", err
+	}
+	if st, err := os.Stat(real); err != nil || !st.IsDir() {
+		return "", 0, "", bad("No folder %s on this machine", dir)
+	}
+	if !worktrees.IsRepo(dir) {
+		id, window, err = e.Start(StartRequest{Tool: req.Tool, Cwd: dir, Message: req.Message})
+		return id, window, "", err
+	}
+	made, err := worktrees.Make(dir, req.Name, false, req.Base, req.Tool, req.Slug)
+	if err != nil {
+		return "", 0, "", worktreeErr(err)
+	}
+	id, window, err = e.launchBranch(made, req.Name, req.Tool, req.Message, nil, "an automation")
+	return id, window, made.Branch, err
+}
+
+// launchBranch starts the agent in a checkout worktrees.Make just made,
+// known as its branch. worktreeOf is the session it came from, if any.
+func (e *Engine) launchBranch(made worktrees.Made, name, tool, message string, worktreeOf *string, from string) (string, int, error) {
 	id := NewUUID()
 	var msg *string
 	if message != "" {
@@ -720,12 +785,12 @@ func (e *Engine) StartWorktree(parent Session, name, tool, message string, initG
 	s.LaunchingSince = Now()
 	s.LaunchDisplay = ptr(name)
 	s.UserTitled = ptr(true)
-	s.WorktreeOf = ptr(parent.ID)
+	s.WorktreeOf = worktreeOf
 	s.WorktreeBranch = ptr(made.Branch)
 	s.BranchParent = ptr(made.Parent)
 	s.BranchRoot = ptr(made.Root)
 	e.put(s)
-	logx.Printf("sessions: branch %s of “%s” → window %d", made.Branch, parent.Title, idx)
+	logx.Printf("sessions: branch %s of %s → window %d", made.Branch, from, idx)
 	return id, idx, nil
 }
 

@@ -29,6 +29,10 @@ func HookCommand(state string) string {
 	return `"` + exe + `" __hook ` + state
 }
 
+// StateStart is what SessionStart reports: the agent is ready, as done, but
+// no turn ended (Engine.Hook stamps and counts nothing for it).
+const StateStart = "start"
+
 // WriteSettings writes claude-settings.json and claude-mcp.json.
 func WriteSettings() error {
 	hook := func(state string) map[string]any {
@@ -44,7 +48,7 @@ func WriteSettings() error {
 		// approval mode like any file outside the session's folder.
 		"permissions": map[string]any{"allow": []string{"mcp__delegation"}},
 		"hooks": map[string]any{
-			"SessionStart":     []any{hook("done")},
+			"SessionStart":     []any{hook(StateStart)},
 			"UserPromptSubmit": []any{hook("working")},
 			"PreToolUse":       []any{hook("working"), pqPre},
 			"PostToolUse":      []any{pqPost},

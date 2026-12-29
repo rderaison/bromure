@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/rderaison/bromure/sidecar/internal/vpath"
 )
@@ -89,16 +91,34 @@ func FileOp(spec map[string]any) map[string]any {
 	case "write":
 		s, _ := spec["data"].(string)
 		data, _ := base64.StdEncoding.DecodeString(s)
-		if b, _ := spec["append"].(bool); b {
-			if f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0); err == nil {
-				defer f.Close()
-				if _, err := f.Write(data); err != nil {
-					return fail(errText(err))
-				}
-				return map[string]any{"exit_code": 0}
-			}
+		app, _ := spec["append"].(bool)
+		staged, _ := spec["staged"].(bool)
+		if staged && !app {
+			err = writeStaged(path, data)
+		} else {
+			err = writePlain(path, data, app)
 		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
+		if err != nil {
+			return fail(errText(err))
+		}
+		return map[string]any{"exit_code": 0}
+	case "rename":
+		// An upload's last step: the complete temp file replaces `dest`
+		// atomically; an existing file keeps its metadata, a symlink is
+		// written through (staged.go).
+		vd, _ := spec["dest"].(string)
+		if !strings.HasPrefix(vd, "/") {
+			return fail("dest must be absolute")
+		}
+		dest, err := vpath.Default().ToReal(vd)
+		if err != nil {
+			return fail(err.Error())
+		}
+		dest = resolvedTarget(dest)
+		if st, err := os.Stat(dest); err == nil && st.IsDir() {
+			return fail(vd + " is a folder")
+		}
+		if err := replaceStaged(path, dest, true); err != nil {
 			return fail(errText(err))
 		}
 		return map[string]any{"exit_code": 0}
@@ -254,10 +274,23 @@ func copyFile(src, dst string) error {
 }
 
 func errText(err error) string {
+	// A refusal is strerror's text alone, as on the Mac: a client tells by it
+	// that it may write a file directly when it can't make one beside it
+	// (FolderUpload.refusedByFilesystem, chunkedWrite.ts permissionDenied).
+	if errors.Is(err, syscall.EPERM) {
+		return "Operation not permitted"
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return "Permission denied"
+	}
+	// Never leak the real (Windows) path: name the operation and why.
 	var pe *os.PathError
 	if errors.As(err, &pe) {
-		// Never leak the real (Windows) path: name the operation and why.
 		return pe.Op + ": " + pe.Err.Error()
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Op + ": " + le.Err.Error()
 	}
 	return err.Error()
 }

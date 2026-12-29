@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/ownership"
 	"github.com/rderaison/bromure/sidecar/internal/paths"
 )
 
@@ -179,7 +180,9 @@ func (h *Hub) waitForRelay(s *Watched, grace time.Duration) bool {
 
 // Start listens on the socket and serves streams until Close.
 func (h *Hub) Start() error {
-	_ = os.Remove(h.path)
+	if err := ownership.ClearStale(h.path); err != nil {
+		return err
+	}
 	ln, err := net.Listen("unix", h.path)
 	if err != nil {
 		return err

@@ -59,6 +59,10 @@ func in(parts ...string) string { return filepath.Join(append([]string{DataDir()
 // The control API (HTTP/1.1 over AF_UNIX); fat clients reach it over SSH.
 func ControlSocket() string { return in("control.sock") }
 
+// InstanceLock is held by the one Sidecar serving this data dir, for its
+// whole life.
+func InstanceLock() string { return in("instance.lock") }
+
 // The pane host's socket (JSON + binary frames).
 func PanesSocket() string { return in("panes.sock") }
 

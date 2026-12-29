@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,7 @@ const (
 	OptStatus       = "@bromure_status"
 	OptTranscript   = "@bromure_transcript"
 	OptAgentSession = "@bromure_agent_session"
+	OptActiveAt     = "@bromure_active_at"
 	OptWorktree     = "@worktree"
 	OptParentBranch = "@parent_branch"
 	OptRootRepo     = "@root_repo"
@@ -51,6 +53,8 @@ type Window struct {
 	Worktree       string
 	ParentBranch   string
 	RootRepo       string
+	// When its hook last said a turn ended or the agent asks (nil: never).
+	ActiveAt *Time
 }
 
 // Title is the display name when set by us, else the window name.
@@ -275,6 +279,7 @@ func (e *Engine) ListWindows() ([]Window, error) {
 			Active: w.Active, Status: o[OptStatus], SessionID: ParseUUID(o[OptSession]),
 			TranscriptPath: o[OptTranscript], AgentSessionID: o[OptAgentSession],
 			Worktree: o[OptWorktree], ParentBranch: o[OptParentBranch], RootRepo: o[OptRootRepo],
+			ActiveAt: activeStamp(o[OptActiveAt]),
 		})
 	}
 	return out, nil
@@ -354,6 +359,32 @@ func ReadUpTo(read, seen, replies int) int {
 	return max(read, min(seen, replies))
 }
 
+// activeStamp reads OptActiveAt: seconds since 1970, nil when unset.
+func activeStamp(v string) *Time {
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return nil
+	}
+	return &Time{time.Unix(n, 0).UTC()}
+}
+
+// MarksActivity is whether a status change is the agent's last activity:
+// into done (a turn ended) or needsInput (it asks). A repeat isn't.
+func MarksActivity(before, now string) bool {
+	return (now == "done" || now == "needsInput") && before != now
+}
+
+// seenStride is how often the seen stamps move while a window is there.
+const seenStride = 30 * time.Second
+
+// restamp is whether a seen stamp is due: unset, older than since (a start
+// or resume), or seenStride old. Not on every pass: a store that changed
+// each time was rewritten on disk, and made each attached server rebuild
+// its sidebar, once a second.
+func restamp(stamp, now *Time, since time.Time) bool {
+	return stamp == nil || stamp.Before(since) || now.Sub(stamp.Time) >= seenStride
+}
+
 // reconcileLocked binds sessions to windows; true when anything changed.
 func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) bool {
 	before, _ := json.Marshal(e.sessions)
@@ -387,10 +418,21 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 			}
 			s.WindowIndex = ptr(w.Index)
 			s.EndedAt = nil
-			s.LastSeenAt = now
+			if restamp(s.LastSeenAt, now, time.Time{}) {
+				s.LastSeenAt = now
+			}
+			if w.ActiveAt != nil && (s.ActiveAt == nil || w.ActiveAt.After(s.ActiveAt.Time)) {
+				s.ActiveAt = w.ActiveAt
+			}
 			s.AgentAlive = ptr(hasAgent)
 			if hasAgent {
-				s.AgentSeenAt = now
+				since := s.CreatedAt.Time
+				if s.ResumedAt != nil && s.ResumedAt.After(since) {
+					since = s.ResumedAt.Time
+				}
+				if restamp(s.AgentSeenAt, now, since) {
+					s.AgentSeenAt = now
+				}
 				s.LaunchingSince = nil
 			}
 			if w.AgentSessionID != "" {
@@ -444,6 +486,7 @@ func (e *Engine) reconcileLocked(windows []Window, agentsIn map[int]AgentProc) b
 		s.AgentAlive = ptr(true)
 		s.AgentSeenAt = now
 		s.LastSeenAt = now
+		s.ActiveAt = w.ActiveAt
 		s.LaunchDisplay = ptr(w.Title())
 		if c, err := e.panesLocked(); err == nil {
 			_ = c.SetOption(w.Index, OptSession, s.ID)
@@ -836,7 +879,8 @@ func Launch(tool string, message *string, resume *string, cloneURL string, extra
 	for i, a := range argv {
 		quoted[i] = shQuote(a)
 	}
-	inner := "git clone " + shQuote(cloneURL) + " && cd " + shQuote(folder) + " && exec " + strings.Join(quoted, " ")
+	// `--`: a URL that starts with "-" is never read as an option.
+	inner := "git clone -- " + shQuote(cloneURL) + " && cd " + shQuote(folder) + " && exec " + strings.Join(quoted, " ")
 	return LaunchSpec{Argv: []string{sh.Bash, "--noprofile", "--norc", "-c", inner}}, nil
 }
 
