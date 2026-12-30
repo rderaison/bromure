@@ -2109,7 +2109,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// The organization (bromure.io managed policy) requires strict credential
     /// mode on every workspace of this install.
     public static var organizationRequiresStrictCredentials: Bool {
-        #if os(macOS)
+        #if os(macOS) || BROMURE_LINUX
         return OpenShellGovernance.shared.managed?.requireStrictCredentials == true
         #else
         return false
@@ -2119,7 +2119,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     /// The kernel sentry as applied: the workspace's own setting, raised to
     /// the organization's minimum (bromure.io managed policy).
     public var effectiveKernelSentry: KernelSentryMode {
-        #if os(macOS)
+        #if os(macOS) || BROMURE_LINUX
         let floor = OpenShellGovernance.shared.kernelSentryFloor
         if floor.rank > kernelSentry.rank { return floor }
         #endif
@@ -2127,7 +2127,7 @@ public struct Profile: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var effectiveStrictSandbox: Bool {
-        #if os(macOS)
+        #if os(macOS) || BROMURE_LINUX
         if OpenShellGovernance.shared.managed?.requireStrictSandbox == true { return true }
         #endif
         return strictSandbox || policyHasProcessSection
@@ -3939,10 +3939,11 @@ public final class MACBindings: @unchecked Sendable {
 }
 
 
-/// The checkpoint code's log line: the app's log on the Mac. The iOS app
+/// The checkpoint code's log line: the app's log on the Mac, the daemon's
+/// (the journal) on a Linux server. The iOS app
 /// builds this file without it (and has no checkpoints to log).
 func checkpointLog(_ line: @autoclosure () -> String) {
-    #if os(macOS)
+    #if os(macOS) || BROMURE_LINUX
     AppLog.stamp(line())
     #endif
 }

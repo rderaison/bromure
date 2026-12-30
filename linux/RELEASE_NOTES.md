@@ -31,6 +31,20 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### An organization's requirements hold on an enrolled server
+
+On a server enrolled in a bromure.io organization, the managed policy's
+strict credential mode, strict sandbox and minimum kernel sentry were
+ignored: each workspace ran with its own settings. They're now in force, as
+on macOS. Strict credentials apply to running workspaces too; the strict
+sandbox and the sentry apply at a workspace's next start. A server without a verified sentry
+module catalog refuses to start a workspace the organization requires the
+sentry for, as it does one that asks for it itself.
+
+The agent's reasoning (`agent.reasoning`) was uploaded with the other events
+of an enrolled server. It now stays on the server unless the organization
+turns its capture on. The Security Timeline still shows it.
+
 ### Consent questions wait for a client
 
 A credential, guardrail, supply-chain or prompt-injection question asked

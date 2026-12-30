@@ -226,7 +226,7 @@ public final class BACEventEmitter: @unchecked Sendable {
                 port: port, method: s("method"), path: s("path"), reason: s("reason") ?? "no matching network policy",
                 ip: s("ip") ?? s("dst_ip"), exe: s("exe"))
         }
-        #if os(macOS)
+        #if os(macOS) || BROMURE_LINUX
         // Network lineage: every host decision about a flow (switch L4, MITM
         // L7, binary identity) joins the flow the sentry reports.
         // An event without an action decides nothing (never a guessed allow).
@@ -252,10 +252,10 @@ public final class BACEventEmitter: @unchecked Sendable {
         }
         #endif
 
-        // The agent's reasoning stays on this Mac unless the organization
+        // The agent's reasoning stays on this host unless the organization
         // opted in: "what the AI did, never what it said" is the default.
-        #if os(macOS)
-        if eventType == "agent.reasoning", OpenShellGovernance.shared.managed?.captureAgentReasoning != true { return }
+        #if os(macOS) || BROMURE_LINUX
+        if Self.staysLocal(eventType) { return }
         #endif
 
         // Hard gate: no install identity → nothing to authenticate
@@ -304,6 +304,14 @@ public final class BACEventEmitter: @unchecked Sendable {
             sessionId: bump.sessionId, profileId: profileID,
             ts: Date(), eventType: eventType, eventData: eventData))
     }
+
+    #if os(macOS) || BROMURE_LINUX
+    /// Whether an event is never uploaded, enrolled or not: the agent's
+    /// reasoning, unless the organization turned its capture on.
+    static func staysLocal(_ eventType: String) -> Bool {
+        eventType == "agent.reasoning" && OpenShellGovernance.shared.managed?.captureAgentReasoning != true
+    }
+    #endif
 
     /// Synchronous-context emit for callers that aren't already
     /// async (NSWindow close handler, AppKit menus). Spawns a Task.
