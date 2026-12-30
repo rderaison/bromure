@@ -29,16 +29,33 @@ import (
 // ClientKeyComment is the comment on the published client key line.
 const ClientKeyComment = "bromure-agent-host"
 
-var keyMu sync.Mutex
+var (
+	keyMu     sync.Mutex
+	cachedKey ed25519.PrivateKey
+	cachedAt  string // the file cachedKey is from (tests move the data dir)
+)
 
 // ClientKey loads the client identity, generating it on first use (an
 // owner-only file holding the raw 32-byte seed, like the Swift's ClientKey).
+// Only a missing or malformed file makes a new one: a read that fails for
+// another reason (out of file descriptors) dials with no key, instead of
+// replacing the one the server authorized with one no server knows.
 func ClientKey() (ed25519.PrivateKey, error) {
 	keyMu.Lock()
 	defer keyMu.Unlock()
 	p := paths.ClientKey()
-	if d, err := os.ReadFile(p); err == nil && len(d) == ed25519.SeedSize {
-		return ed25519.NewKeyFromSeed(d), nil
+	if cachedKey != nil && cachedAt == p {
+		return cachedKey, nil
+	}
+	d, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		err = fmt.Errorf("can't read the client key: %w", err)
+		logx.Printf("attach: %v", err)
+		return nil, err
+	}
+	if len(d) == ed25519.SeedSize {
+		cachedKey, cachedAt = ed25519.NewKeyFromSeed(d), p
+		return cachedKey, nil
 	}
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {
@@ -51,7 +68,8 @@ func ClientKey() (ed25519.PrivateKey, error) {
 		return nil, err
 	}
 	_ = paths.ProtectFile(p)
-	return ed25519.NewKeyFromSeed(seed), nil
+	cachedKey, cachedAt = ed25519.NewKeyFromSeed(seed), p
+	return cachedKey, nil
 }
 
 // ClientSigner is ClientKey as an SSH signer.

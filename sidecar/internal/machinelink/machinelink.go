@@ -599,16 +599,28 @@ func (l *Linker) setParked(delta int) {
 	if l.parked < 0 {
 		l.parked = 0
 	}
+	recovered := l.parked > 0 && l.lastError != ""
 	if l.parked > 0 {
 		l.lastError = ""
 	}
+	label := ""
+	if l.target != nil {
+		label = l.target.Label()
+	}
 	l.mu.Unlock()
+	if recovered && label != "" {
+		logx.Printf("attach: linked to %s again", label)
+	}
 }
 
 func (l *Linker) note(err string) {
 	l.mu.Lock()
+	changed := l.parked == 0 && l.lastError != err
 	if l.parked == 0 {
 		l.lastError = err
 	}
 	l.mu.Unlock()
+	if changed {
+		logx.Printf("attach: %s", err)
+	}
 }

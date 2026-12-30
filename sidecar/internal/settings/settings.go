@@ -36,25 +36,32 @@ var (
 	mtime  time.Time
 )
 
-func loadLocked() {
+// loadLocked fails when the file is there and can't be read; what was known
+// stays. A writer must stop then: saving would drop every other setting.
+func loadLocked() error {
 	p := paths.SettingsFile()
 	st, err := os.Stat(p)
 	if err != nil {
 		if values == nil {
 			values = map[string]json.RawMessage{}
 		}
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
 	if values != nil && st.ModTime().Equal(mtime) {
-		return
+		return nil
 	}
 	data, err := os.ReadFile(p)
-	m := map[string]json.RawMessage{}
-	if err == nil {
-		_ = json.Unmarshal(data, &m)
+	if err != nil {
+		return err
 	}
+	m := map[string]json.RawMessage{}
+	_ = json.Unmarshal(data, &m)
 	values = m
 	mtime = st.ModTime()
+	return nil
 }
 
 func saveLocked() error {
@@ -80,7 +87,7 @@ func saveLocked() error {
 func Get(key string, out any) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	loadLocked()
+	_ = loadLocked()
 	raw, ok := values[key]
 	if !ok {
 		return false
@@ -92,7 +99,9 @@ func Get(key string, out any) bool {
 func Set(key string, v any) error {
 	mu.Lock()
 	defer mu.Unlock()
-	loadLocked()
+	if err := loadLocked(); err != nil {
+		return err
+	}
 	if v == nil {
 		delete(values, key)
 	} else {
@@ -112,7 +121,7 @@ func Remove(key string) error { return Set(key, nil) }
 func Has(key string) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	loadLocked()
+	_ = loadLocked()
 	_, ok := values[key]
 	return ok
 }
