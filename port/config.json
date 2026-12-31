@@ -2734,10 +2734,6 @@
       "reason": "screen-only: opens a GUI window on the VM (`workspaces attach --window`); Linux vmRoute has no /attach (405), which is correct"
     },
     {
-      "id": "ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / InferenceRepairProxy.shared.onLocalActivity",
-      "reason": "out of scope: MLX: backstop \"thinking\" signal from the in-app engine; local inference goes through the MITM, which already drives noteAgentActivity"
-    },
-    {
       "id": "ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSetGridLayout",
       "reason": "screen-only: the grid is the window's StageLayout; Linux answers 400 in roomsRoute"
     },

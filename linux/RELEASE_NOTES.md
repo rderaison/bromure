@@ -31,6 +31,27 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### GitHub and Linear triggers run
+
+An automation triggered by an issue, a pull request or a commit (a watched
+repository's reviews included) was always blocked on a Linux server with
+"PromptGuard model not installed", even with the model there. The item's text
+is now screened by PromptGuard, as on macOS, and the run goes ahead when it's
+clean. The daemon downloads the model (about 285 MB) when an enabled
+automation needs it, unless `BROMURE_MODELS_FETCH=0`. It also needs
+onnxruntime (`libonnxruntime1.23`, or `BROMURE_ONNXRUNTIME=<path>`): without
+it these runs stay blocked, and the run says so. Runs blocked before can be
+started with "Run anyway".
+
+With the model and onnxruntime there, PromptGuard also reads the findings of
+repository scans and the messages between agents, which had the pattern rules
+only.
+
+### An agent on a local model stays "working" while it generates
+
+Agents without status hooks showed as done 4 seconds into a long answer from
+an external engine (vLLM, Ollama). They now show as working until it ends.
+
 ### An organization's requirements hold on an enrolled server
 
 On a server enrolled in a bromure.io organization, the managed policy's

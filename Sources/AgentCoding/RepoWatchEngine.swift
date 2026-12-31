@@ -322,7 +322,7 @@ final class RepoWatchEngine {
     /// PromptGuard's verdict on `text`; false when the model isn't
     /// installed, or the platform has no ONNX runtime.
     nonisolated static func promptGuardFlags(_ text: String) async -> Bool {
-        #if canImport(OnnxRuntimeBindings)
+        #if canImport(OnnxRuntimeBindings) || (BROMURE_LINUX && !BROMURE_WINDOWS)
         guard PromptInjectionModels.isInstalled(.promptGuard) else { return false }
         return await PromptInjectionClassifier.shared.detect(spans: [(id: nil, content: text)]) != nil
         #else
@@ -330,7 +330,9 @@ final class RepoWatchEngine {
         #endif
     }
 
-    /// Fetch the PromptGuard model, where there is one to run.
+    /// Fetch the PromptGuard model, where there is one to run. (The Linux
+    /// server fetches it as it saves the watch's automations:
+    /// SessionStores.fetchTriggerScreen.)
     static func ensurePromptGuard() {
         #if canImport(OnnxRuntimeBindings)
         PromptInjectionModels.ensureInstalledInBackground(.promptGuard)

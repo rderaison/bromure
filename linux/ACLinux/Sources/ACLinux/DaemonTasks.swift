@@ -324,7 +324,17 @@ extension SessionStores {
     // @port ACAppDelegate.saveAutomation(_: ScheduledAutomation) h=5dffd494bcb2b4b8 @9936e30c
     func saveAutomation(_ automation: ScheduledAutomation) {
         automations.upsert(automation)
+        fetchTriggerScreenIfNeeded(automation)
         automationEngine?.tick()
+    }
+
+    /// GitHub and Linear triggers are refused without PromptGuard, and a
+    /// server has no Settings window to download it from: fetched for an
+    /// enabled one, a watch's included (macOS: RepoWatchEngine.ensurePromptGuard).
+    // @port-skip linux-only: the model fetch of RepoWatchEngine.ensurePromptGuard, for every event trigger
+    func fetchTriggerScreenIfNeeded(_ automation: ScheduledAutomation) {
+        guard automation.enabled, !automation.trigger.runsOnSidecar else { return }
+        fetchTriggerScreen?()
     }
 
     // @port ACAppDelegate.runAutomationNow(_: UUID) h=2291ec6040bd9444 @9936e30c

@@ -27,6 +27,9 @@ final class SessionStores {
     var engine: AgentSessionEngine?
     var codingTaskEngine: CodingTaskEngine?
     var automationEngine: ScheduledAutomationEngine?
+    /// Fetches the event triggers' screening model; nil on a server that
+    /// downloads no models (DaemonConfig.fetchesModels).
+    var fetchTriggerScreen: (() -> Void)?
     var delegationEngine: DelegationEngine?
     /// encodedRows' memo, per list.
     let encodedRowMemo = EncodedRowMemo()

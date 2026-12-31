@@ -162,8 +162,8 @@ final class DelegationEngine {
     var scan: @MainActor (String) async -> String? = { text in await DelegationEngine.classifierScan(text) }
 
     /// The on-device prompt-injection classifier's verdict on `text`. Where
-    /// the ONNX runtime isn't (the Linux server), nothing is withheld here:
-    /// the host sets `scan` to its own screen.
+    /// Apple's ONNX runtime isn't, nothing is withheld here: the Linux server
+    /// sets `scan` to its own screen (Daemon.delegationScan).
     static func classifierScan(_ text: String) async -> String? {
 #if canImport(OnnxRuntimeBindings)
         let t0 = Date()

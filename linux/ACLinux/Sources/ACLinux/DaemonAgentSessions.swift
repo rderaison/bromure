@@ -55,6 +55,10 @@ extension Daemon {
             let automations = ScheduledAutomationEngine(store: stores.automations, delegate: host)
             stores.codingTaskEngine = tasks
             stores.automationEngine = automations
+            if self.config.fetchesModels {
+                stores.fetchTriggerScreen = { PromptInjectionModels.ensureInstalledInBackground(.promptGuard) }
+                stores.automations.automations.forEach(stores.fetchTriggerScreenIfNeeded)
+            }
             automations.start()
             tasks.resumePlanningWatchdogs()
             tasks.startHousekeeping()
@@ -64,7 +68,7 @@ extension Daemon {
                                                sessionEngine: stores.engine!, delegate: host)
             delegations.profiles = { ProfileStore().loadAll() }
             delegations.hostLabel = { ProcessInfo.processInfo.hostName }
-            delegations.scan = { text in Daemon.heuristicScan(text) }
+            delegations.scan = { text in await Daemon.delegationScan(text) }
             // Machines attached here: their sessions are delegation parties
             // like ours (macOS: agentHostLinks, its attached machines).
             LinuxMachines.shared = LinuxMachines(stateDir: state)
@@ -456,13 +460,21 @@ extension Daemon {
         return ControlResponse(200, ["transcript": .string(data.base64EncodedString())])
     }
 
-    /// The Linux stand-in for the on-device prompt-injection classifier
-    /// (no ONNX runtime on the server): every message between agents is
-    /// screened by the instruction heuristics, and withheld only on a
+    /// The screen for messages between agents: the instruction heuristics,
+    /// then PromptGuard, macOS's screen, when its model is installed.
+    // partial: the heuristics run first, as the model or onnxruntime may be missing on a server
+    // @port DelegationEngine.static classifierScan(_: String) h=c4975d6a5a02a207 @cca42cd3f
+    static func delegationScan(_ text: String) async -> String? {
+        if let flagged = heuristicScan(text) { return flagged }
+        guard PromptInjectionModels.isInstalled(.promptGuard) else { return nil }
+        return await PromptInjectionClassifier.shared.detect(spans: [(id: nil, content: text)])
+    }
+
+    /// delegationScan's heuristics half: a message is withheld only on a
     /// high-severity hit (hidden Unicode, instruction content). The return
     /// is the classifier's shape: the flagged section with some context,
     /// at most 4000 characters, or nil.
-    // @port-skip linux-only: the Linux screen for DelegationEngine.scan (macOS: PromptInjectionClassifier)
+    // @port-skip linux-only: part of the Linux screen for DelegationEngine.scan (macOS: PromptInjectionClassifier)
     static func heuristicScan(_ text: String) -> String? {
         let findings = InstructionHeuristics.scanHiddenUnicode(text) + InstructionHeuristics.scanInstructionContent(text)
         guard let hit = findings.first(where: { $0.severity == .high }) else { return nil }

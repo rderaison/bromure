@@ -549,6 +549,7 @@ public actor Daemon {
             // The local-model repair proxy, up before any VM (macOS: with
             // the MITM engine), on its unix socket (set above): the bridges
             // and the MITM dial it there.
+            Self.wireLocalModelActivity { LinuxSessionHost.shared?.noteAgentActivity($0) }
             InferenceRepairProxy.shared.startIfNeeded()
         }
         let storedNet = stored.filter { perVM($0.key) && $0.value.count == 1 }.mapValues { $0[0] }

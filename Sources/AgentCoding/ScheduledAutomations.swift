@@ -2000,7 +2000,7 @@ final class ScheduledAutomationEngine {
                 let line = "[prompt-injection] automation “\(a.name)” runs \(label) \(enriched.displayKey) unscreened: the user chose to run it anyway"
                 SupplyChainLog.shared.record(line)
                 BACDebug.log("automation", line)
-            } else if let reason = await injectionScreen(for: enriched) {
+            } else if let reason = await Self.injectionScreen(for: enriched) {
                 let line = "[prompt-injection] automation “\(a.name)” blocked \(label) \(enriched.displayKey): \(reason)"
                 SupplyChainLog.shared.record(line)   // Security Log window
                 BACDebug.log("automation", line)
@@ -2075,21 +2075,32 @@ final class ScheduledAutomationEngine {
     /// if it isn't installed the run is blocked, not waved through: an
     /// unattended pipeline that skips its injection screen when the screen
     /// is missing isn't a screen at all.
-    private func injectionScreen(for item: TriggerItem) async -> String? {
-        let text = Self.screenText(item)
+    nonisolated static func injectionScreen(for item: TriggerItem) async -> String? {
+        let text = screenText(item)
         let findings = InstructionHeuristics.scanHiddenUnicode(text)
             + InstructionHeuristics.scanInstructionContent(text)
         if let hit = findings.first {
             return "\(hit.signal) — \(hit.detail)"
         }
-        #if canImport(OnnxRuntimeBindings)
+        // (The Windows server has no tokenizer for the model yet.)
+        #if canImport(OnnxRuntimeBindings) || (BROMURE_LINUX && !BROMURE_WINDOWS)
         guard PromptInjectionModels.isInstalled(.promptGuard) else {
             return NSLocalizedString(
                 "PromptGuard model not installed — event triggers require it (download in Settings)",
                 comment: "blocked automation run")
         }
-        if await PromptInjectionClassifier.shared.detect(
-            spans: [(id: nil, content: text)]) != nil {
+        #if BROMURE_LINUX
+        // onnxruntime is a separate package here, and `detect` answers nil
+        // without it, as for a clean text: that must not pass as screened.
+        guard let verdict = await PromptInjectionClassifier.shared.verdict(text) else {
+            return "PromptGuard couldn't run on this server — event triggers require it (install onnxruntime; the daemon's log says why)"
+        }
+        let flagged = verdict.isInjection
+        #else
+        let flagged = await PromptInjectionClassifier.shared.detect(
+            spans: [(id: nil, content: text)]) != nil
+        #endif
+        if flagged {
             return NSLocalizedString("PromptGuard flagged the text as prompt injection",
                                      comment: "blocked automation run")
         }

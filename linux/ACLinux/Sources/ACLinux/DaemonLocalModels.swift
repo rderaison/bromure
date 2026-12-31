@@ -94,6 +94,17 @@ extension Daemon {
         return s
     }
 
+    /// A generation under way on a local model keeps its workspace's hook-less
+    /// agents "working": the repair proxy says so every 2.5 s until the engine
+    /// answers, which can take far longer than the 4 s of quiet that read as
+    /// done (LinuxSessionHost.noteAgentActivity).
+    // @port ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / InferenceRepairProxy.shared.onLocalActivity h=35dea24412a36df0 @d35c000be
+    static func wireLocalModelActivity(_ note: @escaping @MainActor (UUID) -> Void) {
+        InferenceRepairProxy.shared.onLocalActivity = { pid in
+            Task { @MainActor in note(pid) }
+        }
+    }
+
     /// Register the workspace's external engine with the repair proxy and
     /// probe it, for a launch whose agents use a local model. A workspace
     /// on the built-in engine is told it's macOS-only (the daemon log; its
