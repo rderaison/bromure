@@ -605,7 +605,7 @@ struct AgentSession: Identifiable, Codable, Equatable, Sendable {
         s.applyingTransform(.stripDiacritics, reverse: false) ?? s
     }
 
-    #if os(macOS)
+    #if os(macOS) || BROMURE_LINUX
     /// `providerError`'s value for a failure card.
     static func providerErrorKind(_ f: SessionFailure) -> String {
         switch f.kind {

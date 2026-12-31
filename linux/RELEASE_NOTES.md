@@ -31,6 +31,15 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### A session its provider stopped says so
+
+An agent stopped by a usage limit, a refused sign-in or an unreachable
+provider stayed "Working" or "Ready" in the clients' session lists. Its
+session now says why ("Usage limit reached", "Provider unreachable") and is
+listed under "Needs you" until the agent answers again. The server reads it
+from the agent's tab and its transcript, for every running session; no client
+needs to have it open.
+
 ### GitHub and Linear triggers run
 
 An automation triggered by an issue, a pull request or a commit (a watched

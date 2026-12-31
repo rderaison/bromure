@@ -1987,22 +1987,11 @@ final class BeautifiedSessionModel: ObservableObject {
         // An AskUserQuestion round has its own card; a generic picker read
         // off the same screen would double it.
         if newPrompt?.kind == .picker, !pendingQuestionItems.isEmpty { newPrompt = nil }
-        var newFailure: SessionFailure? = { if case .failure(let f) = state { return f } else { return nil } }()
-        // The terminal shows the agent's answers too: a line of prose that
-        // happens to carry a needle is the conversation, not a banner. The
-        // transcript holds the same words in that case.
-        if let f = newFailure, transcriptEchoes(f.detail) { newFailure = nil }
-        // A failed sign-in means the model can't answer at all: once it has
-        // answered since the latest prompt, any auth wording on screen is
-        // something it printed or ran (a grep through this very detector
-        // raised the card), not the agent's state.
-        if newFailure?.kind == .auth, SessionFailure.modelAnswered(since: parsedItems) { newFailure = nil }
-        // What the agent recorded in its transcript beats any banner read
-        // off the screen: typed by the agent, and still true once the
-        // banner scrolls away.
-        if newPrompt == nil, let recorded = recordedFailure(in: parsedItems) { newFailure = recorded }
-        // A block the transcript carries is shown by its row, not a card.
-        if newFailure?.kind == .blocked, Self.endsOnBlock(parsedItems) { newFailure = nil }
+        // The banner on the screen, weighed against the transcript (shared
+        // with the Linux server's scan of the tab).
+        let onScreen: SessionFailure? = { if case .failure(let f) = state { return f } else { return nil } }()
+        let newFailure = SessionFailure.standing(onScreen: onScreen, promptUp: newPrompt != nil,
+                                                 recorded: recordedFailure(in: parsedItems), items: parsedItems)
         // The sidebar's "Asking you something" follows the screen on every
         // scan (level, not edge): an edge lost to an unmount, a hook or a
         // restart left it stale for minutes. The store dedupes.
@@ -2105,8 +2094,7 @@ final class BeautifiedSessionModel: ObservableObject {
 
     /// The conversation's last word is a Bromure block.
     nonisolated static func endsOnBlock(_ items: [TranscriptItem]) -> Bool {
-        guard let last = items.last, case .agentError(let e) = last.kind else { return false }
-        return e.kind == .blocked
+        SessionFailure.endsOnBlock(items)
     }
 
     /// After a block the agent is back at its prompt with nothing to ask:
@@ -2131,31 +2119,8 @@ final class BeautifiedSessionModel: ObservableObject {
     }
 
     /// Whether a terminal line is a fragment of something the conversation
-    /// itself says (its last few turns): letters and digits only, so the
-    /// TUI's rendering of markdown (no backticks, wrapped lines) still
-    /// matches the transcript's source.
-    private func transcriptEchoes(_ line: String) -> Bool {
-        func norm(_ s: String) -> String {
-            s.lowercased().filter { $0.isLetter || $0.isNumber }
-        }
-        let d = norm(line)
-        guard d.count >= 24 else { return false }
-        let window = 32
-        let start = d.index(d.startIndex, offsetBy: max(0, (d.count - window) / 2))
-        let end = d.index(start, offsetBy: min(window, d.distance(from: start, to: d.endIndex)))
-        let probe = String(d[start..<end])
-        for item in parsedItems.suffix(8).reversed() {
-            let text: String
-            switch item.kind {
-            case .assistantText(let t), .thinking(let t), .userText(let t): text = t
-            case .toolResult(_, let c, _): text = c
-            case .toolUse(_, _, let detail): text = detail
-            default: continue
-            }
-            if norm(text).contains(probe) { return true }
-        }
-        return false
-    }
+    /// itself says (`SessionFailure.echoed`).
+    private func transcriptEchoes(_ line: String) -> Bool { SessionFailure.echoed(line, in: parsedItems) }
 
     /// Answer Claude's folder-trust dialog inline (Down → "Yes, I trust this
     /// folder", Enter to confirm), so the user needn't hunt for the hidden

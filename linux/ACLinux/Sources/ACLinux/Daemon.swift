@@ -1879,6 +1879,12 @@ public actor Daemon {
         defer { if !marksReleased { restoring.remove(rec.id) } }
         do {
             try await launch(&r, restoreFrom: restoreFrom)
+            // Its agents are the suspended processes, though the guest's clock
+            // catching up moves their start time: the sessions keep their
+            // tabs (checkAgentProcess).
+            if restoreFrom != nil, let pid = UUID(uuidString: rec.id) {
+                await MainActor.run { SessionStores.shared?.sessions.noteRestored(profileID: pid) }
+            }
             // A stop asked for during the boot: honored now that it's up, by
             // this start (no later boot can be the one it stops).
             if let action = takeStop(rec.id), let now = registry.find(rec.id) {

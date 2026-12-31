@@ -86,6 +86,64 @@ struct SessionFailure: Equatable {
         return false
     }
 
+    /// The failure a session stands on: the banner on its screen, weighed
+    /// against its conversation. `promptUp`: the screen shows a prompt;
+    /// `recorded`: the refusal the transcript ends on (`recorded(in:)`), nil
+    /// once the user has moved past it.
+    static func standing(onScreen: SessionFailure?, promptUp: Bool, recorded: SessionFailure?,
+                         items: [TranscriptItem]) -> SessionFailure? {
+        var f = onScreen
+        // The terminal shows the agent's answers too: a line of prose that
+        // happens to carry a needle is the conversation, not a banner. The
+        // transcript holds the same words in that case.
+        if let b = f, echoed(b.detail, in: items) { f = nil }
+        // A failed sign-in means the model can't answer at all: once it has
+        // answered since the latest prompt, any auth wording on screen is
+        // something it printed or ran (a grep through this very detector
+        // raised the card), not the agent's state.
+        if f?.kind == .auth, modelAnswered(since: items) { f = nil }
+        // What the agent recorded in its transcript beats any banner read
+        // off the screen: typed by the agent, and still true once the
+        // banner scrolls away.
+        if !promptUp, let recorded { f = recorded }
+        // A block the transcript carries is shown by its row, not a card.
+        if f?.kind == .blocked, endsOnBlock(items) { f = nil }
+        return f
+    }
+
+    /// The conversation's last word is a Bromure block.
+    static func endsOnBlock(_ items: [TranscriptItem]) -> Bool {
+        guard let last = items.last, case .agentError(let e) = last.kind else { return false }
+        return e.kind == .blocked
+    }
+
+    /// Whether a terminal line is a fragment of something the conversation
+    /// itself says (its last few turns): letters and digits only, so the
+    /// TUI's rendering of markdown (no backticks, wrapped lines) still
+    /// matches the transcript's source.
+    static func echoed(_ line: String, in items: [TranscriptItem]) -> Bool {
+        func norm(_ s: String) -> String {
+            s.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        let d = norm(line)
+        guard d.count >= 24 else { return false }
+        let window = 32
+        let start = d.index(d.startIndex, offsetBy: max(0, (d.count - window) / 2))
+        let end = d.index(start, offsetBy: min(window, d.distance(from: start, to: d.endIndex)))
+        let probe = String(d[start..<end])
+        for item in items.suffix(8).reversed() {
+            let text: String
+            switch item.kind {
+            case .assistantText(let t), .thinking(let t), .userText(let t): text = t
+            case .toolResult(_, let c, _): text = c
+            case .toolUse(_, _, let detail): text = detail
+            default: continue
+            }
+            if norm(text).contains(probe) { return true }
+        }
+        return false
+    }
+
     /// Scan a pre-split terminal tail (shared with `TerminalScan`, which splits
     /// once). Bottom-up: the lowest matching line is the current state.
     /// `agent`: the tab's agent, for the wording only it uses (nil = any).

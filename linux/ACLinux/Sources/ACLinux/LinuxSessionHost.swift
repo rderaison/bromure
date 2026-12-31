@@ -515,31 +515,118 @@ final class LinuxSessionHost: AgentSessionHost {
 
     /// What the beautified view tells the store on macOS, from the tab's
     /// screen (TerminalScan): an agent waiting on its sign-in screen
-    /// (needsSignIn), or on a dialog (awaiting an answer). On a server no
-    /// pane is attached, so the host reads the tab itself.
-    // @port-skip linux-only: the server-side half of the beautified view's loginPromptChanged / dialogPromptChanged
+    /// (needsSignIn), or on a dialog (awaiting an answer), or stopped by its
+    /// provider (providerError: `noteFailure`). On a server no pane is
+    /// attached, so the host reads the tab itself.
+    // @port-skip linux-only: the server-side half of the beautified view's loginPromptChanged / dialogPromptChanged / failureChanged
     private func scanLiveSessions(now: Date = Date()) {
         guard let store = SessionStores.shared?.sessions else { return }
         let up = Self.running.withLockedValue { $0 }
         for s in store.sessions where up.contains(s.profileID) && !s.hasEnded && !s.isArchived && !s.isDeleted {
-            guard let w = s.windowIndex, !scanning.contains(s.id),
+            guard s.windowIndex != nil, !scanning.contains(s.id),
                   now.timeIntervalSince(lastScan[s.id] ?? .distantPast) >= 4 else { continue }
             lastScan[s.id] = now
             scanning.insert(s.id)
-            let id = s.id, tool = s.tool.rawValue
             Task { [weak self] in
-                let screen = try? await self?.guestExec(profileID: s.profileID,
-                                                        command: "tmux capture-pane -p -J -t bromure:\(w) | tail -n 45", timeout: 10)
-                guard let self else { return }
-                self.scanning.remove(id)
-                guard let screen else { return }
-                var prompt: TerminalPrompt?
-                if case .prompt(let p)? = TerminalScan.classify(screen, agent: tool) { prompt = p }
-                store.setNeedsSignIn(id, prompt?.kind == .login)
-                _ = store.setAwaitingAnswer(id, Self.isDialog(prompt))
+                await self?.scanSession(s, in: store)
+                self?.scanning.remove(s.id)
             }
         }
         lastScan = lastScan.filter { k, _ in store.session(k) != nil }
+        failureReads = failureReads.filter { k, _ in store.session(k) != nil }
+    }
+
+    /// One session's tab, read and reported to the store.
+    // @port-skip linux-only: scanLiveSessions, for one session
+    func scanSession(_ s: AgentSession, in store: AgentSessionStore) async {
+        guard let w = s.windowIndex,
+              let screen = try? await guestExec(profileID: s.profileID,
+                                                command: "tmux capture-pane -p -J -t bromure:\(w) | tail -n 45", timeout: 10)
+        else { return }
+        var prompt: TerminalPrompt?
+        var banner: SessionFailure?
+        switch TerminalScan.classify(screen, agent: s.tool.rawValue) {
+        case .prompt(let p)?: prompt = p
+        case .failure(let f)?: banner = f
+        case nil: break
+        }
+        store.setNeedsSignIn(s.id, prompt?.kind == .login)
+        _ = store.setAwaitingAnswer(s.id, Self.isDialog(prompt))
+        await noteFailure(s, window: w, banner: banner, promptUp: prompt != nil, in: store)
+    }
+
+    /// A session's transcript tail as last read for its failure, and the
+    /// file's stamp then: it's read again only once it changed.
+    private var failureReads: [UUID: (stamp: String, items: [TranscriptItem])] = [:]
+
+    /// The failure `s` stands on (`SessionFailure.standing`), to the store:
+    /// "Usage limit reached", "Provider unreachable"... and Needs you. Its
+    /// transcript is read only when there's something to weigh: a banner on
+    /// the screen, a failure reported before, or an agent that says it needs
+    /// the user (a refused turn whose banner has another wording).
+    // @port-skip linux-only: the server-side half of the beautified view's failureChanged (scanTerminal, recordedFailure)
+    private func noteFailure(_ s: AgentSession, window w: Int, banner: SessionFailure?, promptUp: Bool,
+                             in store: AgentSessionStore) async {
+        let status = agentStatus[s.profileID]?[w]
+        guard banner != nil || status == .needsInput || store.session(s.id)?.providerError != nil else {
+            failureReads[s.id] = nil
+            return
+        }
+        // Unreadable: the last verdict stands.
+        guard let out = try? await guestExec(profileID: s.profileID,
+                                             command: Self.failureReadCommand(window: w, known: failureReads[s.id]?.stamp),
+                                             timeout: 15) else { return }
+        var items: [TranscriptItem] = []
+        var onScreen = banner
+        if let read = Self.parseFailureRead(out) {
+            if let tail = read.tail {
+                let agent = s.tool.rawValue
+                items = await Task.detached(priority: .utility) { AgentTranscript.parse(tail, agent: agent) }.value
+                failureReads[s.id] = (read.stamp, items)
+            } else if let known = failureReads[s.id], known.stamp == read.stamp {
+                items = known.items
+            }   // else an empty file: nothing said yet
+        } else {
+            failureReads[s.id] = nil
+            // No conversation to weigh the banner against: an agent whose
+            // hooks say it's working may only have printed the words.
+            if status == .working { onScreen = nil }
+        }
+        // Closed, or in another tab, since.
+        guard let current = store.session(s.id), !current.hasEnded, current.windowIndex == w else { return }
+        let failure = SessionFailure.standing(onScreen: onScreen, promptUp: promptUp,
+                                              recorded: SessionFailure.recorded(in: items), items: items)
+        store.setProviderError(s.id, failure.map(AgentSession.providerErrorKind))
+    }
+
+    /// The transcript the window's agent recorded as its own
+    /// (`pinnedTranscriptBlock`): `STAMP <inode>-<size>-<mtime>`, then its
+    /// last `failureTailBytes` unless the stamp is `known`; nothing without
+    /// one. A cut first line is no record and is skipped.
+    // @port-skip linux-only: noteFailure's read (macOS: the chat view's own transcript)
+    nonisolated static func failureReadCommand(window: Int, known: String?) -> String {
+        // From the guest, back into its shell: digits and dashes only.
+        let known = known.flatMap { isStamp($0) ? $0 : nil } ?? ""
+        return AgentSessionLocator.pinnedTranscriptBlock(window: String(window), into: "f")
+            + "if [ -n \"$f\" ] && [ -f \"$f\" ]; then st=$(stat -L -c '%i-%s-%Y' \"$f\" 2>/dev/null); echo \"STAMP $st\"; "
+            + "[ \"$st\" = '\(known)' ] || tail -c \(failureTailBytes) \"$f\" | iconv -f UTF-8 -t UTF-8 -c; fi"
+    }
+    nonisolated static let failureTailBytes = 262_144
+
+    // @port-skip linux-only: failureReadCommand's stamp
+    nonisolated private static func isStamp(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.count <= 80 && s.utf8.allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2D }
+    }
+
+    /// `failureReadCommand`'s answer; `tail` nil: the file is as it was.
+    // @port-skip linux-only: failureReadCommand's reply
+    nonisolated static func parseFailureRead(_ out: String) -> (stamp: String, tail: Data?)? {
+        guard out.hasPrefix("STAMP ") else { return nil }
+        let line = out.prefix { !$0.isNewline }
+        let stamp = String(line.dropFirst(6))
+        guard isStamp(stamp) else { return nil }
+        let rest = out[line.endIndex...].dropFirst()
+        return (stamp, rest.isEmpty ? nil : Data(rest.utf8))
     }
 
     /// The prompts that wait on an answer (BeautifiedSessionView.isDialog).
