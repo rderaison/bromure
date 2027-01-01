@@ -2363,6 +2363,24 @@ struct LANPoolsTests {
         #expect(!pools.contains(ip), "released after the grace")
     }
 
+    @Test("a grants change stamped with the same time as the write before it is still seen")
+    func sameTickWrite() throws {
+        let d = try shortTempDir()
+        defer { try? FileManager.default.removeItem(atPath: d) }
+        let p = d + "/lan-pools.json"
+        let pools = LANPools(path: p)
+        let ip = UInt32(10) << 24 | 250 << 16 | 100
+        let tick = [FileAttributeKey.modificationDate: Date(timeIntervalSince1970: 1_798_000_000)]
+        try LANPoolsAdmin.write(LANPoolsFile(grants: ["a": ["10.250.0.100"]]), to: p)
+        try FileManager.default.setAttributes(tick, ofItemAtPath: p)
+        #expect(pools.contains(ip))
+        // Same length, same time: only the inode tells them apart.
+        try LANPoolsAdmin.write(LANPoolsFile(grants: ["a": ["10.250.0.101"]]), to: p)
+        try FileManager.default.setAttributes(tick, ofItemAtPath: p)
+        Thread.sleep(forTimeInterval: 0.6)
+        #expect(pools.contains(ip + 1))
+    }
+
     @Test("the client ends a publication the helper revokes or refuses for good, keeps it through what passes")
     func clientRevocationAndRefusalKinds() throws {
         let d = try shortTempDir()

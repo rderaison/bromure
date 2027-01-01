@@ -143,17 +143,16 @@ public final class LANHelper: @unchecked Sendable {
     /// publications inside them stay.
     // @port-skip linux-only: LAN helper
     private func watchGrants() {
-        var mtime: timespec?
+        var stamp: FileStamp?
         var full = ContinuousClock.now
         while true {
             Thread.sleep(forTimeInterval: 0.5)
             lock.lock(); let on = running; lock.unlock()
             guard on else { return }
-            var st = stat()
-            let m: timespec? = stat(poolsPath, &st) == 0 ? st.st_mtim : nil
-            let changed = m?.tv_sec != mtime?.tv_sec || m?.tv_nsec != mtime?.tv_nsec
+            let m = FileStamp(poolsPath)
+            let changed = m != stamp
             guard changed || ContinuousClock.now - full > .seconds(5) else { continue }
-            mtime = m
+            stamp = m
             full = .now
             guard m != nil, let file = try? LANPoolsFile.load(poolsPath, requireFile: true, requireInterface: false) else { continue }
             revokeOutside(file)

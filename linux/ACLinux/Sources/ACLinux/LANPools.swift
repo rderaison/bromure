@@ -111,6 +111,26 @@ public enum LANAccount {
     }
 }
 
+/// Which version of a file this is. The time alone isn't enough: the kernel
+/// stamps it from a clock that moves every few ms, so a second write right
+/// after the first can carry the same one. Each write renames a new file over
+/// the old, hence another inode.
+// @port-skip linux-only: multi-user LAN pools
+struct FileStamp: Equatable, Sendable {
+    let inode: UInt64, size: Int64, seconds: Int, nanoseconds: Int
+
+    /// nil: no such file.
+    // @port-skip linux-only: multi-user LAN pools
+    init?(_ path: String) {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        inode = UInt64(st.st_ino)
+        size = Int64(st.st_size)
+        seconds = Int(st.st_mtim.tv_sec)
+        nanoseconds = Int(st.st_mtim.tv_nsec)
+    }
+}
+
 /// The granted addresses, re-read when the file changes (checked at most
 /// every 0.5 s): what a multi-user daemon's switch and proxy refuse. An
 /// address taken out of the grants stays refused `grace` longer: the helper
@@ -121,7 +141,7 @@ public final class LANPools: Sendable {
     public static let shared = LANPools(path: LANPoolsFile.defaultPath)
     private let path: String
     private let uid: uid_t
-    private let state = NIOLockedValueBox<(set: Set<UInt32>, mtime: timespec?, checked: ContinuousClock.Instant, loaded: Bool,
+    private let state = NIOLockedValueBox<(set: Set<UInt32>, stamp: FileStamp?, checked: ContinuousClock.Instant, loaded: Bool,
                                             leaving: [UInt32: ContinuousClock.Instant], own: Set<UInt32>,
                                             becameOwn: [UInt32: ContinuousClock.Instant])>(
         ([], nil, .now - .seconds(60), false, [:], [], [:]))
@@ -135,10 +155,9 @@ public final class LANPools: Sendable {
         state.withLockedValue { s in
             if ContinuousClock.now - s.checked > .milliseconds(500) {
                 s.checked = .now
-                var st = stat()
-                let m: timespec? = stat(path, &st) == 0 ? st.st_mtim : nil
-                if m?.tv_sec != s.mtime?.tv_sec || m?.tv_nsec != s.mtime?.tv_nsec {
-                    s.mtime = m
+                let m = FileStamp(path)
+                if m != s.stamp {
+                    s.stamp = m
                     // A file that is missing or doesn't parse keeps the last
                     // good set (never "nothing blocked" because of a bad
                     // write or a deletion). The grants are blocked whatever

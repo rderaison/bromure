@@ -31,6 +31,12 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### Two LAN pool changes in a row both apply
+
+On a multi-user server, a change to the LAN address pools written within a few
+milliseconds of the one before could go unnoticed by the running servers until
+the next change, so an address just granted to another account wasn't refused.
+
 ### A workspace's storage names the base image
 
 In a workspace's settings on a Linux server, Storage said "Cloned from base."
