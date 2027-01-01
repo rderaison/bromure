@@ -88,6 +88,21 @@ func (s *Server) Device(id string) *Device {
 	return nil
 }
 
+// Revoke refuses the device's token from now on and drops its channel.
+func (s *Server) Revoke(id string) {
+	s.mu.Lock()
+	for _, d := range s.devices {
+		if d.ID == id {
+			d.Revoked = true
+		}
+	}
+	c := s.chans[id]
+	s.mu.Unlock()
+	if c != nil {
+		_ = c.CloseNow()
+	}
+}
+
 // CompletedIDs is the connection ids reported complete so far.
 func (s *Server) CompletedIDs() []string {
 	s.mu.Lock()

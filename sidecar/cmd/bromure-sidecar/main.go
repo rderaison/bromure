@@ -22,6 +22,7 @@ import (
 	"github.com/rderaison/bromure/sidecar/internal/delegation"
 	"github.com/rderaison/bromure/sidecar/internal/hooks"
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/p2p/controlplane"
 	"github.com/rderaison/bromure/sidecar/internal/panes"
 	"github.com/rderaison/bromure/sidecar/internal/shims"
 )
@@ -32,6 +33,7 @@ var version = "dev"
 func main() { os.Exit(run(os.Args)) }
 
 func run(args []string) int {
+	controlplane.Version = version
 	invokedAs := strings.ToLower(strings.TrimSuffix(filepath.Base(args[0]), filepath.Ext(args[0])))
 	switch invokedAs {
 	case "tmux":

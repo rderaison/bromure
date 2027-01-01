@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"golang.org/x/crypto/ssh"
 
@@ -33,7 +35,12 @@ const (
 // ErrBadKey is AddAuthorizedKey's refusal.
 var ErrBadKey = errors.New("Not a valid public key: couldn't parse it (supported: ed25519, ecdsa)")
 
-var fileMu sync.Mutex // authorized_keys and the host key files
+var (
+	fileMu sync.Mutex // authorized_keys and the host key files
+	// keysUnreadable: the last load for a server found authorized_keys
+	// there and couldn't read it, so the running servers let no key in.
+	keysUnreadable bool
+)
 
 // MARK: host key
 
@@ -246,6 +253,14 @@ func parseKeyLine(line string) (ssh.PublicKey, error) {
 	return k, nil
 }
 
+// hasLineBreakOrControl: line can't be one authorized_keys line (a break in
+// a device's comment, say, would write a second, untagged key).
+func hasLineBreakOrControl(line string) bool {
+	return strings.ContainsFunc(line, func(r rune) bool {
+		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
+	})
+}
+
 func keyBlob(line string) string {
 	f := splitSpaces(line, 3)
 	if len(f) > 2 {
@@ -302,9 +317,32 @@ func AddAuthorizedKey(raw string) error {
 	return nil
 }
 
-// RemoveAuthorizedKey removes by selector, as the Swift reads it: a
-// 1-based index into ListAuthorizedKeys, else every key whose fingerprint
-// equals or contains it.
+// pickKey is the fingerprint sel names: a whole one, or a part that only one
+// key's fingerprint holds.
+func pickKey(keys []AuthorizedKey, sel string) (string, error) {
+	hits := map[string]bool{}
+	for _, k := range keys {
+		if sel != "" && k.Fingerprint == sel {
+			return sel, nil
+		}
+		if sel != "" && strings.Contains(k.Fingerprint, sel) {
+			hits[k.Fingerprint] = true
+		}
+	}
+	if len(hits) > 1 {
+		return "", fmt.Errorf("\"%s\" matches %d authorized keys: give its number or more of its fingerprint.", sel, len(hits))
+	}
+	for fp := range hits {
+		return fp, nil
+	}
+	return "", fmt.Errorf("No authorized key matches \"%s\".", sel)
+}
+
+// RemoveAuthorizedKey removes one key, as the Swift does: by its number in
+// ListAuthorizedKeys (from 1), or its fingerprint (whole, or a part that
+// names only it; every copy of that key goes). Anything else removes
+// nothing and says why: a number past the list used to remove every key
+// with that digit in its fingerprint.
 func RemoveAuthorizedKey(selector string) error {
 	fileMu.Lock()
 	keys, err := listLocked()
@@ -313,15 +351,23 @@ func RemoveAuthorizedKey(selector string) error {
 		return err
 	}
 	sel := strings.Trim(selector, " \t")
-	if idx, err := strconv.Atoi(sel); err == nil && idx >= 1 && idx <= len(keys) {
+	if idx, err := strconv.Atoi(sel); err == nil {
+		if idx < 1 || idx > len(keys) {
+			fileMu.Unlock()
+			return fmt.Errorf("No authorized key matches \"%s\".", sel)
+		}
 		keys = append(keys[:idx-1], keys[idx:]...)
-	} else if sel != "" {
+	} else {
+		named, err := pickKey(keys, sel)
+		if err != nil {
+			fileMu.Unlock()
+			return err
+		}
 		kept := keys[:0]
 		for _, k := range keys {
-			if k.Fingerprint == sel || strings.Contains(k.Fingerprint, sel) {
-				continue
+			if k.Fingerprint != named {
+				kept = append(kept, k)
 			}
-			kept = append(kept, k)
 		}
 		keys = kept
 	}
@@ -344,10 +390,18 @@ func RemoveAuthorizedKey(selector string) error {
 // sync never disturbs live sessions).
 func SetManagedKeys(marker string, lines []string) {
 	fileMu.Lock()
+	wasUnreadable := keysUnreadable
 	current, err := listLocked()
-	if err != nil { // the next sync has another go
+	if err != nil {
+		// The file is left alone (rewriting it would drop every manual key)
+		// and the next sync has another go. Meanwhile the running server
+		// mustn't keep the keys it read before: a device taken off the
+		// account would still get in. It reads the file as nothing.
 		fileMu.Unlock()
-		logx.Printf("authorized_keys: %v", err)
+		if !wasUnreadable {
+			logx.Printf("authorized_keys: %v: the account's device keys can't be synced, and key sign-in is off until it can be read", err)
+		}
+		reloadRunning()
 		return
 	}
 	managedNow := map[string]bool{}
@@ -367,6 +421,10 @@ func SetManagedKeys(marker string, lines []string) {
 	var desired []string
 	desiredSet := map[string]bool{}
 	for _, line := range lines {
+		// One key per line.
+		if hasLineBreakOrControl(line) {
+			continue
+		}
 		if _, err := parseKeyLine(line); err != nil {
 			continue
 		}
@@ -389,6 +447,9 @@ func SetManagedKeys(marker string, lines []string) {
 	}
 	if same {
 		fileMu.Unlock()
+		if wasUnreadable { // readable again: the server holds no key yet
+			reloadRunning()
+		}
 		return
 	}
 	_ = ensureLayout()
@@ -411,7 +472,8 @@ type keySet struct {
 
 func loadKeySet() keySet {
 	fileMu.Lock()
-	keys, _ := listLocked() // unreadable: nobody gets in
+	keys, err := listLocked() // unreadable: nobody gets in
+	keysUnreadable = err != nil
 	fileMu.Unlock()
 	ks := keySet{authorized: map[string]bool{}, machineOnly: map[string]string{}}
 	for _, k := range keys {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"testing"
 )
 
@@ -138,5 +139,43 @@ func TestRoutes(t *testing.T) {
 	}
 	if b, _ := json.Marshal(Failed("signaling")); string(b) != `{"outcome":"failed","failureStage":"signaling"}` {
 		t.Fatalf("failed report %s", b)
+	}
+}
+
+// A device id from the control plane can't put a space, a line break or a
+// second key in authorized_keys.
+func TestAuthorizedKeysCommentTakesNoBreaks(t *testing.T) {
+	host := "agent-host"
+	for id, want := range map[string]string{
+		"dev_1.a-B":           "dev_1.a-B",
+		"x\nssh-ed25519 AAAA": "x_ssh-ed25519_AAAA",
+		"é\r":                 "__",
+	} {
+		if got := (DeviceSSHKey{ID: id}).AuthorizedKeysComment(); got != "bromure-account:"+want {
+			t.Errorf("%q: %q", id, got)
+		}
+		if got := (DeviceSSHKey{ID: id, Capability: &host}).AuthorizedKeysComment(); got != "bromure-account:machine:"+want {
+			t.Errorf("%q as a Sidecar's: %q", id, got)
+		}
+	}
+}
+
+func TestUserAgentVersionIsThreeNumbers(t *testing.T) {
+	defer func(v string) { Version = v }(Version)
+	for v, want := range map[string]string{"1.0.1": "1.0.1", "2.3": "2.3.0", "dev": "0.0.0", "": "0.0.0", "1.2.3.4": "1.2.3", "1.x.3": "0.0.0"} {
+		Version = v
+		if got := UserAgent(); got != "bromure-sidecar/"+want+" ("+runtime.GOOS+")" {
+			t.Errorf("%q: %q", v, got)
+		}
+	}
+	var sent string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent = r.Header.Get("User-Agent")
+		w.Write([]byte(`{"devices":[]}`))
+	}))
+	defer srv.Close()
+	ep, _ := NewEndpoint(srv.URL)
+	if _, err := New(ep).ListDevices(context.Background(), "tok"); err != nil || sent != UserAgent() {
+		t.Errorf("sent %q (%v)", sent, err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -166,6 +167,10 @@ func (s *Server) acceptLoop() {
 	}
 }
 
+// maxChannels is how many session channels one connection may hold open at
+// once (RemoteConnectionBudget.maxChannels).
+const maxChannels = 256
+
 // grantMachine is the permissions extension carrying a machine-only key's
 // device (RemoteGrant.machineOnly).
 const grantMachine = "bromure-machine"
@@ -222,11 +227,21 @@ func (s *Server) serveConn(c net.Conn) {
 	}
 	// No global requests (tcpip-forward, keepalives get a failure reply).
 	go ssh.DiscardRequests(reqs)
+	var open atomic.Int32
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
 			_ = nc.Reject(ssh.UnknownChannelType, "only session channels")
 			continue
 		}
-		go s.serveSession(nc, machine)
+		if open.Load() >= maxChannels {
+			logx.Printf("srv: %d channels open on this connection: refusing another", maxChannels)
+			_ = nc.Reject(ssh.ResourceShortage, "too many open channels")
+			continue
+		}
+		open.Add(1)
+		go func() {
+			defer open.Add(-1)
+			s.serveSession(nc, machine)
+		}()
 	}
 }

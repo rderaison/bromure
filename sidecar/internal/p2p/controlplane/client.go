@@ -14,6 +14,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -109,12 +111,42 @@ type DeviceSSHKey struct {
 }
 
 // AuthorizedKeysComment tags the key in authorized_keys; agent-host keys
-// may only attach their machine.
+// may only attach their machine. The id goes in as letters, digits, '.', '_'
+// and '-' only, so a comment can't carry a space, a line break or a second
+// key.
 func (k DeviceSSHKey) AuthorizedKeysComment() string {
+	id := strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("._-", r) {
+			return r
+		}
+		return '_'
+	}, k.ID)
 	if k.Capability != nil && *k.Capability == "agent-host" {
-		return "bromure-account:machine:" + k.ID
+		return "bromure-account:machine:" + id
 	}
-	return "bromure-account:" + k.ID
+	return "bromure-account:" + id
+}
+
+// Version is this build's (main sets it at start; "dev" in a local build).
+var Version = "dev"
+
+// UserAgent is what every request to bromure.io and the device channel's
+// upgrade send: bromure-sidecar/<x.y.z> (<os>). The version is always three
+// numbers (0.0.0 when it isn't known): bromure.io reads it that way, for
+// display only.
+func UserAgent() string {
+	var n [3]int
+	for i, p := range strings.Split(Version, ".") {
+		v, err := strconv.Atoi(p)
+		if err != nil || v < 0 {
+			n = [3]int{}
+			break
+		}
+		if i < len(n) {
+			n[i] = v
+		}
+	}
+	return fmt.Sprintf("bromure-sidecar/%d.%d.%d (%s)", n[0], n[1], n[2], runtime.GOOS)
 }
 
 // HTTPError is a non-2xx answer; Code is the body's {"error": …}.
@@ -327,6 +359,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, bearer s
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", UserAgent())
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

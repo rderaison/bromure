@@ -102,7 +102,7 @@ func New(cfg Config) *Account {
 	a.broker.OnRevoked = func() {
 		a.mu.Lock()
 		a.servers = nil
-		a.lastError = "This machine was removed from your bromure.io account."
+		a.lastError = "bromure.io refused this machine's sign-in: it expired, or the machine was removed from your account. Sign out, then sign in again."
 		a.mu.Unlock()
 		a.stopKeySync()
 	}

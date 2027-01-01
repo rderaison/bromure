@@ -70,3 +70,39 @@ func TestUnreadableKeyFilesAreKept(t *testing.T) {
 		t.Errorf("%d keys after the next sync, want 2", n)
 	}
 }
+
+// A file that can't be read any more turns key sign-in off: the running
+// server mustn't keep the keys of devices taken off the account meanwhile.
+func TestUnreadableKeysTurnKeySignInOff(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	e := setup(t, nil)
+	key, line := newKey(t, AccountKeyMarker+"phone")
+	SetManagedKeys(AccountKeyMarker, []string{line})
+	signsIn := func() bool {
+		c, err := e.dial(t, "tester", key)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}
+	if !signsIn() {
+		t.Fatal("the account's device can't sign in")
+	}
+	if err := os.Chmod(paths.AuthorizedKeys(), 0); err != nil {
+		t.Fatal(err)
+	}
+	SetManagedKeys(AccountKeyMarker, nil) // the device left the account
+	if signsIn() {
+		t.Error("a key the server can't check still signs in")
+	}
+	if err := os.Chmod(paths.AuthorizedKeys(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Back, though the account's keys are the ones already in the file.
+	SetManagedKeys(AccountKeyMarker, []string{line})
+	if !signsIn() {
+		t.Error("the key isn't taken back once the file reads again")
+	}
+}

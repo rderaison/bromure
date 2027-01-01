@@ -529,3 +529,89 @@ func TestRemoteMenuAttaches(t *testing.T) {
 		t.Fatal("menu didn't quit")
 	}
 }
+
+// `remote key rm 5` with three keys used to take every key with a 5 in its
+// fingerprint, and a short part matching several took them all.
+func TestRemoveKeyTakesTheOneItNames(t *testing.T) {
+	paths.SetDataDirForTest(t.TempDir())
+	var fps []string
+	for i := 0; i < 3; i++ {
+		_, line := newKey(t, "k"+strconv.Itoa(i))
+		if err := AddAuthorizedKey(line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, k := range ListAuthorizedKeys() {
+		fps = append(fps, k.Fingerprint)
+	}
+	for _, sel := range []string{"4", "0", "-1", "", "nothing-like-it", "SHA256:"} {
+		if err := RemoveAuthorizedKey(sel); err == nil {
+			t.Errorf("%q removed something", sel)
+		}
+		if n := len(ListAuthorizedKeys()); n != 3 {
+			t.Fatalf("%q left %d keys, want 3", sel, n)
+		}
+	}
+	if err := RemoveAuthorizedKey(fps[1][:20]); err != nil {
+		t.Fatal(err)
+	}
+	if left := ListAuthorizedKeys(); len(left) != 2 || left[0].Fingerprint != fps[0] || left[1].Fingerprint != fps[2] {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// One key per line: a break in what the control plane sent can't write a
+// second, untagged key that outlives the account's sync.
+func TestManagedKeyLineWithABreakIsRefused(t *testing.T) {
+	paths.SetDataDirForTest(t.TempDir())
+	_, good := newKey(t, AccountKeyMarker+"good")
+	_, evil := newKey(t, "")
+	for _, br := range []string{"\n", "\r", "\u2028", "\x00"} {
+		_, first := newKey(t, AccountKeyMarker+"x")
+		SetManagedKeys(AccountKeyMarker, []string{good, first + br + evil})
+		if keys := ListAuthorizedKeys(); len(keys) != 1 || keys[0].Line != good {
+			t.Errorf("break %q: %v", br, keys)
+		}
+	}
+}
+
+// A connection holds so many channels at most; one that closes makes room.
+func TestConnectionChannelCap(t *testing.T) {
+	e := setup(t, nil)
+	key, line := newKey(t, "laptop")
+	if err := e.srv.AddAuthorizedKey(line); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.dial(t, "tester", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	var first ssh.Channel
+	for i := 0; i < maxChannels; i++ {
+		ch, reqs, err := c.OpenChannel("session", nil)
+		if err != nil {
+			t.Fatalf("channel %d: %v", i, err)
+		}
+		go ssh.DiscardRequests(reqs)
+		if first == nil {
+			first = ch
+		}
+	}
+	var refused *ssh.OpenChannelError
+	if _, _, err := c.OpenChannel("session", nil); !errors.As(err, &refused) || refused.Reason != ssh.ResourceShortage {
+		t.Fatalf("one past the cap: %v", err)
+	}
+	first.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, reqs, err := c.OpenChannel("session", nil); err == nil {
+			go ssh.DiscardRequests(reqs)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a closed channel made no room")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

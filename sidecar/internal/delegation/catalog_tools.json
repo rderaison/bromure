@@ -20,7 +20,8 @@
             "codex",
             "grok",
             "kimi",
-            "omp"
+            "omp",
+            "hermes"
           ],
           "description": "Which agent runs it (default: the same as you)."
         },
@@ -103,7 +104,8 @@
             "codex",
             "grok",
             "kimi",
-            "omp"
+            "omp",
+            "hermes"
           ],
           "description": "Which agent runs it (default: the same as you)."
         },

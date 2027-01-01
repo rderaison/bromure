@@ -3,7 +3,7 @@
 // Sources/AgentCoding/P2P/DeviceChannel.swift: presence plus grant-bound
 // signaling frames both ways, our own ping with a pong deadline (a
 // half-open socket never answers), capped jittered reconnect backoff, a
-// terminal stop on a 401/403 upgrade (the token is revoked), and coalesced
+// terminal stop on a 401/403 upgrade (the token is revoked or expired), and coalesced
 // keys-changed notifications (the Swift's `.bromureAccountKeysChanged`).
 //
 // Callbacks run one at a time on a dispatcher goroutine (the Swift's main
@@ -22,6 +22,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/rderaison/bromure/sidecar/internal/logx"
+	"github.com/rderaison/bromure/sidecar/internal/p2p/controlplane"
 	"github.com/rderaison/bromure/sidecar/internal/p2p/signal"
 )
 
@@ -221,7 +222,7 @@ func (c *Channel) run(s *sock) {
 	dctx, dcancel := context.WithTimeout(s.ctx, 30*time.Second)
 	conn, resp, err := websocket.Dial(dctx, c.url, &websocket.DialOptions{
 		HTTPClient: c.HTTPClient,
-		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.token}},
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + c.token}, "User-Agent": {controlplane.UserAgent()}},
 	})
 	dcancel()
 	if err != nil {

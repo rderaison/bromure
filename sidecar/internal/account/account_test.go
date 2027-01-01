@@ -294,3 +294,31 @@ func TestHelpers(t *testing.T) {
 		t.Fatal("accepted")
 	}
 }
+
+// bromure.io answers the same 401 for a revoked device and an expired
+// credential: the identity stays (it's the only one that can still revoke
+// the device), serving stops, and the status says why until a sign-out.
+func TestRefusedCredentialKeepsTheIdentity(t *testing.T) {
+	settings.ResetForTest()
+	_ = settings.Remove(settings.P2PPublished)
+	defer settings.Remove(settings.P2PPublished)
+	cp := cptest.New()
+	defer cp.Close()
+	cp.EnrollCapability = "agent-host"
+	a := New(Config{SSHPort: 1, UserName: "you"})
+	defer a.Close()
+	defer identity.Erase()
+	if err := a.CompleteManual("bromure://enroll?code=REFUSED-CODE-0001&api=" + url.QueryEscape(cp.URL)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "connected", func() bool { return a.Status().Connected })
+	cp.Revoke(a.Status().DeviceID)
+	waitFor(t, "serving stopped", func() bool { return !a.Status().Serving && a.Status().LastError != "" })
+	if st := a.Status(); !st.SignedIn || !strings.Contains(st.LastError, "refused") {
+		t.Fatalf("status after the refusal %+v", st)
+	}
+	a.SignOut()
+	if _, res := identity.Load(); res != identity.NotEnrolled {
+		t.Fatal("Sign Out didn't forget the identity")
+	}
+}

@@ -99,7 +99,8 @@ type Broker struct {
 	Admit func(string) bool
 	// OnKeysChanged runs when the channel reports a peer's key changed.
 	OnKeysChanged func()
-	// OnRevoked runs after the channel reported this device revoked.
+	// OnRevoked runs after bromure.io refused this device's credential on
+	// the channel (revoked or expired) and serving stopped.
 	OnRevoked func()
 	// OnPathChanged runs after peer paths were reset (network change).
 	OnPathChanged func()
@@ -232,12 +233,12 @@ func (b *Broker) ensureChannel(id identity.Identity) *devicechannel.Channel {
 			logx.Printf("p2p: a replaced device channel's revocation — ignored")
 			return
 		}
-		logx.Printf("p2p: device channel reported revoked")
-		// Only the record THIS channel spoke for: a re-enrolled record
-		// that replaced it must survive the old device's revocation.
-		if rec, res := identity.Load(); res == identity.Found && rec.DeviceToken == revokedToken {
-			identity.Erase()
-		}
+		// bromure.io refused this bearer on the upgrade: revoked, or only
+		// expired (its 401 doesn't say which). So the identity isn't erased
+		// here (CWE-613): the device and its SSH key may still be live.
+		// Serving stops, the account says so, and the user's Sign Out
+		// decides.
+		logx.Printf("p2p: device channel refused (revoked or expired)")
 		if b.OnRevoked != nil {
 			b.OnRevoked()
 		}
