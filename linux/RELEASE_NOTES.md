@@ -31,6 +31,12 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### A workspace's storage names the base image
+
+In a workspace's settings on a Linux server, Storage said "Cloned from base."
+and nothing about the base image itself. It now gives the image's version and
+the date it was built, as for a workspace on a Mac.
+
 ### A session its provider stopped says so
 
 An agent stopped by a usage limit, a refused sign-in or an unreachable

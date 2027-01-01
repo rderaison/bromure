@@ -254,6 +254,13 @@ extension Daemon {
         if let m = try? FileManager.default.attributesOfItem(atPath: dir + "/home.img")[.modificationDate] as? Date {
             body["homeModified"] = .string(ISO8601DateFormatter().string(from: m))
         }
+        // The base image's version and when it was built (its stamp's date):
+        // the editor's Storage pane names them.
+        if let v = readCurrentBaseVersion() { body["baseVersion"] = .string(v) }
+        if let d = (try? FileManager.default.attributesOfItem(
+            atPath: config.imageDir + "/base.version"))?[.modificationDate] as? Date {
+            body["baseBuildDate"] = .string(ISO8601DateFormatter().string(from: d))
+        }
         return .object(body)
     }
 

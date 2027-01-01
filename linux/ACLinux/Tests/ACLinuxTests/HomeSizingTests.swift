@@ -110,5 +110,26 @@ extension DaemonGlobalSuites {
             #expect(await d.storage(p)["defaultHomeGB"] == .number(Double(want)))
             await d.shutdown()
         }
+
+        /// The editor's Storage pane says "Cloned from base v…" and when the
+        /// image was built: both come from the server, in macOS's keys.
+        @Test func theServerNamesItsBaseImage() async throws {
+            let (d, _, dir) = try await DaemonRepairGateTests.daemon()
+            defer { try? FileManager.default.removeItem(atPath: dir) }
+            let p = Profile(name: "based", tool: .claude, authMode: .token)
+            let stamp = await d.config.imageDir + "/base.version"
+            try FileManager.default.createDirectory(atPath: (stamp as NSString).deletingLastPathComponent,
+                                                    withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(atPath: stamp)
+            let none = await d.storage(p)
+            #expect(none["baseVersion"] == nil && none["baseBuildDate"] == nil)
+            try "201.3\n".write(toFile: stamp, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_798_000_000)],
+                                                  ofItemAtPath: stamp)
+            let s = await d.storage(p)
+            #expect(s["baseVersion"] == .string("201.3"))
+            #expect(s["baseBuildDate"] == .string("2026-12-23T04:26:40Z"))
+            await d.shutdown()
+        }
     }
 }
