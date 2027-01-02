@@ -5,7 +5,7 @@ import SandboxEngine
 
 /// A cluster engine host that does nothing (tests of the engine's
 /// host-independent steps).
-final class InertKubeHost: KubeEngineHost {
+class InertKubeHost: KubeEngineHost {
     func makeKubeMachine(_ m: KubeClusterEngine.MachineSpec, runtime: KubeClusterEngine.NodeRuntime,
                          fsFailure: KubeClusterEngine.BootFSFailure, engine: KubeClusterEngine) throws {}
     func startKubeMachine(_ m: KubeClusterEngine.MachineSpec, runtime: KubeClusterEngine.NodeRuntime,

@@ -832,6 +832,7 @@ public actor Daemon {
         case ("GET", "/cloud"): return cloudStatus()
         case ("POST", "/cloud/enroll"): return await cloudEnroll(req.body)
         case ("POST", "/cloud/unenroll"): return await cloudUnenroll()
+        case (let m, "/connector"): return await connectorRoute(m, req.body)
         case ("POST", "/fatclient/forward"): return await fatclientForward(req.body)
         case ("POST", "/models/probe-server"): return await probeEngineRoute(req.body)
         case ("POST", let p) where p.hasPrefix("/models/"): return modelAction(p, req.body)

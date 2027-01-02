@@ -1158,10 +1158,6 @@
       "reason": "screen-only: drives macOS's fat-client windows (a debug hook)"
     },
     {
-      "id": "ACAutomationServer.route(fd: Int32, method: String, path: String, bodyJSON: [String:Any], acceptGzip: Bool, stateDelta: Bool, testLoginUser: String?) / case (\"POST\", \"/connector\"):",
-      "reason": "test hooks driving macOS's connector window and its Slack/WhatsApp setup sheets (create, window, slack-setup, disconnect, wa-qr…): a Linux server has no such window"
-    },
-    {
       "id": "ACAutomationServer.vmExec(profileID: String, command: String, timeoutSeconds: Int)",
       "reason": "macOS's raw-fd plumbing for the guest shell bridge and responses; a Linux daemon execs through agentd (Daemon.exec) and writes responses through NIO (ControlServer.encode)"
     },
@@ -2736,10 +2732,6 @@
     {
       "id": "ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onSetGridLayout",
       "reason": "screen-only: the grid is the window's StageLayout; Linux answers 400 in roomsRoute"
-    },
-    {
-      "id": "ACAppDelegate.wireAutomationCallbacks(into: ACAutomationServer) / server.onConnectorCommand",
-      "reason": "screen-only: test hooks for macOS's connector window (the /connector route is skipped in port/config.json). Unsure B/C: Linux shares MessagingConnectorEngine but has no way to create or link the Signal/WhatsApp/Slack connector. macOS sets it up only in its local window, so a fat client can't do it on a macOS server either."
     },
     {
       "id": "ACAppDelegate.automationIngestLocalTrace(_: [String:Any])",

@@ -14,7 +14,7 @@ struct BromureAC: AsyncParsableCommand {
         commandName: "bromure-ac", abstract: "Bromure Agentic Coding, headless Linux host.",
         subcommands: [Daemon.self, VM.self, Workspaces.self, Trace.self, Image.self, Remote.self, Account.self, Cloud.self,
                       Gateway.self, LANHelperCommand.self, Admin.self, SSHKey.self, StopPost.self, RemoteMenuEntry.command, Mcp.self,
-                      ModelCommand.self])
+                      ModelCommand.self, Connector.self])
 
     // partial: SIGPIPE is ignored in Daemon.run; no hidden __pii-scan/__squelch/__shot-* hooks; no BROMURE_AC_REMOTE_HOST (the CLI through a fat-client tunnel: the Mac is the client)
     // @port BromureAC.static main() h=ec8d38fcfa574e18 @419a8ef59

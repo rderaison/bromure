@@ -31,6 +31,17 @@ numbers…) and says so in the daemon's log, as macOS does.
 
 ## Upgrading
 
+### The messaging connector can be set up on a server
+
+Chatting with the Switchboard from Signal, WhatsApp or Slack needed a
+connector, which only the Mac app's window could make. `bromure-ac connector
+create` makes it on a Linux server, and `connector signal`, `connector
+whatsapp <number>` and `connector slack` connect each service: Signal by a QR
+code in the terminal or a number of its own, WhatsApp by a pairing code, Slack
+by an app you create. `connector` alone shows what's connected; `stop`,
+`start`, `autostart`, `test`, `disconnect` and `rm` do the rest. Beta, as on
+the Mac.
+
 ### Two LAN pool changes in a row both apply
 
 On a multi-user server, a change to the LAN address pools written within a few
